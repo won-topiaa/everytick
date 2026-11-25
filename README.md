@@ -45,6 +45,21 @@ Source-available Trade + Vault frontend for **everytick**, the fully on-chain pe
 | `GET /api/ticking-fills-token`, `GET /api/v1/display/trades/{history,stream}` | Ticking integration (off unless `TICKING_ENABLED=1`) |
 
 ### Trading
+The chart's **Fibonacci** button opens four drawing tools. Tap anchors on mobile or click on desktop
+(dragging can also place the first two anchors); select the cursor to move a drawing or drag its handles.
+
+| Tool | Anchors and levels |
+|---|---|
+| Fibonacci retracement | Two anchors; the existing 0, .236, .382, .5, .618, .786, 1 price levels. |
+| Trend-based Fibonacci extension | Start A, end B, then pullback end C; levels at C + (B - A) times the ratio. |
+| Fibonacci channel | Two base-line anchors, then a width anchor; parallel lines at Fibonacci multiples of that width. |
+| Fibonacci time zone | Two different times; vertical lines at 0, 1, 2, 3, 5, 8, 13, ... multiples of their chart spacing. |
+
+Extensions and channels include .236, .382, .5, .618, .786, 1, 1.618, 2.618, 3.618 and 4.236, plus the zero line.
+Retracements and extensions calculate levels in price, then use the chart's linear or logarithmic price scale;
+channels stay parallel on either scale. Drawings keep the usual color, lock, delete, undo/redo, copy/paste and
+per-market local storage behavior. `Alt+F` still selects retracement directly; `Esc` cancels pending anchors.
+
 - Taker orders are `take_fast` (IX 66) IOC against the approved maker slabs. Market = mark ± slippage limit; Limit = IOC
   at the given price (nothing rests on the book: the fast path has no resting orders and no shards are deployed).
 - Pre-trade preview walks the live depth (levels crossed, average / worst price, slippage vs mark, fee) and runs
