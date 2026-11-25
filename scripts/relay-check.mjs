@@ -1,0 +1,15 @@
+import { Connection, Keypair, SystemProgram, Transaction } from "@solana/web3.js";
+const BASE = process.env.BASE || "http://127.0.0.1:3100"; const proxy = new Connection(BASE + "/api/rpc", "confirmed");
+const kp = Keypair.generate();
+const tx = new Transaction().add(SystemProgram.transfer({ fromPubkey: kp.publicKey, toPubkey: kp.publicKey, lamports: 1 }));
+tx.feePayer = kp.publicKey; tx.recentBlockhash = (await proxy.getLatestBlockhash()).blockhash; tx.sign(kp);
+const sim = await proxy.simulateTransaction(tx); console.log("simulate via proxy:", JSON.stringify(sim.value.err));
+const t0 = Date.now();
+const r = await fetch(BASE + "/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tx: tx.serialize().toString("base64") }) }).then((x) => x.json());
+console.log("send returned in", Date.now() - t0, "ms:", r.signature === tx.signatures[0] ? "sig ok" : r);
+await new Promise((z) => setTimeout(z, 21500));
+console.log("status:", JSON.stringify(await fetch(BASE + "/api/send/status?sig=" + r.signature).then((x) => x.json())));
+const bad = await fetch(BASE + "/api/rpc", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getProgramAccounts", params: [] }) });
+console.log("disallowed method:", bad.status, await bad.text());
+let n429 = 0; await Promise.all([...Array(90)].map(() => fetch(BASE + "/api/rpc", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSlot" }) }).then((x) => { if (x.status === 429) n429++; })));
+console.log("burst of 90 getSlot -> 429s:", n429);

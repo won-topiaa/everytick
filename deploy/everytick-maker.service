@@ -1,0 +1,29 @@
+[Unit]
+Description=everytick maker (quotes for opted-in accounts)
+After=network-online.target everytick.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/everytick/current
+Environment=DATA_API_URL=https://perp-api.phoenix.trade
+Environment=SOLANA_RPC=https://api.mainnet-beta.solana.com
+Environment=POINTS_DB=/opt/everytick-terminal/data/points.sqlite
+Environment=MAKER_PORT=8793
+Environment=NODE_ENV=production
+Environment=MAKER_SUBACCOUNT=97
+# MAKER_SECRET (same value as the web app reads), from SSM at boot
+EnvironmentFile=/etc/everytick/shared.env
+# MAKER_MASTER_KEY (32 bytes, base64) and, when ready, MAKER_LIVE=1 and a dedicated SOLANA_RPC.
+# Write this file from SSM Parameter Store (SecureString) at boot; never commit it.
+EnvironmentFile=/etc/everytick/maker.env
+ExecStart=/usr/bin/node maker/service.mjs
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/everytick-terminal/data
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

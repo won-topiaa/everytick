@@ -1,0 +1,13 @@
+[Unit]
+Description=everytick watchdog (restarts a stalled process, sends alerts)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /opt/everytick/bin/everytick-watch.sh
+Restart=always
+RestartSec=5
+OOMScoreAdjust=-950
+
+[Install]
+WantedBy=multi-user.target

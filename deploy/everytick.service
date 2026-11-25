@@ -1,0 +1,33 @@
+[Unit]
+Description=everytick web (trading path: pages, market data, orders)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/everytick/current
+Environment=APP_ROOT=/opt/everytick/current
+Environment=ET_ROLE=web
+Environment=PORT=3110
+Environment=HOSTNAME=127.0.0.1
+Environment=WORKER_URL=http://127.0.0.1:3111
+Environment=DATA_API_URL=https://perp-api.phoenix.trade
+Environment=DATA_WS_URL=wss://perp-api.phoenix.trade/v1/ws
+Environment=SOLANA_RPC=https://api.mainnet-beta.solana.com
+Environment=RELAY_PORT=8791
+Environment=NODE_ENV=production
+Environment=MAKER_SUBACCOUNT=97
+# MAKER_SECRET, shared with everytick-maker; mode 600
+EnvironmentFile=-/etc/everytick/shared.env
+EnvironmentFile=-/etc/everytick/terminal.env
+ExecStart=/usr/bin/node .next/standalone/server.js
+Restart=always
+RestartSec=1
+# the exchange is the last thing the kernel may kill when memory runs out
+OOMScoreAdjust=-900
+LimitNOFILE=200000
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

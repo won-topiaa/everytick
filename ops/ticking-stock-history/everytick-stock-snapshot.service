@@ -1,0 +1,15 @@
+[Unit]
+Description=Publish verified Ticking database copies for Everytick stock charts
+[Service]
+Type=oneshot
+User=emc
+ExecStart=/usr/bin/python3 /opt/everytick-stock-history/snapshot.py
+StateDirectory=everytick-stock-history
+StateDirectoryMode=0750
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+Nice=10
+TimeoutStartSec=25min

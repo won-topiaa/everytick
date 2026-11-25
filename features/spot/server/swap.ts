@@ -1,0 +1,262 @@
+/**
+ * Jupiter swap proxy with everytick's fee. Quote + build; the user's wallet signs the versioned tx and
+ * /api/send broadcasts it.
+ *
+ * Fee model (SWAP_FEE_BPS, default 70 = 0.7%, features/fees/model.ts): always taken in SOL with a plain SystemProgram transfer to
+ * the treasury inside the same transaction — before the swap on buys (from the SOL being spent), after
+ * the swap on sells (from the SOL received, sized off the quote). No Jupiter referral account or token
+ * accounts needed, works for every mint.
+ */
+import { reviewedSwap } from "../model/reviewed-swap";
+import snapshot from "../model/router-venues.json";
+import { validVenueLabel, matchesVenue, type RouteLeg } from "../model/routeview";
+import { SWAP_FEE_BPS } from "../../fees/model";
+import { AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, SystemProgram, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import { rpc } from "../../../lib/server/rpc";
+
+import { jupHeaders, jupTake, jupSaw429, JUP_HOST } from "./jupbudget";
+import { pickTip, TIP_SWQOS, TIP_DUAL } from "../../perps/server/tips";
+import { autoSlippageBps } from "./autoslip";
+import { referrerFor } from "../../points/server/db";
+/**
+ * Swap routers in order: a self-hosted Jupiter (Metis, no rate limit) when JUP_SWAP_URLS lists one, then the
+ * public lite API. Only the public one counts against the shared per-IP budget.
+ */
+function isJupHost(u: string) { try { const h = new URL(u).hostname; return h === "jup.ag" || h.endsWith(".jup.ag"); } catch { return false; } }
+const ROUTERS = (process.env.JUP_SWAP_URLS || process.env.JUP_SWAP_URL || JUP_HOST + "/swap/v1").split(",").map((u) => u.trim().replace(/\/$/, "")).filter(Boolean);
+if (!ROUTERS.some((u) => isJupHost(u))) ROUTERS.push(JUP_HOST + "/swap/v1");
+const isPublic = (u: string) => isJupHost(u);
+const down = new Map<string, number>();
+async function router(path: string, init?: RequestInit, timeout = 8000): Promise<Response> {
+  let last: Error | null = null;
+  for (const base of ROUTERS) {
+    if ((down.get(base) || 0) > Date.now()) continue;
+    if (isPublic(base) && !jupTake("trade")) { last = new Error("quote busy, retrying"); continue; }
+    try {
+      const r = await fetch(base + path, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), ...jupHeaders(base) }, signal: AbortSignal.timeout(timeout) });
+      if (r.status === 429) { if (isPublic(base)) jupSaw429(); last = new Error("quote busy, retrying"); continue; }
+      if (r.status >= 500 && !isPublic(base)) { down.set(base, Date.now() + 5000); last = new Error("router " + r.status); continue; }
+      return r;
+    } catch (e) { if (!isPublic(base)) down.set(base, Date.now() + 5000); last = e as Error; }
+  }
+  throw last || new Error("no router");
+}
+type Catalogue = { venues: string[]; asOf: string };
+let catalogue: Catalogue = snapshot;
+let retryCatalogueAt = 0;
+let loadingCatalogue: Promise<Catalogue> | null = null;
+export async function swapVenues(): Promise<Catalogue> {
+  if (loadingCatalogue) return loadingCatalogue;
+  if (Date.now() < retryCatalogueAt) return catalogue;
+  loadingCatalogue = (async () => {
+    try {
+      const response = await router("/program-id-to-label", undefined, 3500);
+      if (!response.ok) throw new Error("Venue directory unavailable");
+      const programs = await response.json();
+      const venues = [...new Set(Object.values(programs).filter(validVenueLabel))].sort((a, b) => a.localeCompare(b, "en"));
+      if (!venues.length) throw new Error("Empty venue directory");
+      catalogue = { venues, asOf: new Date().toISOString().slice(0, 10) };
+      retryCatalogueAt = Date.now() + 3600_000;
+    } catch {
+      retryCatalogueAt = Date.now() + 60_000;
+    } finally {
+      loadingCatalogue = null;
+    }
+    return catalogue;
+  })();
+  return loadingCatalogue;
+}
+export const SOL = "So11111111111111111111111111111111111111112";
+export const FEE_BPS = Math.max(0, Math.min(300, Number(process.env.SWAP_FEE_BPS ?? SWAP_FEE_BPS)));
+export const TREASURY = process.env.SWAP_TREASURY_PUBKEY || process.env.EVERYTICK_BUILDER_PUBKEY || "";
+const MIN_FEE_LAMPORTS = 10_000; // below this the transfer costs more than it earns
+
+export interface Quote {
+  inputMint: string; outputMint: string; inAmount: string; outAmount: string; otherAmountThreshold: string;
+  slippageBps: number; priceImpactPct: string; platformFee?: { amount: string; feeBps: number } | null;
+  routePlan: RouteLeg[];
+  contextSlot?: number; timeTaken?: number;
+  /** ours */
+  fee?: { bps: number; lamports: number; side: "buy" | "sell"; treasury: string } | null;
+  auto?: { bps: number; volBps: number | null } | null;
+  requested?: string;
+}
+
+export function feeOn(): boolean { return FEE_BPS > 0 && !!TREASURY; }
+const feeEnabled = feeOn;
+/** Share of our swap fee paid to the trader's referrer, in SOL, inside the same transaction (default 30%). */
+export const REF_SHARE_BPS = Math.max(0, Math.min(8000, Number(process.env.REF_SHARE_BPS ?? 3000)));
+const RENT_MIN = 890_880;
+const refFunded = new Map<string, { ok: boolean; at: number }>();
+/** A transfer below the rent minimum to an account that does not exist fails the whole swap: check first. */
+async function canReceive(pubkey: string, lamports: number) {
+  if (lamports >= RENT_MIN) return true;
+  const c = refFunded.get(pubkey);
+  if (c && Date.now() - c.at < 60_000) return c.ok;
+  const ok = await rpc<{ value: number }>("getBalance", [pubkey, { commitment: "confirmed" }], 3000).then((r) => r.value >= RENT_MIN).catch(() => false);
+  refFunded.set(pubkey, { ok, at: Date.now() });
+  return ok;
+}
+
+// Quotes for the same route and size within 2.5 s are shared (every open ticket re-quotes on a timer).
+const qcache = new Map<string, { at: number; p: Promise<Quote> }>();
+function cachedQuote(qs: string): Promise<Quote> {
+  const now = Date.now();
+  const hit = qcache.get(qs);
+  if (hit && now - hit.at < 2500) return hit.p;
+  if (qcache.size > 500) for (const [k, v] of qcache) if (now - v.at > 2500) qcache.delete(k);
+  const p = (async () => {
+    const r = await router("/quote?" + qs);
+    if (!r.ok) throw new Error("quote " + r.status + " " + (await r.text()).slice(0, 160));
+    return (await r.json()) as Quote;
+  })();
+  qcache.set(qs, { at: now, p });
+  p.catch(() => qcache.delete(qs));
+  return p;
+}
+
+/** amount is the raw input amount the user typed (lamports for buys, token base units for sells). */
+export async function quote(inputMint: string, outputMint: string, amount: string, slippageBps: number | "auto", maxAccounts?: number, opts?: { /** staking through a stake pool (features/earn/server/lend/stake.ts): no everytick fee */ noFee?: boolean; /** venues to route around, by Jupiter's label */ excludeDexes?: string[]; venue?: string; ticket?: boolean }): Promise<Quote> {
+  const auto = slippageBps === "auto";
+  const feeOn = () => !opts?.noFee && feeEnabled();
+  if (auto) slippageBps = 50;
+  const buy = inputMint === SOL, sell = outputMint === SOL;
+  let swapAmount = BigInt(amount);
+  let fee: Quote["fee"] = null;
+  if (feeOn() && buy) {
+    const f = (swapAmount * BigInt(FEE_BPS)) / 10_000n;
+    if (f >= BigInt(MIN_FEE_LAMPORTS)) { fee = { bps: FEE_BPS, lamports: Number(f), side: "buy", treasury: TREASURY }; swapAmount -= f; }
+  }
+  const q = new URLSearchParams({ inputMint, outputMint, amount: swapAmount.toString(), slippageBps: String(slippageBps), swapMode: "ExactIn", restrictIntermediateTokens: "true" });
+  // a route with fewer accounts leaves room in the transaction for instructions other than the swap
+  if (maxAccounts) q.set("maxAccounts", String(maxAccounts));
+  if (opts?.excludeDexes?.length) q.set("excludeDexes", opts.excludeDexes.join(","));
+  if (opts?.venue) {
+    if (!validVenueLabel(opts.venue)) throw new Error("Invalid venue");
+    q.set("dexes", opts.venue);
+  }
+  if (opts?.ticket) q.set("instructionVersion", "V2");
+  let priced: Quote;
+  try { priced = await cachedQuote(q.toString()); }
+  catch (e) {
+    if (!opts?.ticket || !/quote (400|404|422) /.test(String(e))) throw e;
+    q.delete("instructionVersion"); priced = await cachedQuote(q.toString());
+  }
+  const j = structuredClone(priced);
+  if (opts?.ticket && !auto) {
+    // Use whole output atoms when showing the lower bound carried by the V2 instruction.
+    const floor = BigInt(j.outAmount) * BigInt(10000 - j.slippageBps) / 10000n;
+    if (BigInt(j.otherAmountThreshold) === floor + 1n) j.otherAmountThreshold = floor.toString();
+  }
+  if (opts?.venue && !matchesVenue(j.routePlan, opts.venue)) throw new Error("No route on the selected venue");
+  if (feeOn() && sell) {
+    const f = (BigInt(j.outAmount) * BigInt(FEE_BPS)) / 10_000n;
+    if (f >= BigInt(MIN_FEE_LAMPORTS)) fee = { bps: FEE_BPS, lamports: Number(f), side: "sell", treasury: TREASURY };
+  }
+  j.fee = fee;
+  j.requested = amount;
+  if (auto) {
+    // re-derive the minimum received from the measured tolerance (Jupiter builds the swap from these fields)
+    const mint = inputMint === SOL ? outputMint : inputMint;
+    const a = autoSlippageBps(mint, Number(j.priceImpactPct) || 0);
+    j.slippageBps = a.bps;
+    j.otherAmountThreshold = ((BigInt(j.outAmount) * BigInt(10_000 - a.bps)) / 10_000n).toString();
+    j.auto = a;
+  }
+  return j;
+}
+
+type JupIx = { programId: string; accounts: { pubkey: string; isSigner: boolean; isWritable: boolean }[]; data: string };
+const toIx = (ix: JupIx) => new TransactionInstruction({
+  programId: new PublicKey(ix.programId),
+  keys: ix.accounts.map((a) => ({ pubkey: new PublicKey(a.pubkey), isSigner: a.isSigner, isWritable: a.isWritable })),
+  data: Buffer.from(ix.data, "base64"),
+});
+
+export async function lookupTables(addresses: string[]): Promise<AddressLookupTableAccount[]> {
+  if (!addresses.length) return [];
+  const res = await rpc<{ value: ({ data: [string, string] } | null)[] }>("getMultipleAccounts", [addresses, { encoding: "base64" }], 8000);
+  return res.value.map((acc, i) => acc ? new AddressLookupTableAccount({ key: new PublicKey(addresses[i]), state: AddressLookupTableAccount.deserialize(Buffer.from(acc.data[0], "base64")) }) : null).filter(Boolean) as AddressLookupTableAccount[];
+}
+
+/**
+ * A swap as the pieces Jupiter gives, for a transaction that does more than the swap (features/earn/server/combo.ts):
+ * its compute-budget instructions apart, the swap itself in order, and the lookup tables it uses.
+ */
+export async function swapPieces(q: Quote, user: string): Promise<{ budget: JupIx[]; body: JupIx[]; tables: string[] }> {
+  const { fee, requested, ...quoteResponse } = q;
+  void fee; void requested;
+  const body = { quoteResponse, userPublicKey: user, wrapAndUnwrapSol: true, dynamicComputeUnitLimit: true, prioritizationFeeLamports: { priorityLevelWithMaxLamports: { maxLamports: 400_000, priorityLevel: "medium" } } };
+  const r = await router("/swap-instructions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, 10000);
+  if (!r.ok) throw new Error("swap " + r.status + " " + (await r.text()).slice(0, 160));
+  const ins = await r.json() as { computeBudgetInstructions: JupIx[]; setupInstructions: JupIx[]; swapInstruction: JupIx; cleanupInstruction?: JupIx | null; otherInstructions?: JupIx[]; addressLookupTableAddresses: string[]; error?: string };
+  if (ins.error) throw new Error(ins.error);
+  return {
+    budget: ins.computeBudgetInstructions || [],
+    body: [...(ins.setupInstructions || []), ins.swapInstruction, ...(ins.cleanupInstruction ? [ins.cleanupInstruction] : []), ...(ins.otherInstructions || [])],
+    tables: ins.addressLookupTableAddresses || [],
+  };
+}
+export const toInstruction = (ix: JupIx) => toIx(ix);
+
+export async function buildSwap(q: Quote, user: string, priority: "normal" | "fast" | "turbo", refCode = "", phoenix?: { instructions: TransactionInstruction[]; table: string }): Promise<{ swapTransaction: string; lastValidBlockHeight: number; feeLamports: number; refLamports: number; ticketConfirmation: boolean }> {
+  const maxLamports = priority === "turbo" ? 5_000_000 : priority === "fast" ? 1_500_000 : 400_000;
+  const { fee, requested, ...quoteResponse } = q;
+  void requested;
+  const body = {
+    quoteResponse, userPublicKey: user, wrapAndUnwrapSol: true, dynamicComputeUnitLimit: true,
+    prioritizationFeeLamports: { priorityLevelWithMaxLamports: { maxLamports, priorityLevel: priority === "turbo" ? "veryHigh" : priority === "fast" ? "high" : "medium" } },
+  };
+  const r = await router("/swap-instructions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, 10000);
+  if (!r.ok) throw new Error("swap " + r.status + " " + (await r.text()).slice(0, 160));
+  const ins = await r.json() as { computeBudgetInstructions: JupIx[]; setupInstructions: JupIx[]; swapInstruction: JupIx; cleanupInstruction?: JupIx | null; otherInstructions?: JupIx[]; addressLookupTableAddresses: string[]; error?: string };
+  if (ins.error) throw new Error(ins.error);
+
+  const payer = new PublicKey(user);
+  if (phoenix && (!phoenix.instructions.length || [...phoenix.instructions, ...[...(ins.setupInstructions || []), ins.swapInstruction, ...(ins.cleanupInstruction ? [ins.cleanupInstruction] : []), ...(ins.otherInstructions || [])].map(toIx)].some(ix => ix.keys.some(k => k.isSigner && !k.pubkey.equals(payer)))))
+    throw new Error("Unexpected signer in the swap deposit.");
+
+  const hasFee = !!(fee && fee.lamports > 0 && fee.treasury);
+  // referral: part of our fee goes straight to the referrer's wallet in this transaction
+  let referrer: string | null = null, refLamports = 0;
+  if (hasFee && REF_SHARE_BPS > 0) {
+    try { referrer = referrerFor(user, refCode.replace(/[^a-z0-9]/gi, "").slice(0, 16)); } catch { referrer = null; }
+    refLamports = referrer ? Math.floor((fee!.lamports * REF_SHARE_BPS) / 10_000) : 0;
+    if (referrer && !(refLamports > 0 && await canReceive(referrer, refLamports))) { referrer = null; refLamports = 0; }
+  }
+  const treasuryKey = hasFee ? new PublicKey(fee!.treasury) : null;
+  const feeIxs = (split: boolean): TransactionInstruction[] => !hasFee ? [] : split && referrer
+    ? [SystemProgram.transfer({ fromPubkey: payer, toPubkey: treasuryKey!, lamports: fee!.lamports - refLamports }), SystemProgram.transfer({ fromPubkey: payer, toPubkey: new PublicKey(referrer), lamports: refLamports })]
+    : [SystemProgram.transfer({ fromPubkey: payer, toPubkey: treasuryKey!, lamports: fee!.lamports })];
+  const tipIx = SystemProgram.transfer({ fromPubkey: payer, toPubkey: new PublicKey(pickTip()), lamports: priority === "turbo" ? TIP_DUAL : TIP_SWQOS });
+  const assemble = (split: boolean, tip: boolean): TransactionInstruction[] => [
+    ...(phoenix ? [ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 200_000 })] : ins.computeBudgetInstructions.map(toIx)),
+    ...(fee?.side === "buy" ? feeIxs(split) : []),
+    ...ins.setupInstructions.map(toIx),
+    toIx(ins.swapInstruction),
+    ...(ins.cleanupInstruction ? [toIx(ins.cleanupInstruction)] : []),
+    ...(ins.otherInstructions || []).map(toIx),
+    ...(fee?.side === "sell" ? feeIxs(split) : []),
+    // stake-weighted delivery (Helius Sender): 0.000005 SOL on every swap, 0.0002 SOL dual route on Turbo
+    ...(tip ? [tipIx] : []), ...(phoenix?.instructions || []),
+  ];
+  const [alts, bh] = await Promise.all([lookupTables([...new Set([...(ins.addressLookupTableAddresses || []), ...(phoenix ? [phoenix.table] : [])])]), rpc<{ value: { blockhash: string; lastValidBlockHeight: number } }>("getLatestBlockhash", [{ commitment: "confirmed" }], 8000)]);
+  const compile = (ixs: TransactionInstruction[]) => new VersionedTransaction(new TransactionMessage({ payerKey: payer, recentBlockhash: bh.value.blockhash, instructions: ixs }).compileToV0Message(alts));
+  // a long route can run out of room (1232 bytes): give up the tip first, then the referral split
+  let bytes: Uint8Array | null = null, paid = refLamports;
+  for (const [split, tip] of [[true, true], [true, false], [false, false]] as const) {
+    try { const b = compile(assemble(split, tip)).serialize(); if (b.length <= 1232) { bytes = b; if (!split) paid = 0; break; } } catch { /* too large */ }
+  }
+  if (!bytes) throw new Error("This route is too large for one transaction. Try a smaller size.");
+  if (phoenix) {
+    const sim = await rpc<{ value: { err: unknown; logs?: string[] } }>("simulateTransaction", [Buffer.from(bytes).toString("base64"), { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true, commitment: "confirmed" }], 10_000);
+    if (sim?.value?.err !== null) {
+      const log = [...(sim?.value?.logs || []), JSON.stringify(sim?.value?.err)].join(" ");
+      if (/insufficient lamports|rent|AccountNotFound|Attempt to debit/i.test(log)) throw new Error("Keep more SOL in your wallet for network fees and token account rent.");
+      if (/insufficient funds|InsufficientFunds/i.test(log)) throw new Error("Your wallet balance is too low for this swap and deposit.");
+      if (/slippage|ExceededSlippage/i.test(log)) throw new Error("The price moved. Refresh the quote.");
+      throw new Error("Phoenix could not verify both steps. Refresh the quote and try again.");
+    }
+  }
+  return { swapTransaction: Buffer.from(bytes).toString("base64"), lastValidBlockHeight: bh.value.lastValidBlockHeight, feeLamports: fee?.lamports || 0, refLamports: paid, ticketConfirmation: !phoenix && reviewedSwap(ins, q, user, maxLamports) };
+}
