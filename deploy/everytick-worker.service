@@ -1,0 +1,31 @@
+[Unit]
+Description=everytick worker (tokens, swaps, cards: everything heavy and optional)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/everytick/current
+Environment=APP_ROOT=/opt/everytick/current
+Environment=ET_ROLE=worker
+Environment=PORT=3111
+Environment=HOSTNAME=127.0.0.1
+Environment=WEB_URL=http://127.0.0.1:3110
+Environment=DATA_API_URL=https://perp-api.phoenix.trade
+Environment=SOLANA_RPC=https://api.mainnet-beta.solana.com
+Environment=NODE_ENV=production
+EnvironmentFile=-/etc/everytick/shared.env
+EnvironmentFile=-/etc/everytick/terminal.env
+ExecStart=/usr/bin/node --max-old-space-size=6144 .next/standalone/server.js
+Restart=always
+RestartSec=2
+# a runaway worker is restarted by the kernel/systemd long before it can hurt the node or the web process
+MemoryHigh=7G
+MemoryMax=8G
+OOMScoreAdjust=300
+LimitNOFILE=200000
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

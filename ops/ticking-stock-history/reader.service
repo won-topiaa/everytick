@@ -1,0 +1,16 @@
+[Unit]
+Description=Read-only Ticking equity candle history for Everytick
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/everytick-stock-history/reader.py
+User=emc
+SupplementaryGroups=emc
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

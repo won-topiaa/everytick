@@ -1,0 +1,19 @@
+[Unit]
+Description=everytick agent sandboxes (the one root part of the personal agent: starts gVisor sandboxes for the unprivileged web service)
+After=network-online.target
+# never give up restarting: a release without the daemon's file yet must not leave it failed for good
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment=APP_ROOT=/opt/everytick/current
+# the web service's group may use the socket; set by install-terminal.sh
+EnvironmentFile=-/etc/everytick/agentd.env
+ExecStart=/usr/bin/node /opt/everytick/current/features/agent/daemon/agentd.mjs
+Restart=always
+RestartSec=1
+# sandboxes are never protected from the OOM killer the way the exchange is
+OOMScoreAdjust=300
+
+[Install]
+WantedBy=multi-user.target

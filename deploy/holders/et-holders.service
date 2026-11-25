@@ -1,0 +1,20 @@
+[Unit]
+Description=everytick holders (every token's holders on disk: node snapshot + Geyser + heal)
+After=agave-rpc.service network-online.target
+
+[Service]
+User=sol
+ExecStart=/opt/et-holders/et-holders --db /mnt/solana/holders --snapshots /mnt/solana/snapshots --geyser http://127.0.0.1:10000 --rpc http://127.0.0.1:8899 --listen 127.0.0.1:8920 --cache-mb 2048
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+CPUQuota=800%
+MemoryHigh=16G
+MemoryMax=24G
+Restart=always
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

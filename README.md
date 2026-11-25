@@ -1,0 +1,100 @@
+# everytick-web
+
+Source-available Trade + Vault frontend for **everytick**, the fully on-chain perp DEX on Solana devnet
+(program `7AY437YN1dupEhyahmKAQ6KTRm4nVx52BdyVzTcJbuRZ`). It reproduces the look of the earlier compiled-only build
+(same stylesheet, fonts and class names) on Next.js 15 (app router, `output: "standalone"`).
+
+## What is in here
+
+| Path | What |
+|---|---|
+| `app/page.tsx`, `app/vault/page.tsx` | Trade page and Vault page (client-rendered) |
+| `components/` | UI: market selector, stats bar, chart (lightweight-charts), order book / trades, order panel, positions / orders / fills / funding, account card with Deposit / Withdraw and 1-Click Trading, vault |
+| `features/perps/model/everytick-sdk.ts` | copy of `hlbase/sdk/ts/everytick.ts` (hl-perf) |
+| `features/perps/model/chain.ts` | deployment config, extra decoders, `set_delegate` (42), `vault_deposit` (53), `vault_withdraw` (54), fill-event parser |
+| `lib/deployment.json` | public addresses of the devnet deployment (from `hl_state.json`: markets, fast books, aggs, mint, pool vault, vault PDA, maker slab) |
+| `features/perps/server/indexer.ts` | in-memory indexer started from `instrumentation.ts` |
+| `features/perps/server/sender.ts` | transaction relay with rebroadcast and latency stats |
+| `app/api/*` | HTTP API (below) |
+| `scripts/` | `assemble.sh` (copy static into the standalone dir), `run-local.sh`, `release.sh`, `send-test.mjs`, `relay-check.mjs`, `sim-take-check.mjs` |
+
+### Server indexer
+- Polls all 50 market accounts, 50 FastBooks and the approved maker slabs with `getMultipleAccounts` every 400 ms
+  (`INDEXER_POLL_MS`), oracle aggregate accounts every 2 s.
+- `logsSubscribe` (mentions = program) over the Helius websocket; parses `Program data:` fill events
+  (EVENTS_FAST_FILL 6, EVENTS_FAST_BATCH 7, EVENTS_FILL 1). Fast fills do not name the market, so the transaction is read
+  once to find the FastBook. On a cold start it backfills recent fills of books with `fills > 0`.
+- Candles 1m/5m/15m/1h/4h/1D from the on-chain mark price (series `mark`) and from fills (series `trade`); 24h stats,
+  recent trades, liquidation map (every User account via `getProgramAccounts`, SDK `liquidationPrice`, every 30 s), vault
+  NAV-per-share snapshots (every 60 s). Persisted to `DATA_DIR` (JSON) every 30 s.
+
+### API
+| Route | |
+|---|---|
+| `GET /api/markets` | market configs (`tickUsd` = USD per price unit, `lotBase` = base per lot, IMR-capped leverage, slabs) |
+| `GET /api/book?market=BTC-USDC` | aggregated fast-path depth (`fastDepth` over FastBook + maker slabs), prices in price units |
+| `GET /api/trades?market=` | recent fills |
+| `GET /api/candles?market=&interval=60\|300\|900\|3600\|14400\|86400&series=mark\|trade\|ticking` | |
+| `GET /api/summary` | per-market last / mark / index / 24h change, high/low, volume, OI, funding |
+| `GET /api/vault[?owner=]` | vault state, NAV, share price, returns and APY from snapshots, on-chain proof, owner's VaultDeposit |
+| `GET /api/stream?market=` | SSE: market state, depth, new trades (≤ every 400 ms) |
+| `GET /api/fills?user=`, `GET /api/user?owner=`, `GET /api/liqmap?market=`, `GET /api/health` | |
+| `POST /api/rpc` | JSON-RPC proxy to Helius, allowlist: getAccountInfo, getMultipleAccounts, getLatestBlockhash, getSignatureStatuses, getBalance, getTokenAccountsByOwner, getMinimumBalanceForRentExemption, simulateTransaction, getSlot; per-IP token bucket |
+| `POST /api/send` `{tx: base64}` | returns the signature at once; forwards with `skipPreflight`, rebroadcasts every 400 ms until confirmed or 20 s |
+| `GET /api/send/status?sig=`, `GET /api/send/stats` | status; receive → confirm latency p50 / p90 |
+| `GET /api/ticking-fills-token`, `GET /api/v1/display/trades/{history,stream}` | Ticking integration (off unless `TICKING_ENABLED=1`) |
+
+### Trading
+- Taker orders are `take_fast` (IX 66) IOC against the approved maker slabs. Market = mark ± slippage limit; Limit = IOC
+  at the given price (nothing rests on the book: the fast path has no resting orders and no shards are deployed).
+- Pre-trade preview walks the live depth (levels crossed, average / worst price, slippage vs mark, fee) and runs
+  `simulateTransaction` on the exact transaction (signed by the session key when 1-Click is on) and shows the filled
+  quantity read from the program's fill events.
+- 1-Click Trading: a session keypair in `localStorage`; one wallet transaction creates the delegate record
+  (seeded, 88 B), calls `set_delegate` (IX 42: delegate, expiry slot, max lots per order) and funds the session key with
+  0.01 SOL for fees. Orders are then signed in the browser by the session key and posted to `/api/send`; no wallet popup.
+  Compute budget: price `NEXT_PUBLIC_CU_PRICE` (default 50,000 µlamports), limit 60k CU per take.
+- New User accounts are created at `createWithSeed(wallet, "everytick-user-0", program)`; existing accounts of the wallet
+  are found with `/api/user`.
+
+## Environment
+
+| Variable | Default | |
+|---|---|---|
+| `HELIUS_RPC` | — (required) | Helius devnet HTTPS URL with API key. Server-only; never sent to the browser. |
+| `HELIUS_WS` | derived (`https`→`wss`) | websocket URL for `logsSubscribe` |
+| `VAULT_ACCOUNT` | unset | Vault account (state.rs `Vault`). Unset → the Vault page shows "No vault configured". |
+| `DATA_DIR` | `./data` | indexer persistence |
+| `PORT` / `HOSTNAME` | 3000 / 0.0.0.0 (Next) | use `PORT=3100` |
+| `INDEXER_POLL_MS`, `INDEXER_AGG_MS`, `LIQMAP_MS`, `VAULT_SNAPSHOT_MS` | 400, 2000, 30000, 60000 | |
+| `RPC_RATE_PER_SEC`, `RPC_BURST` | 20, 60 | `/api/rpc` per-IP bucket |
+| `SEND_REBROADCAST_MS`, `SEND_TIMEOUT_MS` | 400, 20000 | relay |
+| `TICKING_BRIDGE` | unset | Ticking candle bridge base URL (`{bridge}/hyperliquid/candles?market=HL-<ticker>`); adds the "Ticking" chart series. No external call when unset. |
+| `TICKING_ENABLED` | unset | `1` enables `/api/ticking-fills-token` and the `/api/v1/display/trades/*` feed for the Ticking chart service |
+| `NEXT_PUBLIC_CU_PRICE` | 50000 | build-time; priority fee in µlamports |
+| `NEXT_PUBLIC_LARGE_TRADE_USD`, `NEXT_PUBLIC_WHALE_TRADE_USD` | 250, 1000 | build-time; chart markers (large also adapts to the top 20 % of fills) |
+
+## Build and run
+
+```bash
+npm ci
+npm run build                     # next build (standalone)
+./scripts/assemble.sh             # copy .next/static and public into .next/standalone
+HELIUS_RPC="$(cat ~/.helius_rpc)" PORT=3100 HOSTNAME=127.0.0.1 node .next/standalone/server.js
+# or: ./scripts/run-local.sh (reads HELIUS_FILE, default /home/claude/.helius_rpc)
+```
+
+## Deploy
+
+1. `npm run release` → `../everytick-web-release.tgz` (standalone server + `.next/static` + `public`; no secrets, no data).
+2. On the host: `mkdir -p /opt/everytick-web && tar xzf everytick-web-release.tgz -C /opt/everytick-web`.
+3. Run with Node 20+: `cd /opt/everytick-web && HELIUS_RPC=... PORT=3100 DATA_DIR=/var/lib/everytick-web node server.js`
+   (systemd unit: `Environment=` lines or an `EnvironmentFile=` readable only by the service user).
+4. Put it behind a reverse proxy that passes `X-Forwarded-For` (rate limiting is per client IP) and does not buffer SSE
+   (`/api/stream`; the route sends `X-Accel-Buffering: no`).
+
+## Tests / checks
+- `BASE=http://127.0.0.1:3100 node scripts/relay-check.mjs` — proxy allowlist, rate limit, relay rebroadcast/expiry.
+- `BASE=... HELIUS_RPC=... node scripts/send-test.mjs 10` — throwaway keypair: airdrop, init_user, set_delegate,
+  session-signed take_fast through `/api/send`, latency stats (needs a working devnet airdrop).
+- `node scripts/sim-take-check.mjs` — simulates a take_fast for an existing account through `/api/rpc` (no keys).

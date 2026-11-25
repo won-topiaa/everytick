@@ -1,0 +1,17 @@
+node_modules/
+.next/
+out/
+data/
+shots/
+__pycache__/
+*.pyc
+.env
+.env.*
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.release-id
+.git-commit
+tsconfig.tsbuildinfo
+.DS_Store
+*.log

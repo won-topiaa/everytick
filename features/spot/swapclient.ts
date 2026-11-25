@@ -1,0 +1,19 @@
+import type { RouteLeg } from "./model/routeview";
+
+export type Quote = { inputMint: string; outputMint: string; requested: string; inAmount: string; outAmount: string; otherAmountThreshold: string; priceImpactPct: string; slippageBps: number; routePlan: RouteLeg[]; platformFee?: { amount: string; feeBps: number } | null; fee?: { bps: number; lamports: number; side: "buy" | "sell" } | null; auto?: { bps: number; volBps: number | null } | null };
+
+function fromB64(s: string) { const bin = atob(s); const out = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out; }
+
+export async function rpc<T>(method: string, params: unknown[]): Promise<T> {
+  const r = await fetch("/api/rpc", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+  const j = await r.json();
+  if (j.error) throw new Error(j.error.message || "rpc");
+  return j.result;
+}
+
+export async function buildWalletSwap(quote: Quote, owner: string, priority: "normal" | "fast" | "turbo", deposit?: "phoenix") {
+  const response = await fetch("/api/swap/tx", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ quote, user: owner, priority, deposit }) });
+  const result = await response.json();
+  if (!response.ok || !result.swapTransaction) throw new Error(result.error || "Could not build the swap.");
+  return { wire: fromB64(result.swapTransaction), ticketConfirmation: result.ticketConfirmation === true };
+}

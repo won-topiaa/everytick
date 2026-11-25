@@ -1,0 +1,7 @@
+[Unit]
+Description=Check for completed Ticking equity archive updates
+[Timer]
+OnBootSec=20s
+OnUnitInactiveSec=90s
+[Install]
+WantedBy=timers.target

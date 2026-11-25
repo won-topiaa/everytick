@@ -1,0 +1,71 @@
+export async function register() {
+  if (process.env.NEXT_RUNTIME !== "nodejs" || process.env.NEXT_PHASE === "phase-production-build") return;
+  const { ROLE } = await import("./lib/server/role");
+  await import("./lib/server/looplag");
+  (await import("./lib/server/rpc")).startRpcProbe();
+  // Token state lives in the route bundle's module instance, so it is started by a request to this process,
+  // not by importing it here (instrumentation is bundled separately and would get its own empty copy).
+  const warmTokens = () => setTimeout(() => { fetch(`http://127.0.0.1:${process.env.PORT || 3000}/api/tokens/pulse`).then((r) => r.arrayBuffer()).catch(() => undefined); }, 1500).unref?.();
+  // the Telegram bot: one reader per token, so the primary's worker only (features/telegram/server/bot.ts)
+  if (ROLE !== "web" && process.env.ET_STANDBY !== "1" && process.env.TG_BOT_TOKEN) import("./features/telegram/server/bot").then((m) => m.startBot()).catch(() => undefined);
+  // the news engine lives in the route's module (like the token state): one request to this process starts it
+  // Jupiter Perps' open positions are found and followed in the worker (a 330 MB scan each quarter hour); the web
+  // process asks it for them (features/perps/server/jupliq.ts)
+  if (ROLE === "worker" && process.env.ET_STANDBY !== "1") import("./features/perps/server/jupliq").then((m) => m.jupLiq()).catch(() => undefined);
+  if (ROLE !== "web") setTimeout(() => { fetch(`http://127.0.0.1:${process.env.PORT || 3000}/api/worker/news/front`).then((r) => r.arrayBuffer()).catch(() => undefined); }, 4000).unref?.();
+  // the first visitor after a start should not be the one who waits for a cold read (measured 18 Nov 2026: the
+  // releases calendar 7.6 s, the front page's panel 1.2 s): each is asked for once here, one after another
+  if (ROLE !== "web") setTimeout(async () => {
+    for (const path of ["/api/worker/releases", "/api/worker/front", "/api/worker/lpyields", "/api/tokens/stocks?part=tradable"]) {
+      await fetch(`http://127.0.0.1:${process.env.PORT || 3000}${path}`, { signal: AbortSignal.timeout(30_000) }).then((r) => r.arrayBuffer()).catch(() => undefined);
+    }
+  }, 8000).unref?.();
+  // what every venue quotes, written down every hour (features/perps/server/markethistory.ts)
+  if (ROLE !== "web") Promise.all([import("./features/perps/server/markethistory"), import("./features/perps/server/venues")]).then(([h, v]) => h.startVenueLog(() => v.venuesBoard())).catch(() => undefined);
+  if (ROLE !== "web") (await import("./features/stocks/server/equityCare")).startEquityCare();
+  if (ROLE === "worker") { warmTokens(); return; } // the worker never touches the trading path
+  const { live } = await import("./features/perps/server/live");
+  if (ROLE === "web") { const { startPulseMirror } = await import("./features/markets/server/initial"); startPulseMirror(); }
+  else warmTokens();
+  try { live(); } catch { /* the market routes report the failure */ }
+  const { spawn } = await import("node:child_process");
+  const path = await import("node:path");
+  const root = process.env.APP_ROOT || process.cwd();
+  const script = path.join(root, "relay", "server.mjs");
+  // the order service runs beside the app and comes back by itself if it dies (backoff 1 s → 30 s)
+  let delay = 1000;
+  const start = () => {
+    const startedAt = Date.now();
+    const child = spawn(process.execPath, [script], { cwd: root, env: process.env, stdio: "inherit" });
+    child.on("exit", (code) => {
+      if (Date.now() - startedAt > 60_000) delay = 1000;
+      console.error("[relay] exited with " + code + "; restarting in " + delay + " ms");
+      setTimeout(start, delay);
+      delay = Math.min(30_000, delay * 2);
+    });
+  };
+  start();
+  // options: the default tabs (BTC options, the board) answer from memory on the first visit
+  setTimeout(() => {
+    import("./features/asset/server/options").then(async ({ snapshot, board }) => {
+      await snapshot("BTC").catch(() => undefined);
+      await board().catch(() => undefined);
+    }).catch(() => undefined);
+  }, 4000).unref?.();
+  // whales: large fills and the accounts behind them, from the first minute
+  setTimeout(() => { import("./features/perps/server/whales").then(({ whales }) => whales()).catch(() => undefined); }, 6000).unref?.();
+  // the liquidation map and the markets' own history are written from the first minutes, not from the first visitor
+  setTimeout(() => { import("./features/perps/server/liqmap").then(({ liqMaps }) => liqMaps()).catch(() => undefined); }, 9000).unref?.();
+  setTimeout(() => { Promise.all([import("./features/perps/server/markethistory"), import("./features/perps/server/live")]).then(([h, l]) => h.startTickLog(() => l.live().list())).catch(() => undefined); }, 9000).unref?.();
+  // points: every registered wallet is re-scored on a schedule (wash checks must not wait for a visit)
+  if (process.env.POINTS_SYNC_MIN !== "0") {
+    const { syncAll } = await import("./features/points/server/db");
+    const every = Math.max(5, Number(process.env.POINTS_SYNC_MIN || 15)) * 60_000;
+    let running = false;
+    setInterval(() => {
+      if (running) return;
+      running = true;
+      syncAll().catch(() => undefined).finally(() => { running = false; });
+    }, every);
+  }
+}

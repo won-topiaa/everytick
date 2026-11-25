@@ -1,0 +1,27 @@
+{
+  "makerPointsPerUsd": 1,
+  "takerPointsPerUsd": 0.35,
+  "holdPointsPerUsdHour": 0.01,
+  "minHoldUsd": 25,
+  "dailyVolumeCapUsd": 50000,
+  "volumeTiers": [
+    { "upToUsd": 50000, "mult": 1 },
+    { "upToUsd": 250000, "mult": 0.5 },
+    { "upToUsd": 2000000, "mult": 0.2 },
+    { "upToUsd": null, "mult": 0.05 }
+  ],
+  "holdDailyCapPoints": 500,
+  "roundTripWindowSec": 90,
+  "makerRoundTrips": true,
+  "quote": {
+    "pointsPerUsdMinute": 0.001,
+    "fullSpreadBps": 5,
+    "maxSpreadBps": 30,
+    "minUsdPerSide": 100,
+    "maxUsdPerSide": 10000,
+    "dailyCapPoints": 10000
+  },
+  "referrerShareBps": 1000,
+  "refereeBoostBps": 1500,
+  "refereeBoostEpochs": 4
+}

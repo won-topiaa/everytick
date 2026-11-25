@@ -1,0 +1,191 @@
+/**
+ * A Phoenix account payload read into positions (with each one's liquidation estimate, counting the others in the
+ * same subaccount), resting orders and collateral. Pure, so the server (the agent's watch) reads accounts the same
+ * way the screen does. Moved out of Blotter.tsx on 17 Nov, unchanged.
+ */
+import { liquidationEstimate, maintenanceFraction } from "./liq.ts";
+import { dash, loc, lotsToSize } from "../../../lib/format.ts";
+import type { MarketRow } from "../useLive";
+
+export interface Pos {
+  symbol: string; side: "long" | "short"; size: number; entry: number; mark: number | null;
+  liq: number | null; margin: number | null; pnl: number | null; tp: number | null; sl: number | null;
+  /** trader subaccount holding it: 0 is the cross account, others are isolated */
+  sub: number; isolated: boolean;
+  /** what the position is worth at the mark: |size| × mark */
+  value: number | null;
+  /** the margin it holds: for a cross position its value over the market's highest leverage (Phoenix's "Margin"); for an isolated one, what is in its own account */
+  held: number | null;
+  /** its gain as a share of its margin: for a cross position the margin it was opened with (entry value over the market's highest leverage), for an isolated one what is in its own account */
+  pnlPct: number | null;
+  /** its value over the account's margin equity: how leveraged this one position makes the account */
+  lev: number | null;
+}
+export interface Resting {
+  symbol: string; side: string; price: number; size: number; filled: number; id: string; sequence: string; sub: number;
+}
+
+
+/** Phoenix keeps collateral in quote lots: 1,000,000 per USD. */
+const QUOTE_LOTS_PER_USD = 1e6;
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+export function parseAccount(payload: any, markets: MarketRow[]) {
+  const subs: any[] = payload?.state?.snapshot?.subaccounts || [];
+  const cross = subs.find((x) => Number(x.subaccountIndex) === 0) || null;
+  const usdOf = (lots: unknown) => { const n = Number(lots); return Number.isFinite(n) ? n / QUOTE_LOTS_PER_USD : null; };
+  // USDC plus SOL posted, the SOL at what Phoenix counts it for (spotUsd, from the account route); without the SOL a
+  // trader whose collateral is SOL had nothing to size from
+  const spot = typeof payload?.spotUsd === "number" && Number.isFinite(payload.spotUsd) ? payload.spotUsd : 0;
+  const collateral = cross ? (usdOf(cross.collateral) ?? 0) + spot : null;
+  // The SOL posted, at what it would sell for: from the markets on the screen (the price moves between readings of
+  // the account), else from the server's reading, else (neither known) at what it is counted for, which is less.
+  const solRow = (cross?.spotCollaterals || []).find((x: any) => x.symbol === "SOL");
+  const solPosted = solRow ? Number(solRow.balance) / Math.pow(10, Number(solRow.decimals) || 9) : 0;
+  const solMark = markets.find((m) => m.symbol === "SOL")?.mark ?? null;
+  const hasOtherSpot = (cross?.spotCollaterals || []).some((r: any) => r.symbol !== "SOL" && Number(r.balance) > 0);
+  const spotUnknown = hasOtherSpot && (payload?.spotUsd == null || payload?.spotWorthUsd == null);
+  const solWorth = hasOtherSpot ? Number(payload?.spotWorthUsd) : !(solPosted > 0) ? 0
+    : solMark && solMark > 0 ? solPosted * solMark
+    : typeof payload?.spotWorthUsd === "number" && Number.isFinite(payload.spotWorthUsd) ? payload.spotWorthUsd : spot;
+  const positions: Pos[] = [];
+  const orders: Resting[] = [];
+  for (const sub of subs) {
+    const index = Number(sub.subaccountIndex) || 0;
+    const subCollateral = (usdOf(sub.collateral) ?? 0) + (index === 0 ? spot : 0);
+    // rows first, so each position's liquidation estimate can count the others in the same account
+    const rowsHere = (sub.positions || []).map((p: any) => {
+      const market = markets.find((m) => m.symbol === p.symbol);
+      const dec = market?.baseLotsDecimals ?? Number(payload?.decimals?.[p.symbol] || 0);
+      const size = lotsToSize(p.basePositionLots, dec);
+      const entry = Number(p.entryPriceUsd);
+      const mark = market?.mark ?? null;
+      // ticks to USD from the position's own entry (exact for this market), else the market's tick size
+      const tickUsd = Number(p.entryPriceTicks) > 0 && entry > 0 ? entry / Number(p.entryPriceTicks) : market?.tick || null;
+      const trig = (list: any[]) => {
+        const live = (list || []).find((t) => !t.status || /active|pending|open/i.test(String(t.status)));
+        const ticks = Number(live?.trigger?.triggerPriceTicks);
+        return tickUsd && ticks > 0 ? ticks * tickUsd : null;
+      };
+      return {
+        p, market, size, entry, mark,
+        tp: trig([...(p.conditionalTakeProfitTriggers || []), ...(p.takeProfitTriggers || [])]),
+        sl: trig([...(p.conditionalStopLossTriggers || []), ...(p.stopLossTriggers || [])]),
+        mm: maintenanceFraction(market),
+      };
+    }).filter((r: any) => r.size != null && r.size !== 0);
+    for (const r of rowsHere) {
+      const s = r.size as number;
+      const est = liquidationEstimate({ size: s, entry: r.entry, mark: r.mark, maintenance: r.mm }, subCollateral,
+        rowsHere.filter((o: any) => o !== r).map((o: any) => ({ size: o.size, entry: o.entry, mark: o.mark, maintenance: o.mm })));
+      const ref = r.mark ?? r.entry;
+      const liq = est != null && (s > 0 ? est < ref : est > ref) ? est : null;
+      // The figures a positions table carries, worked out the way Phoenix's own table does (checked against it for
+      // one account on 19 Nov 2026, to the cent): value at the mark; margin = value over the market's highest
+      // leverage; gain as a share of the margin the position was opened with.
+      const maxLev = Number(r.market?.maxLeverage) > 0 ? Number(r.market.maxLeverage) : null;
+      const pnl = r.mark != null && Number.isFinite(r.entry) ? (r.mark - r.entry) * s : null;
+      const value = ref > 0 ? Math.abs(s) * ref : null;
+      const opened = maxLev && r.entry > 0 ? (Math.abs(s) * r.entry) / maxLev : null;
+      positions.push({
+        symbol: r.p.symbol,
+        side: s > 0 ? "long" : "short",
+        size: s,
+        entry: r.entry,
+        mark: r.mark,
+        liq,
+        margin: index === 0 ? null : subCollateral,
+        pnl,
+        tp: r.tp, sl: r.sl,
+        sub: index,
+        isolated: index !== 0,
+        value,
+        held: index === 0 ? (maxLev && value != null ? value / maxLev : null) : subCollateral,
+        // an isolated position's margin is what is in its own account: its gain is a share of that
+        pnlPct: pnl == null ? null : index !== 0 ? (subCollateral > 0 ? pnl / subCollateral : null) : opened ? pnl / opened : null,
+        lev: null,
+      });
+    }
+    for (const group of sub.orders || []) {
+      for (const o of group.orders || []) {
+        const market = markets.find((m) => m.symbol === group.symbol);
+        const dec = market?.baseLotsDecimals ?? 0;
+        const size = lotsToSize(o.sizeRemainingLots, dec) || 0;
+        const initial = lotsToSize(o.initialSizeLots, dec) || size;
+        orders.push({
+          symbol: group.symbol,
+          side: String(o.side || ""),
+          price: Number(o.priceUsd),
+          size,
+          filled: Math.max(0, initial - size),
+          id: group.symbol + ":" + index + ":" + o.orderSequenceNumber,
+          sequence: String(o.orderSequenceNumber),
+          sub: index,
+        });
+      }
+    }
+  }
+  const trades = rows(payload?.trades).map((t) => ({
+    time: when(t.timestamp || t.time),
+    symbol: String(t.symbol || t.marketSymbol || ""),
+    side: String(t.side || ""),
+    size: String(t.baseQty || t.size || ""),
+    price: String(t.price || t.priceUsd || ""),
+    pnl: String(t.realizedPnl ?? t.pnl ?? dash),
+  }));
+  const funding = rows(payload?.funding).map((f) => ({
+    time: when(f.timestamp || f.time),
+    symbol: String(f.symbol || ""),
+    amount: String(f.fundingPayment ?? f.amount ?? f.payment ?? dash),
+  }));
+  // Rows keep their place. The venue lists an account's positions in an order that changes from one read to the
+  // next (SOL over ETH on one screen, ETH over SOL on the next, the same account, 19 Nov 2026): a row a hand is going
+  // to (Market, to close it) must not be another row when the press lands. Cross first (they share one margin),
+  // then isolated; within each by market name, then side. Orders the same way, then by price.
+  const byName = (a: { symbol: string; side?: string }, b: { symbol: string; side?: string }) => a.symbol.localeCompare(b.symbol) || String(a.side).localeCompare(String(b.side));
+  positions.sort((a, b) => Number(!!a.isolated) - Number(!!b.isolated) || byName(a, b));
+  orders.sort((a, b) => byName(a, b) || (Number(a.price) || 0) - (Number(b.price) || 0));
+  const isolatedUsd = subs.filter((x) => Number(x.subaccountIndex) !== 0).reduce((a, x) => a + (usdOf(x.collateral) || 0), 0);
+  const balances = [
+    ...(collateral != null ? [{ asset: "USD (cross)", amount: loc(collateral, { maximumFractionDigits: 2 }) }] : []),
+    ...(isolatedUsd > 0 ? [{ asset: "USD (isolated)", amount: loc(isolatedUsd, { maximumFractionDigits: 2 }) }] : []),
+    ...((cross?.spotCollaterals || []).map((x: any) => ({ asset: String(x.symbol || "Spot"), amount: String(Number(x.balance) / Math.pow(10, Number(x.decimals) || 0)) }))),
+  ];
+  // `isolatedUsd`: the margin set aside in isolated positions' own accounts. It is the trader's money as much as the
+  // cross balance is; leaving it out made an account that trades isolated read as worth only its unrealized PnL.
+  //
+  // Two figures, never to be swapped:
+  //   `collateral` is what an order in the cross account can be sized from: USDC plus posted SOL at what Phoenix
+  //                counts it for. It is not what the trader has.
+  //   `worth`      is what the trader has in this account: USDC, posted SOL at its price, the isolated margin, and
+  //                what the open positions have made or lost. Every total on a screen is built from this one.
+  //   `available`  is what a new order in the cross account can still be sized from: the margin figure, plus what
+  //                the cross positions have made or lost, less the margin they hold. Sizing from `collateral`
+  //                offered money that open positions were already using, and Phoenix refused the order.
+  const usdc = cross ? usdOf(cross.collateral) ?? 0 : 0;
+  const pnl = positions.reduce((a, p) => a + (p.pnl || 0), 0);
+  const worth = subs.length && !spotUnknown ? usdc + solWorth + isolatedUsd + pnl : null;
+  const crossPos = positions.filter((p) => !p.isolated);
+  const equity = collateral != null && !spotUnknown ? collateral + crossPos.reduce((a, p) => a + (p.pnl || 0), 0) : null;
+  const used = crossPos.reduce((a, p) => a + (p.held || 0), 0);
+  const available = equity != null ? Math.max(0, equity - used) : null;
+  for (const p of positions) {
+    const base = p.isolated ? (p.margin || 0) + (p.pnl || 0) : equity;
+    p.lev = p.value != null && base && base > 0 ? p.value / base : null;
+  }
+  const exposure = positions.reduce((a, p) => a + (p.value || 0), 0);
+  return { open: !!payload?.open, collateral, isolatedUsd, usdc, sol: { posted: solPosted, worth: solWorth, counted: spot }, pnl, worth, equity, used, available, exposure, positions, orders, trades, funding, balances };
+}
+
+function rows(v: any): any[] {
+  if (Array.isArray(v)) return v;
+  if (Array.isArray(v?.data)) return v.data;
+  if (Array.isArray(v?.history)) return v.history;
+  return [];
+}
+function when(v: unknown) {
+  if (typeof v === "string" && v.includes("T")) return new Date(v).toLocaleString();
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return dash;
+  return new Date((n > 1e12 ? n : n * 1000)).toLocaleString();
+}

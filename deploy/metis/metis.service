@@ -1,0 +1,22 @@
+[Unit]
+Description=Jupiter Metis self-hosted swap API (localhost:8090, everytick)
+After=network-online.target agave-rpc.service
+Wants=network-online.target
+ConditionPathExists=/etc/metis/metis.env
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/metis/metis.env
+# refuse to start without a key instead of crash-looping
+ExecStartPre=/bin/sh -c 'grep -Eq "^BINARY_KEY=.+" /etc/metis/metis.env'
+ExecStart=/opt/metis/metis-binary --rpc-url ${RPC_URL} --yellowstone-grpc-endpoint ${YELLOWSTONE_GRPC_ENDPOINT} --host 127.0.0.1 --port 8090
+Restart=always
+RestartSec=3
+MemoryMax=32G
+LimitNOFILE=1000000
+DynamicUser=yes
+StateDirectory=metis
+WorkingDirectory=/var/lib/metis
+
+[Install]
+WantedBy=multi-user.target
