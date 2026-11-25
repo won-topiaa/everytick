@@ -590,7 +590,7 @@ async function build(body) {
   if (body.reduceOnly && (kind === "market" || kind === "limit") && qty > 0) {
     const lots = await positionLots(authority, symbol, sub);
     if (lots == null) return { ok: false, code: "network", message: "Your position could not be read just now. Try again in a moment." };
-    if (!lots) return { ok: false, message: "There is no open position in this market to reduce." };
+    if (!lots) return { ok: false, message: "Reduce only is on, but you have no open position in this market. Turn off Reduce only to open a new position." };
     if ((lots > 0) !== (side === venue.Side.Ask)) return { ok: false, message: "Reduce-only: this order would open or grow a position." };
     const dec = await lotDecimals(symbol);
     if (Number.isFinite(dec)) {
