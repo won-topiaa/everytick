@@ -40,3 +40,22 @@ test("invite codes: made from the safe alphabet, read back however they are type
   assert.equal(cleanCode("ET-ABC"), null);
   assert.equal(cleanCode(42), null);
 });
+
+import { maskEmailDomain, requeueColumn } from "./alpha.ts";
+test("re-submitting a known address re-queues confirm_mail or seat_mail after the 10-minute cooldown", () => {
+  const now = 1_800_000_000_000;
+  const cd = 10 * 60_000;
+  // Unconfirmed: re-queues confirm_mail only past cooldown and when not already queued
+  assert.equal(requeueColumn({ seat: null, confirm_mail: "sent", seat_mail: "none", next_try: now - cd - 1 }, now), "confirm_mail");
+  assert.equal(requeueColumn({ seat: null, confirm_mail: "failed", seat_mail: "none", next_try: now - cd - 1 }, now), "confirm_mail");
+  assert.equal(requeueColumn({ seat: null, confirm_mail: "sent", seat_mail: "none", next_try: now - cd }, now), null);
+  assert.equal(requeueColumn({ seat: null, confirm_mail: "queued", seat_mail: "none", next_try: now - cd - 1 }, now), null);
+  // Confirmed (already seated): re-queues seat_mail (invite code / login link) past cooldown
+  assert.equal(requeueColumn({ seat: 12, confirm_mail: "sent", seat_mail: "sent", next_try: now - cd - 1 }, now), "seat_mail");
+  assert.equal(requeueColumn({ seat: 12, confirm_mail: "skip", seat_mail: "failed", next_try: now - cd - 1 }, now), "seat_mail");
+  assert.equal(requeueColumn({ seat: 12, confirm_mail: "sent", seat_mail: "sent", next_try: now - cd + 1000 }, now), null);
+  assert.equal(requeueColumn({ seat: 12, confirm_mail: "sent", seat_mail: "queued", next_try: now - cd - 1 }, now), null);
+  // Email masking for server logs
+  assert.equal(maskEmailDomain("alice@example.com"), "*@example.com");
+  assert.equal(maskEmailDomain("invalid"), "unknown");
+});

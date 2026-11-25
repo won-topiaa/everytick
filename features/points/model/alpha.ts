@@ -60,3 +60,17 @@ export function cleanCode(input: unknown): string | null {
   return /^[0-9A-HJKMNP-TV-Z]{8}$/.test(s) ? s : null;
 }
 export const showCode = (code: string) => "ET-" + code.slice(0, 4) + "-" + code.slice(4);
+
+/** When an already-known address submits the form again: which mail to re-queue (10 min cooldown), or null. */
+export function requeueColumn(
+  row: { seat: number | null; confirm_mail: string; seat_mail: string; next_try: number },
+  now: number,
+  cooldownMs = 10 * 60_000,
+): "confirm_mail" | "seat_mail" | null {
+  if (now - row.next_try <= cooldownMs) return null;
+  if (row.seat == null) return row.confirm_mail !== "queued" ? "confirm_mail" : null;
+  return row.seat_mail !== "queued" ? "seat_mail" : null;
+}
+
+/** Redact the local part of an email address for server logs (`*@domain`). */
+export const maskEmailDomain = (email: string) => (email.includes("@") ? "*@" + email.slice(email.indexOf("@") + 1) : "unknown");

@@ -11,7 +11,7 @@
 import "server-only";
 import crypto from "node:crypto";
 import { db } from "./db";
-import { ALPHA_SEATS, alphaStatus, cleanCode, emailKey, makeCode, seatsLeft, showCode, type AlphaStatus } from "@/features/points/model/alpha";
+import { ALPHA_SEATS, alphaStatus, cleanCode, emailKey, makeCode, maskEmailDomain, requeueColumn, seatsLeft, showCode, type AlphaStatus } from "@/features/points/model/alpha";
 import { gateOn, passToken, passValue } from "./alphapass";
 
 const SITE = (process.env.SITE_URL || "https://everytick.xyz").replace(/\/$/, "");
@@ -62,8 +62,9 @@ export function alphaJoin(email: string, extra: { handle?: string | null; wallet
   const d = table(), key = emailKey(email), now = Date.now();
   const had = d.prepare("SELECT * FROM alpha_waitlist WHERE key = ?").get(key) as Row | undefined;
   if (had) {
-    // asked again before confirming: the first mail goes out once more, at most every ten minutes
-    if (had.seat == null && had.confirm_mail !== "queued" && now - had.next_try > 10 * 60_000) d.prepare("UPDATE alpha_waitlist SET confirm_mail = 'queued', tries = 0, next_try = ? WHERE key = ?").run(now, key);
+    // asked again: re-queue confirm_mail if unconfirmed, or seat_mail (invite code / login link) if already seated (10 min cooldown)
+    const col = requeueColumn(had, now);
+    if (col) d.prepare(`UPDATE alpha_waitlist SET ${col} = 'queued', tries = 0, next_try = ? WHERE key = ?`).run(now, key);
     kick();
     return { fresh: false, status: alphaStatus(had.seat, SEATS) };
   }
@@ -177,7 +178,12 @@ function seatMail(row: Row) {
 }
 async function send(to: string, mail: { subject: string; text: string; html: string }): Promise<boolean> {
   const r = await fetch("https://api.resend.com/emails", { method: "POST", signal: AbortSignal.timeout(8000), headers: { authorization: "Bearer " + KEY(), "content-type": "application/json" }, body: JSON.stringify({ from: FROM, to: [to], subject: mail.subject, text: mail.text, html: mail.html }) });
-  return r.ok;
+  if (!r.ok) {
+    const body = await r.text().catch(() => "");
+    console.error(`[alpha-mail] resend failed status=${r.status} to=${maskEmailDomain(to)} subject=${JSON.stringify(mail.subject)} body=${body.slice(0, 300)}`);
+    return false;
+  }
+  return true;
 }
 let running = false, timer: NodeJS.Timeout | null = null;
 /** Sends what is queued, a few at a time; a failure is tried again later, five times in all. */
@@ -192,7 +198,10 @@ async function drain() {
     for (const row of rows) {
       const which = row.seat_mail === "queued" ? "seat_mail" : "confirm_mail";
       let ok = false;
-      try { ok = await send(row.email, which === "seat_mail" ? seatMail(row) : confirmMail(row)); } catch { ok = false; }
+      try { ok = await send(row.email, which === "seat_mail" ? seatMail(row) : confirmMail(row)); } catch (err) {
+        console.error(`[alpha-mail] send error (${which}) to=${maskEmailDomain(row.email)}:`, err instanceof Error ? err.message : String(err));
+        ok = false;
+      }
       if (ok) d.prepare(`UPDATE alpha_waitlist SET ${which} = 'sent', tries = 0, next_try = ? WHERE key = ?`).run(Date.now(), row.key);
       else if (row.tries >= 4) d.prepare(`UPDATE alpha_waitlist SET ${which} = 'failed', next_try = ? WHERE key = ?`).run(Date.now(), row.key);
       else d.prepare("UPDATE alpha_waitlist SET tries = tries + 1, next_try = ? WHERE key = ?").run(Date.now() + 30_000 * 2 ** row.tries, row.key);

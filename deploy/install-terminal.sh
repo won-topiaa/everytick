@@ -85,6 +85,7 @@ tar xzf "$tmp/src.tgz" -C "$REL"
 rm -rf "$tmp"
 cd "$REL"
 basename "$REL" > .release-id
+[ -n "${GIT_COMMIT:-}" ] && echo "$GIT_COMMIT" > .git-commit || true
 
 log "build"
 # same lockfile as the live release: reuse its node_modules (hard links, instant) instead of a fresh install
@@ -92,6 +93,10 @@ if [ -n "$PREV" ] && [ -d "$PREV/node_modules" ] && cmp -s package-lock.json "$P
 else npm ci --no-audit --no-fund --legacy-peer-deps; fi
 # NEXT_PUBLIC_* settings (Privy app id…) are baked into the client bundle at build time
 if [ -s "$ENVDIR/terminal.env" ]; then set -a; eval "$(grep -E '^NEXT_PUBLIC_[A-Z0-9_]+=' "$ENVDIR/terminal.env")"; set +a; fi
+if [ "${SKIP_TESTS:-0}" != "1" ]; then
+  log "unit tests"
+  npm test
+fi
 NEXT_TELEMETRY_DISABLED=1 npm run build
 bash scripts/assemble.sh
 fi
@@ -277,8 +282,14 @@ systemctl is-active everytick everytick-worker everytick-watch $([ "$STANDBY" = 
 echo "runs as: web $(ps -o user= -p "$(systemctl show -p MainPID --value everytick)" 2>/dev/null), worker $(ps -o user= -p "$(systemctl show -p MainPID --value everytick-worker)" 2>/dev/null); agentd $(systemctl is-active et-agentd 2>/dev/null)"
 if [ -n "$SHIP" ]; then
   log "ship release to the standby store"
-  if tar czf /tmp/et-release.tgz --anchored --exclude=./node_modules --exclude=./.next/cache --exclude=./shots -C "$REL" . \
-     && curl -fsS -m 900 -T /tmp/et-release.tgz "$SHIP" -o /dev/null; then echo "shipped $(du -h /tmp/et-release.tgz | cut -f1)"; else echo "SHIP FAILED (the release itself is live)"; fi
+  if tar czf /tmp/et-release.tgz --anchored --exclude=./node_modules --exclude=./.next/cache --exclude=./shots -C "$REL" .; then
+    case "$SHIP" in
+      s3://*) aws s3 cp /tmp/et-release.tgz "$SHIP" --region ap-northeast-1 --only-show-errors && echo "shipped $(du -h /tmp/et-release.tgz | cut -f1)" || echo "SHIP FAILED (the release itself is live)" ;;
+      *) curl -fsS -m 900 -T /tmp/et-release.tgz "$SHIP" -o /dev/null && echo "shipped $(du -h /tmp/et-release.tgz | cut -f1)" || echo "SHIP FAILED (the release itself is live)" ;;
+    esac
+  else
+    echo "SHIP FAILED (the release itself is live)"
+  fi
   rm -f /tmp/et-release.tgz
 fi
 echo "done: https://$DOMAIN  release $(basename "$REL")"
