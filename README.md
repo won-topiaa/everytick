@@ -47,9 +47,11 @@ Source-available Trade + Vault frontend for **everytick**, the fully on-chain pe
 ### Trading
 #### Chart indicators
 
-The searchable Indicators menu contains 51 studies. Existing saved identifiers (`ema`, `ema:50`, etc.)
-are unchanged. "On chart" edits the lookback of single-period studies; identical overlays share a drawing
-and each oscillator has a scrollable pane. The 32 OHLCV additions are:
+The Indicators menu contains 113 studies. Search by name, abbreviation or description, filter by
+category, or star a study and choose **Favourites**. Add a study twice for independent instances.
+In **On chart → Settings**, edit formula inputs, price source (where meaningful), plot visibility,
+colour, stroke width and oscillator reference levels. Save applies the settings to that instance only.
+The original 19 studies and the following 32 Stage 1 studies retain their defaults:
 
 | Studies | Default parameters |
 |---|---|
@@ -72,7 +74,7 @@ and each oscillator has a scrollable pane. The 32 OHLCV additions are:
 | Accumulation/Distribution, Chaikin Money Flow | Cumulative base-volume money flow; 20-bar money flow / base volume |
 | Volume MA | SMA 20 of the existing volume pane's display units, without duplicating bars |
 
-Definitions follow the [TradingView built-in indicator reference](https://www.tradingview.com/support/folders/43000587405-technical-indicators/).
+Definitions follow the [TradingView built-in indicator reference](https://www.tradingview.com/support/folders/43000587405-built-in-indicators/).
 New EMA-based studies use first-value EMA seeding; existing EMA/MACD retain their original SMA seed for
 saved-chart compatibility. TRIX uses the built-in Pine log-change convention rather than percentage
 change of a smoothed raw price. Explicit null gaps restart recursive state and suppress incomplete windows;
@@ -93,8 +95,64 @@ volatility scaled by seconds.
 Volume Profile (visible/fixed/session) is deferred: chart OHLCV alone does not contain intrabar volume-at-price,
 and distributing it across the candle range would fabricate that distribution. Volume Delta and Cumulative
 Volume Delta are also deferred: `Bar` has base/quote volume but no historical taker-buy/sell breakdown.
-The existing live CVD layer is not a substitute for full historical taker volume. Manual VWAP anchors,
-exchange calendars, alternate pivot types, and projected Zig Zag legs are not included in this stage.
+The existing live CVD layer is not a substitute for full historical taker volume.
+
+**Stage 2 catalogue.** The 62 additions below include names from both the Supercharts help index
+and the [Advanced Charts library list](https://www.tradingview.com/charting-library-docs/latest/ui_elements/indicators/Indicators-List/).
+The latter documents some names without a formula or defaults. The editor shows the actual Everytick
+inputs; matching a library name is not a claim of pixel-for-pixel or seed-for-seed TradingView parity.
+
+| Group | Additions |
+|---|---|
+| Moving averages and prices | ALMA, KAMA, LSMA (rolling regression endpoint), McGinley Dynamic, Hamming MA, Moving Average Channel, Guppy Multiple Moving Average, Median Price (HL2), Typical Price (HLC3), Average Price (OHLC4), Median (rolling median, EMA cloud and ATR bands) |
+| Bands, stops and time | Envelope, Standard Error Bands, Chandelier Exit, Chande Kroll Stop, Volatility Stop, Bollinger Bars (equal-width bodies and wicks, not Bollinger Bands), 52 Week High/Low, Trading Sessions, TWAP, Visible Average Price |
+| Oscillators | Accelerator, BBTrend, PPO, PMO, CMO, Connors RSI, Coppock Curve, DPO, Fisher Transform, KST, Pring's Special K, RCI, RCI Ribbon, Relative Vigor, SMI, SMI Ergodic, Trend Strength, Woodies CCI, Aroon Oscillator, Balance of Power, Bull Bear Power, Chop Zone, Linear Regression Slope, Majority Rule |
+| Volatility | Mass Index, Standard Error, Chaikin Volatility, Choppiness Index, Ulcer Index, Average Daily Range, Relative Volatility Index |
+| Volume | Chaikin Oscillator, PVT, Percentage Volume Oscillator, NVI, PVI, Ease of Movement, Elder's Force Index, Klinger, Relative Volume at Time, 24-hour Volume |
+
+The Ergodic signal and oscillator are plots in one study; PPO/PVO are not a second copy of MACD.
+Trend Strength correlates price with bar index, unlike the existing double-smoothed True Strength Index.
+Linear Regression Curve uses LSMA; slope is price change **per bar**. Standard Error uses residuals of
+a rolling least-squares fit (two fitted coefficients), not standard error of the mean. For the bands,
+Everytick defaults to a 21-bar fit, 3-bar SMA smoothing and a multiplier of 2. Hamming uses symmetric
+weights; the MA channel averages highs and lows separately. ADR averages chart-bar ranges: select daily
+bars for a daily figure. Special K needs 725 bars before its main plot; the signal needs longer.
+
+**Settings and persistence.** Existing `et-chart-studies` keys such as `ema` and `ema:50` load unchanged.
+New or edited instances append `@` and a validated configuration with a stable ID. A legacy source
+gets an ID when first referenced. Source links refer to that ID and a plot number, not the current
+order in the menu. A hidden plot can still feed a calculation. Cycles, dangling references and invalid
+settings are errors; a parent cannot be removed until its consumers change source or are removed.
+Invalid saved settings are not automatically overwritten. Favourites are stored separately in the browser.
+Traditional, Classic, Fibonacci, Woodie, DM and Camarilla pivots use chart aggregates, never a
+settlement feed. Manual VWAP takes the opening timestamp of a loaded bar (UTC Unix seconds; 0 = auto).
+
+**Timeframes and alerts.** Chart-timeframe studies update on the live partial candle. For causal plots,
+the timeframe selector also offers whole multiples up to one week: aggregation uses first open, extremes,
+last close and separate volume sums. Boundaries are UTC (weeks start Monday). A higher bar is published
+on its last constituent bar only after a subsequent chart bar proves it closed; before then the last
+confirmed value remains visible. A gap breaks the aggregation and its warm-up. Finer, non-divisible
+and unaligned data are not synthesized. A dependent study runs on the chart timeline and can consume
+a confirmed higher-timeframe plot. Displaced, viewport-based and backpainted studies are not offered
+as dependencies or alert sources. On-chart alerts detect a selected plot crossing a fixed threshold
+at a **live** bar close: active, visible chart only; no background service, push delivery, replay of
+missed alerts or historical/backfill notifications.
+
+**Coverage limits.** TWAP and relative volume use UTC anchors; relative volume matches offsets in
+prior anchor periods, with no extrapolation of an unfinished bar. Session shading uses configurable
+local clocks with IANA daylight-saving rules, not an exchange holiday calendar; a session range can
+grow until the session ends. Visible Average Price recalculates on pan and zoom. The 52-week range
+requires 364 days of uninterrupted chart coverage (use daily/weekly bars for 24/7 instruments);
+24-hour chart-currency volume requires 24 hours of minute or finer bars, with no FX conversion.
+Missing history produces a notice or warm-up gaps, not a partial range labelled as a full one.
+Actual uptick/downtick Net Volume, volume-at-price profiles, historical delta/CVD, settlement/holiday
+feeds, cross-symbol ratios/breadth, funding, OI, liquidation history, fundamentals and on-chain series
+need data not present in the chart. Auto-drawing/pattern scanners, composite trading strategies,
+exchange session annotations and projected Zig Zag legs are not part of this indicator/settings pass.
+
+For a local production build, `node --experimental-strip-types scripts/check-chart-studies.mjs
+http://127.0.0.1:PORT OUTPUT_DIR` exercises the real `/os` menu and worker with deterministic
+candles at desktop and phone sizes. It does not access the invite-gated production site.
 
 The chart's **Fibonacci** button opens four drawing tools. Tap anchors on mobile or click on desktop
 (dragging can also place the first two anchors); select the cursor to move a drawing or drag its handles.
