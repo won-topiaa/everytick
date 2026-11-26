@@ -1,13 +1,10 @@
 import { createHash } from "node:crypto";
-import type { Bar } from "@/features/charts/server/bars";
+import { encodeCandles as columns } from "@/features/charts/model/columns";
 import { tokenCandles, tokenCandlesBefore, validMint } from "@/features/spot/server/tokentape";
 import { knownPools, tokenKnown } from "@/features/spot/server/tokens";
 import { allow, clientIp } from "@/lib/server/ratelimit";
 export const dynamic = "force-dynamic";
 const IVS = new Set([1, 15, 60, 300, 900, 3600, 14400, 86400]);
-function columns(b: Bar[]) {
-  return { t: b.map(x => x.time), o: b.map(x => x.open), h: b.map(x => x.high), l: b.map(x => x.low), c: b.map(x => x.close), v: b.map(x => Math.round(x.volume * 100) / 100), n: b.map(x => x.count) };
-}
 export async function GET(req: Request, ctx: { params: Promise<{ mint: string }> }) {
   if (!allow("tcandles:" + clientIp(req), 1, 4, 30)) return Response.json({ error: "rate limited" }, { status: 429 });
   const { mint } = await ctx.params;

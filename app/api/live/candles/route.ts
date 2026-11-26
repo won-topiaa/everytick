@@ -1,15 +1,8 @@
 import { live, matchSymbol } from "@/features/perps/server/live";
 import { INTERVALS } from "@/features/perps/server/livemarket";
-import type { Bar } from "@/features/charts/server/bars";
+import { encodeCandles as columns } from "@/features/charts/model/columns";
 import { cachedJson } from "@/lib/server/memo";
 export const dynamic = "force-dynamic";
-
-/** Columnar: one array per field, about a third of the row form before gzip. `?rows=1` keeps the old shape. */
-function columns(bars: Bar[]) {
-  const t: number[] = [], o: number[] = [], h: number[] = [], l: number[] = [], c: number[] = [], v: number[] = [], n: number[] = [];
-  for (const b of bars) { t.push(b.time); o.push(b.open); h.push(b.high); l.push(b.low); c.push(b.close); v.push(+b.volume.toFixed(2)); n.push(b.count); }
-  return { t, o, h, l, c, v, n };
-}
 
 export async function GET(req: Request) {
   const u = new URL(req.url);

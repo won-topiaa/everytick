@@ -45,6 +45,57 @@ Source-available Trade + Vault frontend for **everytick**, the fully on-chain pe
 | `GET /api/ticking-fills-token`, `GET /api/v1/display/trades/{history,stream}` | Ticking integration (off unless `TICKING_ENABLED=1`) |
 
 ### Trading
+#### Chart indicators
+
+The searchable Indicators menu contains 51 studies. Existing saved identifiers (`ema`, `ema:50`, etc.)
+are unchanged. "On chart" edits the lookback of single-period studies; identical overlays share a drawing
+and each oscillator has a scrollable pane. The 32 OHLCV additions are:
+
+| Studies | Default parameters |
+|---|---|
+| Hull MA, DEMA, TEMA | 9 closes; HMA floors half-length and rounds square-root length |
+| VWMA, Smoothed MA (SMMA/RMA) | 20 base-volume-weighted closes; Wilder 7 closes |
+| MA Ribbon, MA Cross, EMA Cross | SMA 20/50/100/200; SMA 9/21; EMA 9/26 with cross markers |
+| Ichimoku Cloud | 9/26/52, displacement 26 (inclusive Pine offsets +25/-25), cloud fill |
+| Supertrend | Wilder ATR 10, multiplier 3, separated up/down lines |
+| Pivot Points Standard | Traditional P and R1–R5/S1–S5, latest 15 periods, Auto UTC day/week/month |
+| Pivot Points High Low, Williams Fractals | 10 left/right; 2 left/right (equal-price frontier up to 4 extra right bars) |
+| Linear Regression Channel | Last 100 closes, ±2 residual standard deviations (divisor n−1), redraws latest window |
+| Williams Alligator | Median-price SMMA 13/8/5, offsets +8/+5/+3 |
+| Zig Zag | 5% reversal, 10 pivot legs (5 each side), confirmed pivots only, latest leg can redraw |
+| VWAP Auto Anchored | HLC3 × base volume, latest Auto UTC calendar period only |
+| Stochastic RSI, Awesome Oscillator, Momentum | 14/14/3/3; median-price SMA 5−34 histogram; close change over 10 bars |
+| TRIX, True Strength Index, Ultimate Oscillator | Triple EMA 18 of log close, change ×10,000; EMA 25/13 with signal 13; 7/14/28 weighted 4/2/1 |
+| Bollinger %B, Bollinger BandWidth, Standard Deviation | 20 closes, population deviation, BB multiplier 2, width in percent |
+| Vortex, RSI Divergence | 14; RSI 14, oscillator pivots 5/5, regular divergences 5–60 bars apart |
+| Historical Volatility | 10 log returns, population deviation ×100×sqrt(365/per), per=1 for daily/intraday and 7 otherwise |
+| Accumulation/Distribution, Chaikin Money Flow | Cumulative base-volume money flow; 20-bar money flow / base volume |
+| Volume MA | SMA 20 of the existing volume pane's display units, without duplicating bars |
+
+Definitions follow the [TradingView built-in indicator reference](https://www.tradingview.com/support/folders/43000587405-technical-indicators/).
+New EMA-based studies use first-value EMA seeding; existing EMA/MACD retain their original SMA seed for
+saved-chart compatibility. TRIX uses the built-in Pine log-change convention rather than percentage
+change of a smoothed raw price. Explicit null gaps restart recursive state and suppress incomplete windows;
+undefined ratios (zero volume/range) remain gaps, not invented neutral values. Live-bar values can change.
+Pivots/fractals/divergences are backpainted only once the required right bars exist, not real-time entry signals.
+Perpetual and token candle APIs preserve base volume in the `bv` column, including paged history. A live
+partial candle cannot reduce already loaded base volume. Older feeds without it display a missing-volume
+notice for the new base-volume studies rather than substituting quote volume.
+
+Calendar pivots use **chart bars and UTC**, not TradingView's separate daily/settlement feed or exchange
+sessions. A partial first anchor or an anchor with missing bars is not used. Auto VWAP requires uninterrupted
+history from its current calendar anchor. Pan into the right margin to inspect displaced cloud/alligator values.
+Missing anchor history is reported on the chart instead of silently using a partial period. Load older history
+as needed. VWAP Auto uses session/month/quarter/year/decade for intraday/1D/2–10D/11–60D/longer frames.
+Historical Volatility retains TradingView's daily/weekly annualization convention, not intraday realized
+volatility scaled by seconds.
+
+Volume Profile (visible/fixed/session) is deferred: chart OHLCV alone does not contain intrabar volume-at-price,
+and distributing it across the candle range would fabricate that distribution. Volume Delta and Cumulative
+Volume Delta are also deferred: `Bar` has base/quote volume but no historical taker-buy/sell breakdown.
+The existing live CVD layer is not a substitute for full historical taker volume. Manual VWAP anchors,
+exchange calendars, alternate pivot types, and projected Zig Zag legs are not included in this stage.
+
 The chart's **Fibonacci** button opens four drawing tools. Tap anchors on mobile or click on desktop
 (dragging can also place the first two anchors); select the cursor to move a drawing or drag its handles.
 
