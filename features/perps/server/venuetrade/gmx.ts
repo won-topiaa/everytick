@@ -32,7 +32,10 @@ const disc = (name: string) => base58(crypto.createHash("sha256").update("accoun
 
 interface Pool extends GmxPool { symbol: string; data: Buffer }
 interface State { at: number; program: string; store: string; tokens: Map<string, GmxToken>; picked: Map<string, Pool>; all: Map<string, Pool>; /** token map entries that are mints on Solana (the rest are names for an index price) */ real: Set<string> }
-let state: State | null = null, loading: Promise<State> | null = null;
+const gMem = globalThis as unknown as {
+  __etGmxMem?: { state: State | null; loading: Promise<State> | null; statsKept: { at: number; rows: GmxRow[] } | null; statusErrAt: number };
+};
+const mem = (gMem.__etGmxMem ??= { state: null, loading: null, statsKept: null, statusErrAt: 0 });
 const STATE_MS = 10 * 60_000;
 
 async function load(sdk: GmxSdk): Promise<State> {
@@ -61,11 +64,11 @@ async function load(sdk: GmxSdk): Promise<State> {
 }
 async function ready(): Promise<{ sdk: GmxSdk; s: State }> {
   const sdk = await gmxSdk();
-  if (state && Date.now() - state.at < STATE_MS) return { sdk, s: state };
-  loading ??= load(sdk).then((s) => (state = s)).finally(() => { loading = null; });
+  if (mem.state && Date.now() - mem.state.at < STATE_MS) return { sdk, s: mem.state };
+  mem.loading ??= load(sdk).then((s) => (mem.state = s)).finally(() => { mem.loading = null; });
   // a refresh that fails keeps the list we had
-  if (state) { void loading.catch(() => undefined); return { sdk, s: state }; }
-  return { sdk, s: await loading };
+  if (mem.state) { void mem.loading.catch(() => undefined); return { sdk, s: mem.state }; }
+  return { sdk, s: await mem.loading };
 }
 
 interface Px { index: number; long: number; short: number }
@@ -102,10 +105,9 @@ function realMint(s: State, symbol: string): string | null {
   for (const [mint, t] of s.tokens) if (s.real.has(mint) && (t.name === symbol || t.name === "W" + symbol) && t.name !== "USDC" && t.name !== "USDT") return mint;
   return null;
 }
-let statsKept: { at: number; rows: GmxRow[] } | null = null;
 /** One row per symbol (the deepest USDC pool), with the leverage limit, open interest, available liquidity and funding the pool reports. */
 export async function gmxMarkets(): Promise<GmxRow[]> {
-  if (statsKept && Date.now() - statsKept.at < 15_000) return statsKept.rows;
+  if (mem.statsKept && Date.now() - mem.statsKept.at < 15_000) return mem.statsKept.rows;
   const { sdk, s } = await ready();
   const pools = [...s.picked.values()];
   const px = await pricesOf(s, pools);
@@ -117,8 +119,10 @@ export async function gmxMarkets(): Promise<GmxRow[]> {
     let longAvailableUsd = 0, shortAvailableUsd = 0, poolLongUsd = 0, poolShortUsd = 0;
     let fundingYearLong = 0, fundingYearShort = 0, borrowYearLong = 0, borrowYearShort = 0;
     try {
-      const market = sdk.Market.decode(p.data), model = market.to_model(p.supply);
-      const st = model.status({ prices: sdkPrices(s, p, pr) });
+      const st = withNode(() => {
+        const market = sdk.Market.decode(p.data), model = market.to_model(p.supply);
+        return model.status({ prices: sdkPrices(s, p, pr) });
+      });
       const f = st.min_collateral_factor_for_long > st.min_collateral_factor_for_short ? st.min_collateral_factor_for_long : st.min_collateral_factor_for_short;
       if (f > 0n) maxLeverage = Math.floor(Number(GMX_USD * 10n / f)) / 10;
       oiLongUsd = fromGmxUsd(st.open_interest_for_long);
@@ -136,7 +140,12 @@ export async function gmxMarkets(): Promise<GmxRow[]> {
       fundingYearShort = Number(st.funding_rate_per_second_for_short) / 1e20 * 31_536_000;
       borrowYearLong = Math.max(0, Number(st.borrowing_rate_per_second_for_long) / 1e20 * 31_536_000);
       borrowYearShort = Math.max(0, Number(st.borrowing_rate_per_second_for_short) / 1e20 * 31_536_000);
-    } catch { /* the row still trades; it only shows less */ }
+    } catch (e) {
+      if (Date.now() - mem.statusErrAt > 60_000) {
+        mem.statusErrAt = Date.now();
+        console.warn("[gmx] status " + p.symbol + ": " + String((e as Error)?.message ?? e).slice(0, 200));
+      }
+    }
     rows.push({
       venue: "gmx", id: p.marketToken, symbol: p.symbol, name: p.name, price: pr.index,
       // a little under the venue's limit: an order sized at the very limit is refused once its fees are taken
@@ -147,7 +156,7 @@ export async function gmxMarkets(): Promise<GmxRow[]> {
       chartMint: realMint(s, p.symbol), fundingYear: fundingYearLong,
     });
   }
-  statsKept = { at: Date.now(), rows };
+  mem.statsKept = { at: Date.now(), rows };
   return rows;
 }
 export async function gmxDepths(): Promise<GmxRow[]> { return gmxMarkets(); }
