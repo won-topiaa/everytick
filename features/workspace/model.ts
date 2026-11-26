@@ -36,7 +36,7 @@ export const ROW = 28;
  * A board drawn taller than 26 rows (a page of lists: Earn, News, a token) is a page and scrolls, at the same row.
  * Between 12 px (below that a block's head takes most of a short block) and the 28 px the boards were drawn at.
  */
-export const SCREEN_ROWS: [number, number] = [22, 26], GRID_GAP = 8, ROW_MIN = 12;
+export const SCREEN_ROWS: [number, number] = [22, 26], GRID_GAP = 6, ROW_MIN = 12;
 /** how many rows a board's blocks reach down to */
 export function rowsOf(widgets: { y: number; h: number }[]): number { return widgets.reduce((m, w) => Math.max(m, w.y + w.h), 0); }
 export function rowFor(windowHeight: number, gridTop: number, boardRows = SCREEN_ROWS[1]): number {
