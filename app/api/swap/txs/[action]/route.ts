@@ -18,18 +18,27 @@ import { allow, clientIp } from "@/lib/server/ratelimit";
 export const dynamic = "force-dynamic";
 const headers = { "cache-control": "no-store" };
 
+let statusCache: { at: number; value: unknown } | null = null;
+async function cachedStatus() {
+  if (statusCache && Date.now() - statusCache.at < 15_000) return statusCache.value;
+  const value = await stocklanaStatus().catch(() => ({ status: "unavailable", products: [] }));
+  statusCache = { at: Date.now(), value };
+  return value;
+}
+
 export async function POST(req: Request, ctx: { params: Promise<{ action: string }> }) {
   const closed = alphaRefuse(req);
   if (closed) return closed;
   const { action } = await ctx.params;
-  if (!allow("txs:" + action + ":" + clientIp(req), action === "quote" ? 4 : 2, action === "quote" ? 12 : 6, 30)) return Response.json({ error: { code: "RATE", message: "Too many requests. Wait a moment." } }, { status: 429, headers });
+  const fast = action === "quote" || action === "prepare" || action === "orders";
+  if (!allow("txs:" + action + ":" + clientIp(req), fast ? 8 : 3, fast ? 24 : 10, 30)) return Response.json({ error: { code: "RATE", message: "Too many requests. Wait a moment." } }, { status: 429, headers });
   let b: unknown = {};
   try { b = await req.json(); } catch { b = {}; }
   // the signed-in wallet (et_session), in xtxc's requester form; orders are only ever the wallet's own
   const wallet = sessionFrom(req), requester = wallet ? "solana:" + wallet : undefined;
   try {
     // asked on every Stocks board: an engine that is not there is an answer ("unavailable"), not a failure
-    const out = action === "status" ? await stocklanaStatus().catch(() => ({ status: "unavailable", products: [] }))
+    const out = action === "status" ? await cachedStatus()
       : action === "quote" ? await stocklanaQuote(b)
       // a transaction is prepared and sent only for the wallet that signed in (the ticket signs in first): without a
       // session the reused calls skip their owner check, and anyone could have filled another wallet's order journal
