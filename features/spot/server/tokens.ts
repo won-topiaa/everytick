@@ -21,6 +21,7 @@ import { prefetch as prefetchIcon } from "./icons";
 const JUP = process.env.JUP_TOKENS_URL || JUP_HOST + "/tokens/v2";
 import { parseMintMeta } from "@/features/spot/model/mintmeta";
 import { BONK_PLATFORMS, canonicalPad, launchOrigin, padSplit, OTHER, STONK_PLATFORMS } from "../model/tokenpads.ts";
+import { filterAndSortTokens, isBlueChip, isDefi, isLstOrStable, isMeme, type ExplorerTab, type SortDir, type SortKey } from "../model/explorer.ts";
 import { addToStages, readStages, sortStages, stageLists, type StageLists } from "../model/pulselist.ts";
 import { passesRisk, type RiskPass } from "../../workspace/tokencols.ts";
 import { LAUNCHLAB, decodePool, onLaunchLab, poolOf, progress as launchProgress } from "../model/launchlab.ts";
@@ -721,6 +722,172 @@ export function trendingTokens(risk: RiskPass = "all") {
     return result;
   };
   return { time: now, ready: Boolean(trending.length || traded.length), riskFilter: risk, trending: page(trending, 40), traded: page(traded, 40), verified: page(verified, 120), verifiedTotal: verified.length };
+}
+
+// ---- Full paginated Solana catalog across ALL 100k+ indexed tokens + verified/trending/traded ----
+interface CatalogSnap {
+  at: number;
+  all: Token[];
+  byCat: Record<ExplorerTab, Token[]>;
+  counts: Record<ExplorerTab, number>;
+  byLaunchpad: Record<string, number>;
+  namedPads: string[];
+  launched1h: number;
+  graduated1h: number;
+  clean: number;
+  sortedCache: Map<string, Token[]>;
+}
+let catalogSnap: CatalogSnap | null = null;
+let refreshingCatalog = false;
+
+function buildCatalogSnap(): CatalogSnap {
+  const now = Date.now();
+  const map = new Map<string, Token>();
+  const trendingList: Token[] = [];
+  const tradedList: Token[] = [];
+  const verifiedList: Token[] = [];
+
+  const put = (t: Token) => {
+    const prev = map.get(t.mint);
+    if (!prev) { map.set(t.mint, t); return t; }
+    const merged: Token = {
+      ...prev,
+      price: prev.price ?? t.price,
+      mcap: prev.mcap ?? t.mcap,
+      liquidity: prev.liquidity ?? t.liquidity,
+      holders: prev.holders ?? t.holders,
+      vol24h: prev.vol24h || t.vol24h,
+      vol1h: prev.vol1h || t.vol1h,
+      vol5m: prev.vol5m || t.vol5m,
+      change5m: prev.change5m ?? t.change5m,
+      change1h: prev.change1h ?? t.change1h,
+      change24h: prev.change24h ?? t.change24h,
+      buyUsd1h: prev.buyUsd1h ?? t.buyUsd1h,
+      sellUsd1h: prev.sellUsd1h ?? t.sellUsd1h,
+      createdAt: prev.createdAt ?? t.createdAt,
+      graduatedAt: prev.graduatedAt ?? t.graduatedAt,
+      curve: prev.curve ?? t.curve,
+      launchpad: prev.launchpad ?? t.launchpad,
+      dev_pct: prev.dev_pct ?? t.dev_pct,
+      top10_pct: prev.top10_pct ?? t.top10_pct,
+      verified: prev.verified || t.verified,
+    };
+    map.set(t.mint, merged);
+    return merged;
+  };
+
+  for (const r of trending) trendingList.push(put(shape(r, reg.get(r.id)?.curve ?? null, now)));
+  for (const r of traded) tradedList.push(put(shape(r, reg.get(r.id)?.curve ?? null, now)));
+  for (const r of verified) verifiedList.push(put(shape(r, reg.get(r.id)?.curve ?? null, now)));
+
+  let launched1h = 0, graduated1h = 0, clean = 0;
+  const pads = new Map<string, number>();
+  for (const r of reg.values()) {
+    if (r.pending) continue;
+    const t = shaped(r, now);
+    if (t.createdAt && now - t.createdAt < 3600_000) launched1h++;
+    if (t.graduatedAt && now - t.graduatedAt < 3600_000) graduated1h++;
+    if (t.risk < 30 && t.symbol !== "NEW") clean++;
+    const origin = t.launchpad || "dex";
+    pads.set(origin, (pads.get(origin) || 0) + 1);
+    put(t);
+  }
+
+  const all = Array.from(map.values());
+  const byCat: Record<ExplorerTab, Token[]> = {
+    all,
+    bluechip: [],
+    trending: trendingList,
+    traded: tradedList,
+    defi: [],
+    lst: [],
+    memes: [],
+    verified: verifiedList,
+    migrated: [],
+    stretch: [],
+    fresh: [],
+  };
+  for (const t of all) {
+    if (isBlueChip(t)) byCat.bluechip.push(t);
+    if (isDefi(t)) byCat.defi.push(t);
+    if (isLstOrStable(t)) byCat.lst.push(t);
+    if (isMeme(t)) byCat.memes.push(t);
+    if (t.stage === "migrated" || t.graduatedAt) byCat.migrated.push(t);
+    if (t.stage === "stretch") byCat.stretch.push(t);
+    if (t.stage === "new") byCat.fresh.push(t);
+  }
+  const byLaunchpad = Object.fromEntries(pads);
+  const namedPads = padSplit(byLaunchpad).filter((p) => p.key !== OTHER).map((p) => p.key);
+  const counts = {
+    all: all.length,
+    bluechip: byCat.bluechip.length,
+    trending: byCat.trending.length,
+    traded: byCat.traded.length,
+    defi: byCat.defi.length,
+    lst: byCat.lst.length,
+    memes: byCat.memes.length,
+    verified: byCat.verified.length,
+    migrated: byCat.migrated.length,
+    stretch: byCat.stretch.length,
+    fresh: byCat.fresh.length,
+  };
+  return { at: now, all, byCat, counts, byLaunchpad, namedPads, launched1h, graduated1h, clean, sortedCache: new Map() };
+}
+
+export function catalogTokens(opts: {
+  cat?: ExplorerTab;
+  sort?: SortKey;
+  dir?: SortDir;
+  risk?: RiskPass;
+  pad?: string | null;
+  q?: string;
+  offset?: number;
+  limit?: number;
+} = {}) {
+  startTokens();
+  if (!catalogSnap) catalogSnap = buildCatalogSnap();
+  else if (Date.now() - catalogSnap.at > 10_000 && !refreshingCatalog) {
+    refreshingCatalog = true;
+    setImmediate(() => { try { catalogSnap = buildCatalogSnap(); } finally { refreshingCatalog = false; } });
+  }
+  const snap = catalogSnap;
+  const cat: ExplorerTab = opts.cat && Object.hasOwn(snap.byCat, opts.cat) ? opts.cat : "all";
+  const sortKey: SortKey = opts.sort || (cat === "trending" ? "default" : cat === "traded" ? "vol24h" : cat === "fresh" ? "age" : "mcap");
+  const sortDir: SortDir = opts.dir === "asc" ? "asc" : "desc";
+  const risk: RiskPass = opts.risk || "all";
+  const pad = canonicalPad(opts.pad);
+  const q = (opts.q || "").trim();
+  const limit = Math.max(20, Math.min(120, Math.floor(opts.limit || 80)));
+  const offset = Math.max(0, Math.floor(opts.offset || 0));
+
+  let filtered: Token[];
+  if (!q) {
+    const cacheKey = `${cat}|${sortKey}|${sortDir}|${risk}|${pad ?? ""}`;
+    const hit = snap.sortedCache.get(cacheKey);
+    if (hit) {
+      filtered = hit;
+    } else {
+      filtered = filterAndSortTokens(snap.byCat[cat], { query: "", risk, pad, namedPads: snap.namedPads, sortKey, sortDir });
+      if (snap.sortedCache.size >= 32) snap.sortedCache.clear();
+      snap.sortedCache.set(cacheKey, filtered);
+    }
+  } else {
+    filtered = filterAndSortTokens(snap.all, { query: q, risk, pad, namedPads: snap.namedPads, sortKey, sortDir });
+  }
+  const items = filtered.slice(offset, offset + limit);
+  for (const t of items.slice(0, 40)) prefetchIcon(reg.get(t.mint)?.raw.icon);
+  return {
+    time: snap.at,
+    ready: snap.all.length > 0,
+    totalIndexed: snap.all.length,
+    totalMatched: filtered.length,
+    counts: snap.counts,
+    pulse: { launched1h: snap.launched1h, graduated1h: snap.graduated1h, clean: snap.clean, byLaunchpad: snap.byLaunchpad },
+    offset,
+    limit,
+    hasMore: offset + items.length < filtered.length,
+    items,
+  };
 }
 // ---- search ----
 // What we already hold answers first (the lists and the launch registry, no network); Jupiter adds every other

@@ -133,7 +133,7 @@ function dedupeAll(pulse: PulseFeed | null, trending: TrendingFeed | null): Toke
 
 const symUp = (t: Token) => (t.symbol || "").trim().toUpperCase();
 
-function isLstOrStable(t: Token): boolean {
+export function isLstOrStable(t: Token): boolean {
   const s = symUp(t);
   if (LST_STABLE_SYMS.has(s)) return true;
   if (t.verified && (/SOL$/.test(s) && s.length > 3 && s.length <= 10)) return true;
@@ -141,13 +141,13 @@ function isLstOrStable(t: Token): boolean {
   return false;
 }
 
-function isBlueChip(t: Token): boolean {
+export function isBlueChip(t: Token): boolean {
   const s = symUp(t);
   if (BLUECHIP_SYMS.has(s)) return true;
   return Boolean(t.verified && (t.mcap ?? 0) >= 25_000_000);
 }
 
-function isDefi(t: Token): boolean {
+export function isDefi(t: Token): boolean {
   const s = symUp(t);
   if (DEFI_SYMS.has(s)) return true;
   if (t.verified && !isLstOrStable(t) && !MEME_SYMS.has(s) && !t.launchpad) {
@@ -157,13 +157,28 @@ function isDefi(t: Token): boolean {
   return false;
 }
 
-function isMeme(t: Token): boolean {
+export function isMeme(t: Token): boolean {
   const s = symUp(t);
   if (isLstOrStable(t) || DEFI_SYMS.has(s)) return false;
   if (MEME_SYMS.has(s)) return true;
   if (t.launchpad && MEME_PADS.has(t.launchpad)) return true;
   if (t.stage === "new" || t.stage === "stretch" || t.stage === "migrated") return true;
   return false;
+}
+
+export function isExplorerTab(v: unknown): v is ExplorerTab {
+  return typeof v === "string" && EXPLORER_TABS.some((t) => t.key === v);
+}
+
+export function isSortKey(v: unknown): v is SortKey {
+  return typeof v === "string" && ["default", "mcap", "vol24h", "liquidity", "change5m", "change1h", "change24h", "age", "holders", "risk"].includes(v);
+}
+
+export function compactCount(n: number): string {
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1).replace(/\.0$/, "") + "M";
+  if (n >= 10_000) return (n / 1_000).toFixed(1).replace(/\.0$/, "") + "K";
+  if (n >= 1_000) return (n / 1_000).toFixed(1).replace(/\.0$/, "") + "K";
+  return String(n);
 }
 
 export function isLaunchpadTab(tab: ExplorerTab): boolean {

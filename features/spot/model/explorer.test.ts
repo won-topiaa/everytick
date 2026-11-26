@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EXPLORER_TABS, SOLANA_MINT_RE, categoryCounts, filterAndSortTokens, isLaunchpadTab, mergeExplorerRows, stageBadge } from "./explorer.ts";
+import { EXPLORER_TABS, SOLANA_MINT_RE, categoryCounts, compactCount, filterAndSortTokens, isExplorerTab, isLaunchpadTab, isSortKey, mergeExplorerRows, stageBadge } from "./explorer.ts";
 import type { Token } from "../server/tokens.ts";
 
 function tok(over: Partial<Token>): Token {
@@ -101,4 +101,10 @@ test("CEX Spot categories classify Blue Chip, DeFi, LST/Stables, and Memes accur
   assert.equal(isLaunchpadTab("memes"), true);
   assert.equal(SOLANA_MINT_RE.test(jup.mint), true);
   assert.equal(SOLANA_MINT_RE.test("SOL"), false);
+  assert.equal(isExplorerTab("bluechip"), true);
+  assert.equal(isExplorerTab("nope"), false);
+  assert.equal(isSortKey("mcap"), true);
+  assert.equal(isSortKey("bad"), false);
+  assert.equal(compactCount(112480), "112.5K");
+  assert.equal(compactCount(980), "980");
 });
