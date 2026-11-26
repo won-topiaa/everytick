@@ -5,11 +5,19 @@ const ALLOWED_WALLET_INJECTED = new Set([
   "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95", // Lighthouse wallet guard
 ]);
 
-export async function signFunded(tx: string, owner: string, session: Session | null, sign: (wire: Uint8Array) => Promise<Uint8Array>, current: () => boolean) {
+export async function signFunded(
+  tx: string,
+  owner: string,
+  session: Session | null,
+  sign: (wire: Uint8Array) => Promise<Uint8Array>,
+  current: () => boolean,
+  sponsor?: string | null,
+) {
   const { Keypair, VersionedTransaction } = await import("@solana/web3.js");
   const decoded = VersionedTransaction.deserialize(Uint8Array.from(atob(tx), c => c.charCodeAt(0)));
   const keys = decoded.message.staticAccountKeys.slice(0, decoded.message.header.numRequiredSignatures).map(k => k.toBase58());
-  if (keys[0] !== owner || keys.length !== (session ? 2 : 1) || (session && keys[1] !== session.pub))
+  const expected = [...(sponsor ? [sponsor] : []), owner, ...(session ? [session.pub] : [])];
+  if (keys.length !== expected.length || expected.some((k, i) => keys[i] !== k))
     throw Error("Unexpected signers. Refresh the order.");
   const check = () => {
     if (!current() || (session && activeSession(owner)?.pub !== session.pub)) throw Error("The ticket or wallet changed. Review the order again.");
@@ -20,6 +28,7 @@ export async function signFunded(tx: string, owner: string, session: Session | n
   const original = decoded.message.serialize(), returned = signed.message.serialize();
   const identical = original.length === returned.length && original.every((byte, i) => byte === returned[i]);
   if (!identical) {
+    if (sponsor) throw Error("The wallet modified a gas-sponsored transaction. Try again.");
     // Wallets (Phantom, Backpack, Solflare) routinely adjust ComputeBudget or append Lighthouse guard instructions.
     const retKeys = signed.message.staticAccountKeys.map(k => k.toBase58());
     if (retKeys[0] !== owner) throw Error("The wallet returned a different transaction.");
@@ -30,6 +39,9 @@ export async function signFunded(tx: string, owner: string, session: Session | n
     const sameCore = origCore.length === retCore.length && origCore.every((a, i) =>
       a.prog === retCore[i].prog && a.data.length === retCore[i].data.length && a.data.every((b, j) => b === retCore[i].data[j]));
     if (!sameCore) throw Error("The wallet returned a different transaction.");
+  } else if (sponsor && signed.signatures[0].every(b => b === 0)) {
+    // Preserve sponsor's partial signature if the wallet only filled the user slot.
+    signed.signatures[0] = decoded.signatures[0];
   }
   if (session) signed.sign([Keypair.fromSecretKey(Uint8Array.from(session.secret))]);
   return signed.serialize();

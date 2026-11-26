@@ -2,11 +2,119 @@
  * Builds unsigned transactions and returns them to the browser.
  * This process never holds a secret key and never submits an order.
  */
+import { readFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
-import { AddressLookupTableAccount, TransactionMessage, VersionedTransaction, ComputeBudgetProgram, PublicKey, SystemProgram, Transaction, TransactionInstruction } from "@solana/web3.js";
+import { AddressLookupTableAccount, Keypair, TransactionMessage, VersionedTransaction, ComputeBudgetProgram, PublicKey, SystemProgram, Transaction, TransactionInstruction } from "@solana/web3.js";
 import { AccountRole } from "@solana/kit";
 import * as venue from "@ellipsis-labs/rise";
+
+// ---- Isolated Gasless Sponsor Fee-Payer (zero-drain: sponsor pubkey is NEVER passed to any instruction) ----
+const SPONSORABLE_KINDS = new Set(["market", "limit", "stop", "cancel", "replace", "scale", "withdraw", "fund", "close-all"]);
+const SPONSOR_MIN_BAL = 50_000_000; // 0.05 SOL safety floor
+const SPONSOR_WALLET_LOW_SOL = 4_000_000; // auto-sponsor when trader has < 0.004 SOL
+const SPONSOR_DAILY_CAP = Math.max(10_000_000, Math.floor(Number(process.env.GAS_SPONSOR_DAILY_SOL || 0.5) * 1e9));
+const SPONSOR_PER_WALLET_CAP = 5_000_000; // 0.005 SOL/wallet/day
+const SPONSOR_PER_WALLET_TXS = 40;
+const SPONSOR_EST_GAS = 80_000;
+
+function loadSponsorKeypair() {
+  let raw = (process.env.GAS_SPONSOR_SECRET || "").trim();
+  if (!raw) {
+    const file = (process.env.GAS_SPONSOR_KEYPAIR_FILE || "").trim();
+    if (file) {
+      try { raw = readFileSync(file, "utf8").trim(); } catch { return null; }
+    }
+  }
+  if (!raw) return null;
+  try {
+    const arr = JSON.parse(raw);
+    if (Array.isArray(arr) && arr.length === 64 && arr.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+      return Keypair.fromSecretKey(Uint8Array.from(arr));
+    }
+  } catch { /* invalid key format */ }
+  return null;
+}
+const sponsorKp = loadSponsorKeypair();
+const sponsorBalCache = { at: 0, lamports: 0 };
+const walletBalCache = new Map();
+const sponsorUse = { day: 0, total: 0, wallets: new Map() };
+
+function rollSponsorDay(now = Date.now()) {
+  const d = Math.floor(now / 86_400_000);
+  if (d !== sponsorUse.day) {
+    sponsorUse.day = d;
+    sponsorUse.total = 0;
+    sponsorUse.wallets.clear();
+  }
+}
+
+export function isRelaySponsorSafe(ixs, sponsorPubkey) {
+  if (!sponsorPubkey || !Array.isArray(ixs) || !ixs.length) return false;
+  const target = typeof sponsorPubkey === "string" ? sponsorPubkey : sponsorPubkey.toBase58();
+  for (const ix of ixs) {
+    const keys = ix?.keys || ix?.accounts || [];
+    for (const k of keys) {
+      const pk = typeof k?.pubkey === "string" ? k.pubkey : k?.pubkey?.toBase58?.() || String(k?.address || "");
+      if (pk === target) return false;
+    }
+  }
+  return true;
+}
+
+function sponsorCanSpend(wallet, cost = SPONSOR_EST_GAS, now = Date.now()) {
+  rollSponsorDay(now);
+  if (sponsorUse.total + cost > SPONSOR_DAILY_CAP) return false;
+  const u = sponsorUse.wallets.get(wallet);
+  if (u && (u.count + 1 > SPONSOR_PER_WALLET_TXS || u.lamports + cost > SPONSOR_PER_WALLET_CAP)) return false;
+  return true;
+}
+
+function sponsorRecord(wallet, cost = SPONSOR_EST_GAS, now = Date.now()) {
+  rollSponsorDay(now);
+  sponsorUse.total += cost;
+  const prev = sponsorUse.wallets.get(wallet);
+  if (prev) { prev.lamports += cost; prev.count += 1; }
+  else {
+    if (sponsorUse.wallets.size > 20_000) sponsorUse.wallets.clear();
+    sponsorUse.wallets.set(wallet, { lamports: cost, count: 1 });
+  }
+}
+
+async function sponsorBalance() {
+  if (!sponsorKp) return 0;
+  const now = Date.now();
+  if (now - sponsorBalCache.at < 30_000) return sponsorBalCache.lamports;
+  try {
+    const r = await rpcCall("getBalance", [sponsorKp.publicKey.toBase58(), { commitment: "confirmed" }]);
+    sponsorBalCache.lamports = Math.max(0, Number(r?.value || 0));
+    sponsorBalCache.at = now;
+  } catch { /* keep cached */ }
+  return sponsorBalCache.lamports;
+}
+
+async function walletLamportsCached(wallet) {
+  const now = Date.now();
+  const hit = walletBalCache.get(wallet);
+  if (hit && now - hit.at < 5_000) return hit.lamports;
+  try {
+    const r = await rpcCall("getBalance", [wallet, { commitment: "processed" }]);
+    const lamports = Math.max(0, Number(r?.value || 0));
+    if (walletBalCache.size > 5_000) walletBalCache.clear();
+    walletBalCache.set(wallet, { at: now, lamports });
+    return lamports;
+  } catch { return Number.POSITIVE_INFINITY; }
+}
+
+async function pickSponsor(authority, kind, feePayer, ixs, gasless) {
+  if (!sponsorKp || gasless === false || feePayer !== authority || !SPONSORABLE_KINDS.has(kind)) return null;
+  if (!isRelaySponsorSafe(ixs, sponsorKp.publicKey)) return null;
+  if (!sponsorCanSpend(authority, SPONSOR_EST_GAS)) return null;
+  const [sBal, wBal] = await Promise.all([sponsorBalance(), gasless === true ? Promise.resolve(0) : walletLamportsCached(authority)]);
+  if (sBal < SPONSOR_MIN_BAL) return null;
+  if (gasless !== true && wBal >= SPONSOR_WALLET_LOW_SOL) return null;
+  return sponsorKp;
+}
 
 const port = Number(process.env.RELAY_PORT || 8791);
 const webUrl = (process.env.WEB_URL || "http://127.0.0.1:" + (process.env.WEB_PORT || "3110")).replace(/\/$/, "");
@@ -345,6 +453,10 @@ async function pack(feePayer, ixs, extra = [], opts = {}) {
   }
   const price = await feeP;
   const tx = build(units, price);
+  if (opts.sponsorKp) {
+    tx.partialSign(opts.sponsorKp);
+    if (opts.sponsorFor) sponsorRecord(opts.sponsorFor, SPONSOR_EST_GAS);
+  }
   return tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64");
 }
 
@@ -650,24 +762,27 @@ async function subsOnChain(authority, indices) {
 
 // The shared mainnet table published by Phoenix. Its entries are resolved from chain before compiling.
 const phoenixTable = new PublicKey("9s9wVKWUxsawPPEHwKaTuK7SKnfLSrxDRyVdRshuwwsi");
-async function packFunded(authority, delegate, instructions, speed) {
+async function packFunded(authority, delegate, instructions, speed, sponsor = null) {
   const ixs = instructions.map(toIx);
   if (ixs.some(ix => ix.keys.some(k => k.isSigner && ![authority, delegate].includes(k.pubkey.toBase58()))))
     throw new Error("Unexpected signer in Phoenix instructions");
+  const useSponsor = sponsor && isRelaySponsorSafe(ixs, sponsor.publicKey) ? sponsor : null;
+  const payerKey = useSponsor ? useSponsor.publicKey : new PublicKey(authority);
   const [hash, table, price] = await Promise.all([
     blockhash(), rpcCall("getAccountInfo", [phoenixTable.toBase58(), { encoding: "base64", commitment: "confirmed" }]),
     priorityFee([...new Set(ixs.flatMap(ix => ix.keys.filter(k => k.isWritable).map(k => k.pubkey.toBase58())))], speed),
   ]);
   const alts = table?.value?.owner === "AddressLookupTab1e1111111111111111111111111" ? [new AddressLookupTableAccount({ key: phoenixTable, state: AddressLookupTableAccount.deserialize(Buffer.from(table.value.data[0], "base64")) })] : [];
-  const message = new TransactionMessage({ payerKey: new PublicKey(authority), recentBlockhash: hash, instructions: [
+  const message = new TransactionMessage({ payerKey, recentBlockhash: hash, instructions: [
     ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }),
     ComputeBudgetProgram.setComputeUnitPrice({ microLamports: Math.min(price, 280_000) }), ...ixs,
   ] }).compileToV0Message(alts);
+  const vtx = new VersionedTransaction(message);
   let wire;
-  try { wire = new VersionedTransaction(message).serialize(); } catch { /* oversized */ }
+  try { wire = vtx.serialize(); } catch { /* oversized */ }
   if (!wire || wire.length > 1232) return { ok: false, message: "This deposit and order exceed the transaction size limit. Use a separate deposit." };
-  const tx = Buffer.from(wire).toString("base64");
-  const sim = await rpcCall("simulateTransaction", [tx, { encoding: "base64", commitment: "confirmed", sigVerify: false, replaceRecentBlockhash: true }]);
+  const simTx = Buffer.from(wire).toString("base64");
+  const sim = await rpcCall("simulateTransaction", [simTx, { encoding: "base64", commitment: "confirmed", sigVerify: false, replaceRecentBlockhash: true }]);
   if (!sim?.value || sim.value.err !== null) {
     const logs = sim?.value?.logs || [];
     if (isFlightFeeFailure(logs)) {
@@ -679,7 +794,17 @@ async function packFunded(authority, delegate, instructions, speed) {
     }
     return { ok: false, message: sim?.value?.err ? reasonOf(sim.value.err, logs) : "Could not verify the combined transaction. Try again." };
   }
-  return { ok: true, tx, funded: true };
+  if (useSponsor) {
+    vtx.sign([useSponsor]);
+    sponsorRecord(authority, SPONSOR_EST_GAS);
+  }
+  const tx = Buffer.from(vtx.serialize()).toString("base64");
+  return {
+    ok: true,
+    tx,
+    funded: true,
+    ...(useSponsor ? { sponsored: true, sponsor: useSponsor.publicKey.toBase58() } : {}),
+  };
 }
 
 async function registeredCollateral() {
@@ -1289,7 +1414,13 @@ async function buildWith(body, active) {
     const built = await venue.buildWithdrawFlow({ authority, amount: BigInt(Math.floor(usd * 1e6)) }, ixClient());
     ixs = built.instructions || [];
     if (!ixs.length) return { ok: false, message: "Could not prepare the withdrawal." };
-    return { ok: true, tx: await pack(authority, ixs) };
+    const sponsor = await pickSponsor(authority, kind, authority, ixs, body.gasless);
+    const tx = await pack(sponsor ? sponsor.publicKey.toBase58() : authority, ixs, [], {
+      speed: body.speed,
+      sponsorKp: sponsor,
+      sponsorFor: sponsor ? authority : null,
+    });
+    return { ok: true, tx, ...(sponsor ? { sponsored: true, sponsor: sponsor.publicKey.toBase58() } : {}) };
   } else if (kind === "twap") {
     return { ok: false, code: "unavailable", message: "TWAP slices are market orders sent from the terminal on a timer; send them as kind \"market\"." };
   } else {
@@ -1300,15 +1431,28 @@ async function buildWith(body, active) {
     try {
       const deposit = await fundingInstructions(authority, body.funding);
       if (!deposit?.length || (kind !== "fund" && !ixs.length)) throw new Error("Empty Phoenix instructions");
-      return await packFunded(authority, positionAuthority, [...deposit, ...ixs], body.speed);
+      const combined = [...deposit, ...ixs];
+      const sponsor = await pickSponsor(authority, kind, feePayer, combined, body.gasless);
+      return await packFunded(authority, positionAuthority, combined, body.speed, sponsor);
     } catch (e) {
       if (e?.simulated && e?.flightFee) throw e;
       const msg = String(e.message || "");
       return { ok: false, message: /^(Invalid collateral|Collateral amount|Phoenix (is not|cannot credit)|Open your Phoenix|Keep 0.01)/.test(msg) ? msg : "Could not verify the deposit and order with Phoenix. Refresh and try again." };
     }
   }
-  const tx = await pack(feePayer, ixs, [], { speed: body.speed, sessionPayer: feePayer !== authority });
-  return { ok: true, tx };
+  const sponsor = await pickSponsor(authority, kind, feePayer, ixs, body.gasless);
+  const effectivePayer = sponsor ? sponsor.publicKey.toBase58() : feePayer;
+  const tx = await pack(effectivePayer, ixs, [], {
+    speed: body.speed,
+    sessionPayer: feePayer !== authority,
+    sponsorKp: sponsor,
+    sponsorFor: sponsor ? authority : null,
+  });
+  return {
+    ok: true,
+    tx,
+    ...(sponsor ? { sponsored: true, sponsor: sponsor.publicKey.toBase58() } : {}),
+  };
 }
 
 /**

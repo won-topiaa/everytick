@@ -121,3 +121,16 @@ test("Ember deposits and withdrawals use wallet USDC with RPC-derived exchange m
     assert.equal(ix.accounts[4].address, await venue.getPhoenixTraderTokenAccountAddress(authority, usdc));
   }
 });
+
+test("relay sponsor guard refuses any instruction that references the sponsor pubkey", async () => {
+  const { Keypair, SystemProgram } = await import("@solana/web3.js");
+  const { isRelaySponsorSafe } = await import("./server.mjs");
+  const sponsor = Keypair.generate().publicKey;
+  const user = Keypair.generate().publicKey;
+  const other = Keypair.generate().publicKey;
+  const okIx = SystemProgram.transfer({ fromPubkey: user, toPubkey: other, lamports: 5000 });
+  const badIx = SystemProgram.transfer({ fromPubkey: sponsor, toPubkey: user, lamports: 5000 });
+  assert.equal(isRelaySponsorSafe([okIx], sponsor), true);
+  assert.equal(isRelaySponsorSafe([okIx, badIx], sponsor), false);
+  assert.equal(isRelaySponsorSafe([], sponsor), false);
+});
