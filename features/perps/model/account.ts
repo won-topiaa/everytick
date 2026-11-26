@@ -24,6 +24,9 @@ export interface Pos {
 export interface Resting {
   symbol: string; side: string; price: number; size: number; filled: number; id: string; sequence: string; sub: number;
 }
+export interface CollateralAsset {
+  symbol: string; amount: number; usd: number | null; isolated?: boolean;
+}
 
 
 /** Phoenix keeps collateral in quote lots: 1,000,000 per USD. */
@@ -163,6 +166,23 @@ export function parseAccount(payload: any, markets: MarketRow[]) {
   //                the cross positions have made or lost, less the margin they hold. Sizing from `collateral`
   //                offered money that open positions were already using, and Phoenix refused the order.
   const usdc = cross ? usdOf(cross.collateral) ?? 0 : 0;
+  const positiveSpot = (cross?.spotCollaterals || []).filter((x: any) => Number(x.balance) > 0);
+  const collateralAssets: CollateralAsset[] = [];
+  if (usdc > 1e-6) collateralAssets.push({ symbol: "USDC", amount: usdc, usd: usdc });
+  for (const x of positiveSpot) {
+    const sym = String(x.symbol || "Spot");
+    const amt = Number(x.balance) / Math.pow(10, Number(x.decimals) || 0);
+    if (!(amt > 0)) continue;
+    let usdVal: number | null = null;
+    if (sym === "SOL") usdVal = solWorth > 0 ? solWorth : null;
+    else if (positiveSpot.length === 1 && typeof payload?.spotWorthUsd === "number" && Number.isFinite(payload.spotWorthUsd)) usdVal = payload.spotWorthUsd;
+    else {
+      const m = markets.find((row) => row.symbol === sym)?.mark ?? null;
+      if (m && m > 0) usdVal = amt * m;
+    }
+    collateralAssets.push({ symbol: sym, amount: amt, usd: usdVal });
+  }
+  if (isolatedUsd > 1e-6) collateralAssets.push({ symbol: "USDC", amount: isolatedUsd, usd: isolatedUsd, isolated: true });
   const pnl = positions.reduce((a, p) => a + (p.pnl || 0), 0);
   const worth = subs.length && !spotUnknown ? usdc + solWorth + isolatedUsd + pnl : null;
   const crossPos = positions.filter((p) => !p.isolated);
@@ -174,7 +194,46 @@ export function parseAccount(payload: any, markets: MarketRow[]) {
     p.lev = p.value != null && base && base > 0 ? p.value / base : null;
   }
   const exposure = positions.reduce((a, p) => a + (p.value || 0), 0);
-  return { open: !!payload?.open, collateral, isolatedUsd, usdc, sol: { posted: solPosted, worth: solWorth, counted: spot }, pnl, worth, equity, used, available, exposure, positions, orders, trades, funding, balances };
+  return { open: !!payload?.open, collateral, isolatedUsd, usdc, sol: { posted: solPosted, worth: solWorth, counted: spot }, collateralAssets, pnl, worth, equity, used, available, exposure, positions, orders, trades, funding, balances };
+}
+
+function fmtAssetQty(symbol: string, amount: number) {
+  if (symbol === "USDC") return amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const dp = amount >= 100 ? 2 : amount >= 0.01 ? 4 : 6;
+  return amount.toLocaleString("en-US", { maximumFractionDigits: dp });
+}
+
+/** Human-readable breakdown of what collateral assets sit in the Phoenix account (USDC, SOL, other spot). */
+export function collateralBreakdown(
+  account: { collateralAssets?: CollateralAsset[]; usdc?: number; sol?: { posted: number; worth: number }; isolatedUsd?: number } | null | undefined,
+  opts?: { usd?: boolean },
+): string | null {
+  if (!account) return null;
+  const showUsd = opts?.usd !== false;
+  let rows = account.collateralAssets;
+  if (!rows) {
+    rows = [];
+    if ((account.usdc ?? 0) > 1e-6) rows.push({ symbol: "USDC", amount: account.usdc!, usd: account.usdc! });
+    if ((account.sol?.posted ?? 0) > 0) rows.push({ symbol: "SOL", amount: account.sol!.posted, usd: account.sol!.worth || null });
+    if ((account.isolatedUsd ?? 0) > 1e-6) rows.push({ symbol: "USDC", amount: account.isolatedUsd!, usd: account.isolatedUsd!, isolated: true });
+  }
+  const parts = rows
+    .filter((r) => r.amount > 1e-6)
+    .map((r) => {
+      const base = `${fmtAssetQty(r.symbol, r.amount)} ${r.symbol}${r.isolated ? " (iso)" : ""}`;
+      if (showUsd && r.symbol !== "USDC" && r.usd != null && r.usd > 0) {
+        return `${base} ($${r.usd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`;
+      }
+      return base;
+    });
+  return parts.length ? parts.join(" · ") : null;
+}
+
+/** Compact collateral asset list without inline USD valuations, for tight ticket rows. */
+export function collateralShort(
+  account: { collateralAssets?: CollateralAsset[]; usdc?: number; sol?: { posted: number; worth: number }; isolatedUsd?: number } | null | undefined,
+): string | null {
+  return collateralBreakdown(account, { usd: false });
 }
 
 function rows(v: any): any[] {

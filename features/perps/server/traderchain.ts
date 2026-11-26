@@ -99,7 +99,7 @@ export async function traderFromChain(authority: string, only?: number[], fresh 
   const all = await addressesOf(authority);
   const k = known.get(authority), whole = !!only?.length || fresh || !k || Date.now() - k.at > RESCAN_MS;
   const idx = only?.length ? only.filter((i) => i >= 0 && i < SUBACCOUNTS) : whole ? all.map((_, i) => i) : k!.idx;
-  const [{ slot, data }, map] = await Promise.all([getMultiple(idx.map((i) => all[i])), assets()]);
+  const [{ slot, data }, map] = await Promise.all([getMultiple(idx.map((i) => all[i]), fresh ? "processed" : "confirmed"), assets()]);
   const subs: ChainSub[] = [];
   const accounts: ChainState["accounts"] = [];
   const there: number[] = [];
@@ -152,11 +152,11 @@ const lookup = {
   },
   addresses: { globalConfigurationAddress: PHOENIX_GLOBAL_CONFIGURATION_ADDRESS, phoenixProgramAddress: PHOENIX_PROGRAM_ADDRESS },
 };
-async function traderIndex() {
-  if (indexKept && Date.now() - indexKept.at < 5000) return indexKept;
+async function traderIndex(fresh = false) {
+  if (!fresh && indexKept && Date.now() - indexKept.at < 5000) return indexKept;
   // the GTI's accounts change only when it grows: asked for again every ten minutes
   if (!gtiAddresses || Date.now() - gtiAddresses.at > 600_000) gtiAddresses = { at: Date.now(), list: (await getGlobalTraderIndexAddresses(lookup as never)).map(String) };
-  const { data } = await getMultiple(gtiAddresses.list);
+  const { data } = await getMultiple(gtiAddresses.list, fresh ? "processed" : "confirmed");
   if (data.some((d) => !d)) throw new Error("trader index account missing");
   const gti = decodeGlobalTraderIndex(data.map((d) => new Uint8Array(d!)));
   if (gti.header.numActiveArenas > gtiAddresses.list.length) { gtiAddresses = null; throw new Error("trader index grew"); }
@@ -166,10 +166,10 @@ async function traderIndex() {
 
 /** a market's book, read through our node and shared by everyone asking within 1.5 s */
 const bookKept = new Map<string, { at: number; p: Promise<ReturnType<typeof decodeOrderbook> | null> }>();
-function book(address: string) {
+function book(address: string, fresh = false) {
   const now = Date.now(), k = bookKept.get(address);
-  if (k && now - k.at < 1500) return k.p;
-  const p = getMultiple([address]).then(({ data }) => (data[0] ? decodeOrderbook(new Uint8Array(data[0])) : null));
+  if (!fresh && k && now - k.at < 1500) return k.p;
+  const p = getMultiple([address], fresh ? "processed" : "confirmed").then(({ data }) => (data[0] ? decodeOrderbook(new Uint8Array(data[0])) : null));
   bookKept.set(address, { at: now, p });
   p.catch(() => bookKept.delete(address));
   return p;
@@ -177,8 +177,8 @@ function book(address: string) {
 
 export interface ChainOrder { side: "bid" | "ask"; priceUsd: string; sizeRemainingLots: string; orderSequenceNumber: string }
 /** The wallet's resting orders by subaccount, in the API's shape ({symbol, orders}[]); complete says whether every subaccount could be read. */
-export async function ordersFromChain(state: ChainState): Promise<{ bySub: Map<number, { symbol: string; orders: ChainOrder[] }[]>; complete: boolean }> {
-  const [index, map] = await Promise.all([traderIndex(), assets()]);
+export async function ordersFromChain(state: ChainState, fresh = false): Promise<{ bySub: Map<number, { symbol: string; orders: ChainOrder[] }[]>; complete: boolean }> {
+  const [index, map] = await Promise.all([traderIndex(fresh), assets()]);
   const bySub = new Map<number, { symbol: string; orders: ChainOrder[] }[]>();
   let complete = true;
   const want = new Map<number, Set<number>>();
@@ -192,7 +192,7 @@ export async function ordersFromChain(state: ChainState): Promise<{ bySub: Map<n
   await Promise.all([...want.entries()].map(async ([asset, ids]) => {
     const m = map.get(asset);
     if (!m?.marketPubkey) { complete = false; return; }
-    const ob = await book(m.marketPubkey).catch(() => null);
+    const ob = await book(m.marketPubkey, fresh).catch(() => null);
     if (!ob) { complete = false; return; }
     const tick = Number(ob.header.tickSizeInQuoteLotsPerBaseLot) / 1e6 * 10 ** Number(ob.header.baseLotsDecimals);
     for (const [side, list] of [["bid", ob.bids], ["ask", ob.asks]] as const) {

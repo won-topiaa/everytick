@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canonicalPad, inPad, launchOrigin, padOptions, padSplit, OTHER, STONK_PLATFORM } from "./tokenpads.ts";
+import { canonicalPad, inPad, launchOrigin, padOptions, padSplit, OTHER, STONK_PLATFORM, BONK_PLATFORMS, MOONSHOT_PARTNER } from "./tokenpads.ts";
 
 // /api/tokens/pulse on 2026-11-12 11:54 KST, the largest of its 40 launchpad counts and a few of the small ones
 const live = { dex: 31578, "pump.fun": 69774, "raydium-launchlab": 861, "met-dbc": 7404, stonkfun: 2640, pumpswap: 920, "bags.fun": 202, "letsbonk.fun": 149, moonit: 89, Raydium: 70, moonshot: 34, Believe: 14 };
@@ -49,5 +49,11 @@ test("fresh metadata keeps the known partner when it supplies only the underlyin
   assert.equal(launchOrigin({ launchpad: "raydium-launchlab", partnerConfig: STONK_PLATFORM }), "stonkfun");
   assert.equal(launchOrigin({ metaLaunchpad: "raydium-launchlab" }), "raydium-launchlab");
   assert.equal(launchOrigin({ launchpad: "met-dbc" }, "stonkfun"), "met-dbc");
+  assert.equal(launchOrigin({ launchpad: "raydium-launchlab", partnerConfig: [...BONK_PLATFORMS][0] }), "letsbonk.fun");
+  assert.equal(launchOrigin({ launchpad: "met-dbc", partnerConfig: MOONSHOT_PARTNER }), "moonshot");
+  assert.equal(launchOrigin({ id: "7diWJXVpcHBPTBARfy9TxwFQsPFBM8MVbGHd9LjCbonk", launchpad: "raydium-launchlab" }), "letsbonk.fun");
+  assert.equal(launchOrigin({ id: "TBRIDGE111111111111111111111111111111116QBAGS" }), "bags.fun");
+  assert.equal(launchOrigin({ id: "9pNPE1CU1bDjxVCzsnauYrD39Hx7AWjE1fZyFatFjupx", launchpad: "met-dbc" }), "jup-studio");
+  assert.equal(launchOrigin({ launchpad: "met-dbc" }, "moonshot"), "moonshot");
   assert.equal(launchOrigin({}), null);
 });

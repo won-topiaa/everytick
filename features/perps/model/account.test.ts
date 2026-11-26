@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseAccount } from "./account.ts";
+import { collateralBreakdown, collateralShort, parseAccount } from "./account.ts";
 
 /**
  * The owner's wallet 6PCX…Bgue as the live server answered on 19 Nov 2026, 01:45 KST. The screen said $29.74; the
@@ -125,4 +125,21 @@ test("non-SOL collateral counts at its margin value and its full portfolio value
   assert.equal(account.worth, 61);
   assert.equal(account.available, 49);
   assert.equal(parseAccount({ ...payload, spotUsd: null, spotWorthUsd: null }, []).available, null);
+  assert.equal(collateralBreakdown(account), "1.00 USDC · 0.001 cbBTC ($60.00)");
+  assert.equal(collateralShort(account), "1.00 USDC · 0.001 cbBTC");
+});
+
+test("collateralBreakdown names SOL-only, USDC-only, and mixed Phoenix collateral cleanly", () => {
+  const solOnly = parseAccount({
+    open: true, spotUsd: 13.69, spotWorthUsd: 17.12,
+    state: { snapshot: { subaccounts: [{ subaccountIndex: 0, collateral: "0", spotCollaterals: [{ symbol: "SOL", balance: "252600000", decimals: 9 }], positions: [], orders: [] }] } },
+  }, []);
+  assert.equal(collateralBreakdown(solOnly), "0.2526 SOL ($17.12)");
+  assert.equal(collateralShort(solOnly), "0.2526 SOL");
+  const usdcOnly = parseAccount({
+    open: true,
+    state: { snapshot: { subaccounts: [{ subaccountIndex: 0, collateral: "50000000", positions: [], orders: [] }] } },
+  }, []);
+  assert.equal(collateralBreakdown(usdcOnly), "50.00 USDC");
+  assert.equal(collateralShort(usdcOnly), "50.00 USDC");
 });

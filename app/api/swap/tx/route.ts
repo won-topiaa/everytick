@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 export async function POST(req: Request) {
   const closed = alphaRefuse(req);
   if (closed) return closed;
-  if (!allow("swaptx:" + clientIp(req), 2, 4, 12)) return Response.json({ error: "rate limited" }, { status: 429 });
+  if (!allow("swaptx:" + clientIp(req), 1, 10, 30)) return Response.json({ error: "rate limited" }, { status: 429 });
   const input = await readObjectBody<{ quote?: Quote; user?: string; priority?: "normal" | "fast" | "turbo"; deposit?: "phoenix" }>(req, 128 * 1024);
   if (!input.ok) return Response.json({ error: "Invalid swap request." }, { status: input.status });
   const b = input.value;

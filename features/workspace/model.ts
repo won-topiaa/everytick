@@ -118,6 +118,24 @@ function currentLayout(ws: Workspace): Workspace {
     const news = widgets.find(w => w.kind === "news" && w.x === 16 && w.y === 0 && w.w === 8 && w.h === 24);
     if (market && news) return { ...ws, widgets: [{ ...market, w: 24 }, { ...news, x: 0, y: 24, w: 24, h: 8 }] };
   }
+  // Upgrade only the original, unedited 3-column Spot layout into the unified Spot Explorer.
+  if (ws.template === "os-spot" && widgets.length === 5) {
+    const t0 = widgets.find(w => w.kind === "tokens" && w.x === 0 && w.y === 0 && w.w === 6 && w.h === 22);
+    const t1 = widgets.find(w => w.kind === "tokens" && w.x === 6 && w.y === 0 && w.w === 6 && w.h === 22);
+    const t2 = widgets.find(w => w.kind === "tokens" && w.x === 12 && w.y === 0 && w.w === 6 && w.h === 22);
+    const swap = widgets.find(w => w.kind === "swap" && w.x === 18 && w.y === 0 && w.w === 6);
+    const movers = widgets.find(w => w.kind === "movers" && w.x === 18 && w.w === 6);
+    if (t0 && t1 && t2 && swap && movers) {
+      return {
+        ...ws,
+        widgets: [
+          { ...t0, x: 0, y: 0, w: 18, h: 24, props: { ...t0.props, column: "all" } },
+          { ...swap, x: 18, y: 0, w: 6, h: 14 },
+          { ...movers, x: 18, y: 14, w: 6, h: 10 },
+        ],
+      };
+    }
+  }
   return widgets.length === ws.widgets.length ? ws : { ...ws, widgets };
 }
 

@@ -8,11 +8,15 @@ export interface PadShare { key: string; name: string; count: number; share: num
 const NAMES: Record<string, string> = {
   "pump.fun": "pump.fun", dex: "No launchpad", "met-dbc": "Meteora DBC", "raydium-launchlab": "Raydium LaunchLab",
   pumpswap: "PumpSwap", "letsbonk.fun": "letsbonk", stonkfun: "stonk.fun", "bags.fun": "bags.fun",
+  "jup-studio": "Jupiter Studio", moonshot: "Moonshot", moonit: "Moonit", Believe: "Believe",
 };
 const ALIASES = new Map([
   ["stonk.fun", "stonkfun"], ["stonkfun", "stonkfun"],
   ["meteora dbc", "met-dbc"], ["meteora-dbc", "met-dbc"], ["met-dbc", "met-dbc"],
   ["raydium launchlab", "raydium-launchlab"], ["launchlab", "raydium-launchlab"], ["raydium-launchlab", "raydium-launchlab"],
+  ["letsbonk", "letsbonk.fun"], ["letsbonk.fun", "letsbonk.fun"], ["bonk", "letsbonk.fun"],
+  ["bags", "bags.fun"], ["bags.fun", "bags.fun"],
+  ["jupiter studio", "jup-studio"], ["jup-studio", "jup-studio"],
 ]);
 export function canonicalPad(value?: string | null) {
   const key = value?.trim();
@@ -20,14 +24,50 @@ export function canonicalPad(value?: string | null) {
 }
 export const padName = (key: string) => Object.hasOwn(NAMES, key) ? NAMES[key] : key;
 
-// Raydium-owned PlatformConfig with on-chain name StonkFun and website www.stonkfun.xyz.
+// Raydium LaunchLab PlatformConfigs (verified against live on-chain pools & Jupiter token metadata).
 export const STONK_PLATFORM = "6BwHHDg3u1854jC8PDLXvR4spTcLNaoBxLJNGC4nTESt";
-export function launchOrigin(raw: { launchpad?: string; metaLaunchpad?: string; partnerConfig?: string }, previous?: string | null) {
+export const STONK_PLATFORMS = new Set([
+  STONK_PLATFORM,
+  "4E876qZTE9FJMrBzgVtBrSrzz2TLivB5Y5QXPjB4gZL7",
+]);
+export const BONK_PLATFORMS = new Set([
+  "FfYek5vEz23cMkWsdJwG2oa6EphsvXSHrGpdALN4g6W1",
+  "BuM6KDpWiTcxvrpXywWFiw45R2RNH8WURdvqoTDV1BW4",
+  "82NMHVCKwehXgbXMyzL41mvv3sdkypaMCtTxvJ4CtTzm",
+]);
+// Meteora DBC partner config for Moonshot launches.
+export const MOONSHOT_PARTNER = "FbKf76ucsQssF7XZBuzScdJfugtsSKwZFYztKsMEhWZM";
+
+const LAUNCHLAB_PARTNERS = new Set(["stonkfun", "letsbonk.fun"]);
+const DBC_PARTNERS = new Set(["bags.fun", "moonshot", "jup-studio", "Believe"]);
+
+/** Infer a specific launchpad from verified mint vanity suffix when protocol is absent or generic. */
+export function suffixOrigin(mint?: string | null, protocol?: string | null): string | null {
+  if (!mint) return null;
+  if ((!protocol || protocol === "met-dbc") && mint.endsWith("BAGS")) return "bags.fun";
+  if ((!protocol || protocol === "raydium-launchlab") && mint.endsWith("bonk")) return "letsbonk.fun";
+  if ((!protocol || protocol === "met-dbc") && mint.endsWith("moon")) return "moonshot";
+  if ((!protocol || protocol === "met-dbc") && (mint.endsWith("jupx") || mint.endsWith("jups"))) return "jup-studio";
+  if (!protocol && mint.endsWith("pump")) return "pump.fun";
+  return null;
+}
+
+export function launchOrigin(
+  raw: { id?: string; launchpad?: string; metaLaunchpad?: string; partnerConfig?: string },
+  previous?: string | null,
+) {
   const next = canonicalPad(raw.launchpad) ?? canonicalPad(raw.metaLaunchpad);
-  if (raw.partnerConfig === STONK_PLATFORM && (next === "raydium-launchlab" || !next)) return "stonkfun";
-  if (!next) return canonicalPad(previous);
-  if (next === "raydium-launchlab" && (previous === "stonkfun" || previous === "letsbonk.fun")) return previous;
-  if (next === "met-dbc" && previous === "bags.fun") return previous;
+  const prev = canonicalPad(previous);
+  if (raw.partnerConfig) {
+    if (STONK_PLATFORMS.has(raw.partnerConfig) && (next === "raydium-launchlab" || !next)) return "stonkfun";
+    if (BONK_PLATFORMS.has(raw.partnerConfig) && (next === "raydium-launchlab" || !next)) return "letsbonk.fun";
+    if (raw.partnerConfig === MOONSHOT_PARTNER && (next === "met-dbc" || !next)) return "moonshot";
+  }
+  const bySuffix = suffixOrigin(raw.id, next);
+  if (bySuffix && (!next || next === "met-dbc" || next === "raydium-launchlab")) return bySuffix;
+  if (!next) return prev;
+  if (next === "raydium-launchlab" && prev && LAUNCHLAB_PARTNERS.has(prev)) return prev;
+  if (next === "met-dbc" && prev && DBC_PARTNERS.has(prev)) return prev;
   return next;
 }
 

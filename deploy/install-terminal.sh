@@ -70,7 +70,8 @@ if [ "$PREV" = "$REL" ]; then echo "release $ID is already live"; rm -rf "$INC";
 rm -rf "$REL"; mv "$INC" "$REL"; cd "$REL"
 [ -f .next/standalone/server.js ] || { echo "release has no build"; exit 1; }
 # runtime packages for the order relay (the web server carries its own inside the build)
-if [ -n "$PREV" ] && [ -d "$PREV/node_modules" ] && cmp -s package-lock.json "$PREV/package-lock.json"; then cp -al "$PREV/node_modules" node_modules
+REAL_PREV_NM=$([ -n "$PREV" ] && readlink -f "$PREV/node_modules" 2>/dev/null || true)
+if [ -n "$REAL_PREV_NM" ] && [ -d "$REAL_PREV_NM" ] && cmp -s package-lock.json "$PREV/package-lock.json"; then cp -al "$REAL_PREV_NM" node_modules
 else npm ci --omit=dev --no-audit --no-fund --legacy-peer-deps; fi
 GATE=0
 else
@@ -89,7 +90,8 @@ basename "$REL" > .release-id
 
 log "build"
 # same lockfile as the live release: reuse its node_modules (hard links, instant) instead of a fresh install
-if [ -n "$PREV" ] && [ -d "$PREV/node_modules" ] && cmp -s package-lock.json "$PREV/package-lock.json"; then cp -al "$PREV/node_modules" node_modules
+REAL_PREV_NM=$([ -n "$PREV" ] && readlink -f "$PREV/node_modules" 2>/dev/null || true)
+if [ -n "$REAL_PREV_NM" ] && [ -d "$REAL_PREV_NM" ] && cmp -s package-lock.json "$PREV/package-lock.json"; then cp -al "$REAL_PREV_NM" node_modules
 else npm ci --no-audit --no-fund --legacy-peer-deps; fi
 # NEXT_PUBLIC_* settings (Privy app id…) are baked into the client bundle at build time
 if [ -s "$ENVDIR/terminal.env" ]; then set -a; eval "$(grep -E '^NEXT_PUBLIC_[A-Z0-9_]+=' "$ENVDIR/terminal.env")"; set +a; fi

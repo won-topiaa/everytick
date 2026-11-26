@@ -8,7 +8,7 @@ export async function POST(req: Request) {
   if (closed) return closed;
   const ip = clientIp(req);
   const busy = () => Response.json({ ok: false, message: "The order queue is busy. This request did not reach the venue." }, { status: 429, headers: { "retry-after": "1", "x-everytick-admission": "rejected", "cache-control": "no-store" } });
-  if (!allow("relay-input:" + ip, 1, 8, 32)) return busy();
+  if (!allow("relay-input:" + ip, 1, 20, 64)) return busy();
   const port = process.env.RELAY_PORT || "8791";
   try {
     const input = await readTextBody(req, 64 * 1024);
@@ -16,7 +16,7 @@ export async function POST(req: Request) {
     let body;
     try { body = JSON.parse(input.value); } catch { return Response.json({ ok: false, message: "Bad request." }, { status: 400 }); }
     const preview = body?.kind === "preview";
-    if (!allow((preview ? "estimate:" : "tx:") + ip, 1, preview ? 1 : 4, preview ? 2 : 16)) return busy();
+    if (!allow((preview ? "estimate:" : "tx:") + ip, 1, preview ? 10 : 10, preview ? 30 : 32)) return busy();
     const r = await fetch("http://127.0.0.1:" + port + "/tx", {
       method: "POST",
       headers: { "content-type": "application/json" },

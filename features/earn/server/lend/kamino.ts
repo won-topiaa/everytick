@@ -57,7 +57,8 @@ export async function lendBook(): Promise<LendBook> {
     book = { reserves, vaults: out.slice(0, 60), jup: [], jvaults: [], stake: [], hylo: [], at: Date.now() };
     return book;
   })().finally(() => { loading = null; });
-  return book || loading;
+  if (book) { void loading.catch(() => undefined); return book; }
+  return loading;
 }
 
 /** Words for the refusals a person can do something about. */
@@ -137,8 +138,9 @@ export function obligationPositions(obligations: Record<string, unknown>[], rese
         const units = Number(supplied ? item.depositedAmount : item.borrowedAmountSf);
         if (!(usd > 0 || units > 0)) continue;
         const reserve = reserves.find(r => r.id === id);
+        const amount = reserve?.unitPriceUsd && reserve.unitPriceUsd > 0 && usd > 0 ? usd / reserve.unitPriceUsd : null;
         positions.push({ kind: "reserve", id, side, symbol: reserve?.symbol ?? id.slice(0, 6),
-          amount: null, usd, apy: reserve ? (supplied ? reserve.supplyApy : reserve.borrowApy) : null });
+          amount, usd, apy: reserve ? (supplied ? reserve.supplyApy : reserve.borrowApy) : null });
       }
     }
     if (stats.loanToValue != null) ltv = num(stats.loanToValue);

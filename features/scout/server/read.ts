@@ -33,7 +33,7 @@ async function gather(symbol: string): Promise<{ facts: MarketFacts; dp: number 
     whaleLongUsd: null, whaleShortUsd: null, liqBelowUsd: null, liqAboveUsd: null, nearestLiq: null, callWall: null, putWall: null, gammaFlip: null, expectedMove: null, headlines: [],
   };
   const [w, opt, news] = await Promise.all([
-    import("@/features/perps/server/whales").then((x) => x.whales().view(symbol)).catch(() => null),
+    import("@/features/perps/server/whales").then((x) => x.whalesView(symbol)).catch(() => null),
     Promise.race([snapshot(symbol).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), 4000))]),
     Promise.race([headlines().then((all) => matchNews(all, symbol, m.name || symbol)).catch(() => []), new Promise<never[]>((r) => setTimeout(() => r([]), 3000))]),
   ]);

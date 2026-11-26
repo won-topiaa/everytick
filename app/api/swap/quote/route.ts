@@ -6,7 +6,7 @@ import { sealSecret } from "@/lib/server/apisecret";
 export const dynamic = "force-dynamic";
 const MINT = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 export async function GET(req: Request) {
-  if (!allow("swapq:" + clientIp(req), 1, 4, 20)) return Response.json({ error: "rate limited" }, { status: 429 });
+  if (!allow("swapq:" + clientIp(req), 1, 12, 40)) return Response.json({ error: "rate limited" }, { status: 429 });
   const p = new URL(req.url).searchParams;
   const inputMint = p.get("in") || "", outputMint = p.get("out") || "", amount = p.get("amount") || "";
   const venue = p.get("venue");

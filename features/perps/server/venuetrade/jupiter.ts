@@ -9,6 +9,7 @@
 import "server-only";
 import { AddressLookupTableAccount, PublicKey, SystemProgram, Transaction, TransactionMessage, VersionedTransaction, type TransactionInstruction } from "@solana/web3.js";
 import { getMultiple, rpc } from "../../../../lib/server/rpc";
+import { egressFetch } from "../../../../lib/server/egress";
 import { pickTip, TIP_SWQOS } from "../tips";
 import { FEE_NOTE, feeLabel, venueFee, venueFeeIx, venueFeeOn, type VenueFee } from "./fee";
 import { refuseBuiltTx, worstPrice, type Built, type CloseRequest, type OpenRequest, type TradeMarket, type TradeQuote, type VenuePosition } from "@/features/perps/model/venuetrade";
@@ -22,15 +23,24 @@ export const JUP_PERP_MARKETS: { symbol: string; mint: string }[] = [
 const num = (v: unknown) => { const n = typeof v === "string" ? Number(v) : typeof v === "number" ? v : NaN; return Number.isFinite(n) ? n : null; };
 async function call(path: string, body?: unknown, method = body ? "POST" : "GET", ms = 10_000): Promise<Record<string, unknown>> {
   let r: Response;
-  try { r = await fetch(API + path, { method, cache: "no-store", signal: AbortSignal.timeout(ms), headers: { accept: "application/json", "user-agent": UA, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined }); }
+  try {
+    r = await egressFetch(API + path, {
+      lane: "trade",
+      method,
+      timeoutMs: ms,
+      headers: { accept: "application/json", "user-agent": UA, ...(body ? { "content-type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  }
   catch { throw new Error("Jupiter Perps is not answering. Try again."); }
   const j = (await r.json().catch(() => null)) as Record<string, unknown> | null;
   if (!r.ok || !j) {
     const code = String(j?.code || ""), msg = String(j?.message || "");
     if (code === "insufficient_funds") throw new Error("Not enough in the wallet for this order and its fees.");
     if (r.status === 429) throw new Error("Jupiter Perps is busy. Try again in a moment.");
-    // a refusal Jupiter explains (size, leverage, liquidity) is passed on; an internal error is not
-    throw new Error(r.status < 500 && msg ? "Jupiter: " + msg.replace(/^Validation error:\s*/, "") : "Jupiter Perps could not build this order (the wallet may not hold enough for it).");
+    // a refusal Jupiter explains (size, leverage, liquidity) is passed on; ensure trailing period so sayWhy preserves it
+    const clean = msg.replace(/^Validation error:\s*/, "").replace(/\s+/g, " ").trim().replace(/[.!?]*$/, "");
+    throw new Error(r.status < 500 && clean ? "Jupiter: " + clean + "." : "Jupiter Perps could not build this order (the wallet may not hold enough for it).");
   }
   return j;
 }
@@ -54,19 +64,19 @@ async function solPrice(): Promise<number | null> { return (await jupMarkets()).
  * Checks the API's transaction, adds our tip (and fee, when one is set) and simulates the result. The API answers
  * with a legacy transaction or a versioned one depending on the route; both are handled.
  */
-async function attempt(b64: string, wallet: string, keeper: boolean, fee: VenueFee | null): Promise<{ tx: string; feeTaken: boolean }> {
+async function attempt(b64: string, wallet: string, keeper: boolean, fee: VenueFee | null, withTip = true): Promise<{ tx: string; feeTaken: boolean }> {
   const raw = Buffer.from(b64, "base64");
   const payer = new PublicKey(wallet);
   const extra: TransactionInstruction[] = [];
   if (fee) extra.push(venueFeeIx(payer, fee));
-  extra.push(SystemProgram.transfer({ fromPubkey: payer, toPubkey: new PublicKey(pickTip()), lamports: TIP_SWQOS }));
+  if (withTip) extra.push(SystemProgram.transfer({ fromPubkey: payer, toPubkey: new PublicKey(pickTip()), lamports: TIP_SWQOS }));
   let out = b64, changed = false, legacy: Transaction | null = null;
   try { legacy = Transaction.from(raw); } catch { legacy = null; }
   if (legacy) {
     const bad = refuseBuiltTx("jupiter", wallet, legacy.feePayer?.toBase58() || "", legacy.instructions.map((i) => i.programId.toBase58()));
     if (bad) throw new Error(bad);
     // nobody has signed yet, so the transaction can still take our transfers; with a keeper co-signing it is left as built
-    if (!keeper && legacy.compileMessage().header.numRequiredSignatures === 1) {
+    if (!keeper && extra.length && legacy.compileMessage().header.numRequiredSignatures === 1) {
       legacy.add(...extra);
       const bytes = legacy.serialize({ requireAllSignatures: false, verifySignatures: false });
       if (bytes.length <= 1232) { out = bytes.toString("base64"); changed = true; }
@@ -78,7 +88,7 @@ async function attempt(b64: string, wallet: string, keeper: boolean, fee: VenueF
     const programs = tx.message.compiledInstructions.map((i) => keys[i.programIdIndex] || "?");
     const bad = refuseBuiltTx("jupiter", wallet, keys[0] || "", programs);
     if (bad) throw new Error(bad);
-    if (!keeper && tx.message.header.numRequiredSignatures === 1) {
+    if (!keeper && extra.length && tx.message.header.numRequiredSignatures === 1) {
       try {
         const tables = tx.message.addressTableLookups.map((l) => l.accountKey.toBase58());
         const accs = tables.length ? await getMultiple(tables) : { data: [] as (Buffer | null)[] };
@@ -92,19 +102,28 @@ async function attempt(b64: string, wallet: string, keeper: boolean, fee: VenueF
   }
   const sim = await rpc<{ value: { err: unknown; logs: string[] | null } }>("simulateTransaction", [out, { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true, commitment: "confirmed" }], 8000).catch(() => null);
   if (sim?.value.err) {
-    const logs = (sim.value.logs || []).join("\n");
+    const rawLogs = sim.value.logs || [];
+    const logs = rawLogs.join("\n");
     if (/insufficient (lamports|funds)/i.test(logs)) throw new Error("Not enough in the wallet for this order and its fees.");
-    const line = (sim.value.logs || []).reverse().find((l) => /Error Message:/.test(l));
-    throw new Error(line ? "Jupiter refused the order: " + line.replace(/^.*Error Message:\s*/, "") : "The order would fail on chain.");
+    const line = [...rawLogs].reverse().find((l) => /Error Message:/.test(l));
+    const clean = line ? line.replace(/^.*Error Message:\s*/, "").trim().replace(/[.!?]*$/, "") : "";
+    throw new Error(clean ? "Jupiter refused the order: " + clean + "." : "The order would fail on chain.");
   }
   return { tx: out, feeTaken: changed && !!fee };
 }
 
-/** Our fee must never be what stops an order (least of all a close): when the order fails with it, it is built again without. */
+/** Our fee or delivery tip must never be what stops an order: when it fails with them, fall back cleanly. */
 async function finish(b64: string, wallet: string, keeper: boolean, fee: VenueFee | null): Promise<{ tx: string; feeTaken: boolean }> {
-  if (!fee) return attempt(b64, wallet, keeper, null);
-  try { return await attempt(b64, wallet, keeper, fee); }
-  catch (e) { try { return await attempt(b64, wallet, keeper, null); } catch { throw e; } }
+  try { return await attempt(b64, wallet, keeper, fee, true); }
+  catch (e) {
+    if (fee) {
+      try { return await attempt(b64, wallet, keeper, null, true); } catch { /* try without tip below */ }
+    }
+    if (!keeper && /Not enough in the wallet/i.test(String((e as Error)?.message || ""))) {
+      try { return await attempt(b64, wallet, keeper, null, false); } catch { /* surface original error */ }
+    }
+    throw e;
+  }
 }
 
 export async function jupOpen(r: OpenRequest): Promise<Built> {

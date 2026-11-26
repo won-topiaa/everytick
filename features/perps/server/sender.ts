@@ -54,10 +54,10 @@ import { reasonOf } from "./txreason";
 import { applyStatus, reached, type SendRec, type Until } from "../model/sendstate";
 export type { SendRec };
 
-const REBROADCAST_MS = Number(process.env.SEND_REBROADCAST_MS || 400);
+const REBROADCAST_MS = Number(process.env.SEND_REBROADCAST_MS || 250);
 const TIMEOUT_MS = Number(process.env.SEND_TIMEOUT_MS || 20_000);
-/** how often the chain is asked about a transaction just sent, and for how long before the 400 ms pace takes over */
-const WATCH_MS = Number(process.env.SEND_WATCH_MS || 120), WATCH_FOR_MS = 6000;
+/** how often the chain is asked about a transaction just sent, and for how long before the 250 ms pace takes over */
+const WATCH_MS = Number(process.env.SEND_WATCH_MS || 100), WATCH_FOR_MS = 6000;
 
 class Sender {
   recs = new Map<string, SendRec>();
@@ -124,10 +124,13 @@ class Sender {
           if (step === "confirmed" && payout) { try { recordPayout(sig, payout.referrer, payout.trader, payout.lamports); } catch { /* stats only */ } }
           if (step === "confirmed" && phoenix) { try { recordRouted(sig, phoenix); } catch { /* the ledger only */ } }
           if (step === "failed") {
-            // say why: the program logs carry the exchange's own reason
+            // say why: wait briefly for program logs before waking the client so the real reason arrives on first reply
             rec.reason = "The transaction failed on chain.";
-            rpc<any>("getTransaction", [sig, { encoding: "json", maxSupportedTransactionVersion: ANY_TX_VERSION, commitment: "confirmed" }], 5000)
-              .then((tx) => { rec.reason = reasonOf(tx?.meta?.logMessages || [], v.err); }).catch(() => undefined);
+            const tx = await Promise.race([
+              rpc<any>("getTransaction", [sig, { encoding: "json", maxSupportedTransactionVersion: ANY_TX_VERSION, commitment: "confirmed" }], 3000).catch(() => null),
+              new Promise<null>((ok) => setTimeout(() => ok(null), 1500)),
+            ]);
+            if (tx?.meta?.logMessages) rec.reason = reasonOf(tx.meta.logMessages, v.err);
           }
         }
         this.tell(sig);

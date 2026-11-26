@@ -43,7 +43,7 @@ export async function openOn(r: OpenRequest): Promise<Built> {
   if (r.venue !== "jupiter" && r.venue !== "gmx") throw new Error("Phoenix orders are placed from the terminal.");
   const list = r.venue === "jupiter" ? await jupMarkets() : await gmxMarkets();
   const m = list.find((x) => x.id === r.market) || null;
-  const sol = r.pay === "SOL" ? (await jupMarkets()).find((x) => x.symbol === "SOL")?.price ?? null : 1;
+  const sol = r.pay === "SOL" ? (list.find((x) => x.symbol === "SOL")?.price ?? (await jupMarkets().catch(() => [])).find((x) => x.symbol === "SOL")?.price ?? null) : 1;
   const bad = refuseOpen(r, m, sol != null ? r.amount * sol : null);
   if (bad) throw new Error(bad);
   return r.venue === "jupiter" ? jupOpen(r) : gmxOpen(r);

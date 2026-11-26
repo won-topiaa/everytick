@@ -1,5 +1,10 @@
 import { activeSession, type Session } from "./orders";
 
+const ALLOWED_WALLET_INJECTED = new Set([
+  "ComputeBudget111111111111111111111111111111",
+  "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95", // Lighthouse wallet guard
+]);
+
 export async function signFunded(tx: string, owner: string, session: Session | null, sign: (wire: Uint8Array) => Promise<Uint8Array>, current: () => boolean) {
   const { Keypair, VersionedTransaction } = await import("@solana/web3.js");
   const decoded = VersionedTransaction.deserialize(Uint8Array.from(atob(tx), c => c.charCodeAt(0)));
@@ -13,7 +18,19 @@ export async function signFunded(tx: string, owner: string, session: Session | n
   const signed = VersionedTransaction.deserialize(await sign(decoded.serialize()));
   check();
   const original = decoded.message.serialize(), returned = signed.message.serialize();
-  if (original.length !== returned.length || !original.every((byte, i) => byte === returned[i])) throw Error("The wallet returned a different transaction.");
+  const identical = original.length === returned.length && original.every((byte, i) => byte === returned[i]);
+  if (!identical) {
+    // Wallets (Phantom, Backpack, Solflare) routinely adjust ComputeBudget or append Lighthouse guard instructions.
+    const retKeys = signed.message.staticAccountKeys.map(k => k.toBase58());
+    if (retKeys[0] !== owner) throw Error("The wallet returned a different transaction.");
+    const sigOf = (msg: typeof decoded.message) => msg.compiledInstructions
+      .map(ix => ({ prog: msg.staticAccountKeys[ix.programIdIndex]?.toBase58() || "", data: ix.data }))
+      .filter(ix => !ALLOWED_WALLET_INJECTED.has(ix.prog));
+    const origCore = sigOf(decoded.message), retCore = sigOf(signed.message);
+    const sameCore = origCore.length === retCore.length && origCore.every((a, i) =>
+      a.prog === retCore[i].prog && a.data.length === retCore[i].data.length && a.data.every((b, j) => b === retCore[i].data[j]));
+    if (!sameCore) throw Error("The wallet returned a different transaction.");
+  }
   if (session) signed.sign([Keypair.fromSecretKey(Uint8Array.from(session.secret))]);
   return signed.serialize();
 }

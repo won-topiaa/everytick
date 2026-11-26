@@ -1,4 +1,5 @@
 import "server-only";
+import { egressFetch } from "@/lib/server/egress";
 
 export interface CollateralAsset {
   id: string; symbol: string; decimals: number; assetIndex: number; active: boolean;
@@ -14,7 +15,7 @@ export function collateralAssets(): Promise<CollateralAsset[]> {
     const local = await fetch("http://127.0.0.1:" + (process.env.RELAY_PORT || "8791") + "/tx", { method: "POST",
       headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "collateral-assets", authority: "11111111111111111111111111111111" }), signal: AbortSignal.timeout(1800),
     }).catch(() => null);
-    const res = local?.ok ? local : await fetch(base + "/v1/collateral/assets", { cache: "no-store", signal: AbortSignal.timeout(4500) });
+    const res = local?.ok ? local : await egressFetch(base + "/v1/collateral/assets", { lane: "trade", timeoutMs: 4500 });
     if (!res.ok) throw new Error("Collateral registry unavailable");
     const { assets } = await res.json() as { assets: { assetIndex: number; symbol: string; decimals: number; spot?: {
       isActive: boolean; mint?: string; perpAssetIndex?: number; minMarginDiscountBps: number; maxMarginDiscountBps: number; maxGlobalBalance: string;

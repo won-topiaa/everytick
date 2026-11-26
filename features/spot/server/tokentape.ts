@@ -13,6 +13,7 @@
  *             token minted ten minutes ago has tick-level history; GeckoTerminal fills minute bars beyond.
  */
 import { TapeGapRecovery } from "../model/tapeGapRecovery.ts";
+import { isTapeFilter, planTapeShards } from "../model/tapeshard.ts";
 import { catchUpWallets, onWatchChange, walletTx, watchedWallets } from "../../wallet/server/watch";
 import { multAt, NO_SCALE, readUiScale, type UiScale } from "@/features/spot/model/uiscale";
 import { ANY_TX_VERSION, fromGeyser, geyserIsV1, parsePrint, readRpc, WSOL, type Norm, type TapePrint } from "@/features/spot/model/tapeparse";
@@ -372,24 +373,32 @@ async function backfill(t: Tape, attempt = 0) {
 onWatchChange(() => rewrite());
 
 interface TapeStream { write: (req: unknown) => void }
-const geo = shared("tapeGeyser", () => ({ stream: null as TapeStream | null, starting: false, timer: null as NodeJS.Timeout | null, connected: false, lastRx: 0, ticks: 0, v1: 0, mod: null as unknown }));
+const geo = shared("tapeGeyser", () => ({
+  stream: null as TapeStream | null, starting: false, timer: null as NodeJS.Timeout | null,
+  connected: false, lastRx: 0, ticks: 0, v1: 0, mod: null as unknown,
+  shards: 0, watchedKeys: 0, capacityKeys: 7000, overflowMints: [] as string[],
+}));
 
 /**
- * One transactions filter for every watched mint (the plugin allows 8 filters per stream, 1000 accounts per
- * filter): mints with live viewers first, then the most recently touched. Updates are routed back to tapes by
- * the mints in their token balances.
+ * Shard watched mints and pools across up to 7 Yellowstone gRPC transaction filters (1,000 accounts each;
+ * 1 of the node's 8 filters is reserved for followed wallets). Mints with live viewers come first, then
+ * most recently touched. Any mints beyond the 7,000-key cap are tracked in `geo.overflowMints` so the
+ * gap/poll loop keeps them alive instead of silently dropping ticks.
  */
 function request() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const mod = geo.mod as any;
-  const ranked = [...tapes.values()].sort((a, b) => (b.listeners.size ? 1 : 0) - (a.listeners.size ? 1 : 0) || b.touched - a.touched);
-  const include: string[] = [];
-  for (const t of ranked) {
-    const keys = [t.mint, ...t.pools].filter((k) => !include.includes(k));
-    if (include.length + keys.length > 1000) break;
-    include.push(...keys);
+  const plan = planTapeShards(
+    [...tapes.values()].map((t) => ({ mint: t.mint, pools: t.pools, listeners: t.listeners.size, touched: t.touched })),
+  );
+  geo.shards = plan.shards.length;
+  geo.watchedKeys = plan.watchedKeys;
+  geo.capacityKeys = plan.capacityKeys;
+  geo.overflowMints = plan.overflowMints;
+  const transactions: Record<string, unknown> = {};
+  for (const shard of plan.shards) {
+    transactions[shard.name] = { vote: false, failed: false, accountInclude: shard.keys, accountExclude: [], accountRequired: [] };
   }
-  const transactions: Record<string, unknown> = include.length ? { tape: { vote: false, failed: false, accountInclude: include, accountExclude: [], accountRequired: [] } } : {};
   // the wallets pages follow live (features/wallet/server/watch.ts), as a filter of their own
   const wallets = watchedWallets();
   if (wallets.length) transactions.wallets = { vote: false, failed: false, accountInclude: wallets, accountExclude: [], accountRequired: [] };
@@ -430,7 +439,7 @@ async function startStream() {
       if ((up.filters as string[]).includes("wallets")) walletTx(n);
       const sol = solUsd();
       if (!sol) return;
-      if (!(up.filters as string[]).includes("tape")) return;
+      if (!(up.filters as string[]).some(isTapeFilter)) return;
       // counted so /api/health can show that version 1 transactions do arrive on the stream
       if (geyserIsV1(up.transaction)) geo.v1 = (geo.v1 || 0) + 1;
       const mints = new Set<string>();
@@ -459,7 +468,7 @@ async function startStream() {
 export function tapeStatus() {
   return {
     gaps: { lastBeat: gap.lastBeat, downSince: gap.downSince, gaps: gap.gaps, filled: gap.filled, polls: gap.polls, pendingSince: recovery.pendingSince, retryAt: recovery.nextAttempt, failedReads: recovery.failures, down: gap.downSince ? Date.now() - gap.downSince : 0 },
-    connected: geo.connected, watched: tapes.size, ticks: geo.ticks, lastRx: geo.lastRx, v1: geo.v1 || 0, history: { ...hist },
+    connected: geo.connected, watched: tapes.size, shards: geo.shards, watchedKeys: geo.watchedKeys, capacityKeys: geo.capacityKeys, overflow: geo.overflowMints.length, ticks: geo.ticks, lastRx: geo.lastRx, v1: geo.v1 || 0, history: { ...hist },
     // candles of SOL's own price held for valuing history: zero means history is valued at the current price
     solPast: { minutes: solPast.fine?.t.length || 0, hours: solPast.coarse?.t.length || 0 },
   };
@@ -541,11 +550,19 @@ async function fillGap(since: number, full: boolean) {
   return complete;
 }
 
-// the watch: a gap starts when the beat stops; while it lasts, the watched tapes and wallets are polled
+// the watch: a gap starts when the beat stops; while it lasts, the watched tapes and wallets are polled.
+// Active tapes that exceeded the 7,000-key Yellowstone filter capacity are also polled so no viewer goes dark.
 if (!gap.timer) gap.timer = setInterval(() => {
   if (recovery.pendingSince !== null) void recovery.run(Date.now(),null,fillGap).catch(() => undefined);
-  if (!geo.stream && !tapes.size && !watchedWallets().length) return;
   const now = Date.now();
+  if (geo.overflowMints.length) {
+    const activeOverflow = geo.overflowMints
+      .map((m) => tapes.get(m))
+      .filter((t): t is Tape => !!t && t.listeners.size > 0 && !!t.scale)
+      .slice(0, POLL_TAPES);
+    for (const t of activeOverflow) void catchUp(t, now - 15_000, false).catch(() => undefined);
+  }
+  if (!geo.stream && !tapes.size && !watchedWallets().length) return;
   if (!gap.lastBeat || now - gap.lastBeat < BEAT_LOST_MS) return;
   if (!gap.downSince) { gap.downSince = gap.lastBeat; gap.gaps++; console.error("[tape] stream silent: polling history until it is back"); }
   gap.polls++;

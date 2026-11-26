@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { ordersFromChain, traderFromChain, traderSnapshot } from "@/features/perps/server/traderchain";
 import { collateralAssets } from "@/features/perps/server/collateral-assets";
 import { retainedBps, solCollateralUsd, type SolMargin } from "@/features/perps/model/solcollateral";
+import { egressFetch } from "@/lib/server/egress";
 export const dynamic = "force-dynamic";
 
 function api() {
@@ -30,8 +31,8 @@ function page(path: string, ttl: number, keep = KEEP_MS): Promise<{ ok: boolean;
   const going = asking.get(path);
   if (going) return going;
   const job = (async () => {
-    // a deadline: Phoenix's API has been slow and 429-prone; the account falls back to our node when it does not answer
-    const r = await fetch(api() + path, { cache: "no-store", signal: AbortSignal.timeout(8_000) }).catch(() => null);
+    // a deadline: Phoenix's API is rate-limited per IP; route user account/history reads across our clean secondary EIPs
+    const r = await egressFetch(api() + path, { lane: "trade", timeoutMs: 8_000, maxWaitOn429Ms: 1000 }).catch(() => null);
     const answered = !!r && (r.ok || r.status === 404);
     if (answered) {
       const v = r!.status === 404 ? null : await r!.json().catch(() => undefined);
@@ -109,7 +110,12 @@ async function spotUsd(state: any, authority: string): Promise<{ counted: number
   const lamports = BigInt(String(sol.balance || "0").replace(/\D/g, "") || "0");
   if (lamports === 0n) return { counted: 0, worth: 0 };
   const px = live().list().find((m) => m.symbol === "SOL")?.mark ?? null;
-  return { counted: solCollateralUsd(lamports, px, await solMargin(authority)), worth: px && px > 0 ? (Number(lamports) / 1e9) * px : null };
+  let m = await solMargin(authority);
+  if (!m) {
+    const solAsset = (await collateralAssets().catch(() => [])).find((a) => a.symbol === "SOL");
+    if (solAsset) m = { minBps: solAsset.minDiscountBps, maxBps: solAsset.maxDiscountBps, maxGlobal: solAsset.globalCap };
+  }
+  return { counted: solCollateralUsd(lamports, px, m), worth: px && px > 0 ? (Number(lamports) / 1e9) * px : null };
 }
 
 /**
@@ -142,7 +148,7 @@ async function build(authority: string, light: boolean, fresh: boolean): Promise
     if (light) state = chain;
     else {
       // resting orders from the books on chain, when every subaccount could be named; else from Phoenix; else said to be unknown
-      const books = await ordersFromChain(chain).catch(() => null);
+      const books = await ordersFromChain(chain, fresh).catch(() => null);
       if (books?.complete) state = { ...chain, snapshot: { subaccounts: chain.snapshot.subaccounts.map((s) => ({ ...s, orders: books.bySub.get(s.subaccountIndex) || [] })) } };
       else { state = (await api()) || chain; if (state === chain) partial.push("orders"); }
     }

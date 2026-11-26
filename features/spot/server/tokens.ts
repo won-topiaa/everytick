@@ -20,7 +20,7 @@ import { prefetch as prefetchIcon } from "./icons";
 
 const JUP = process.env.JUP_TOKENS_URL || JUP_HOST + "/tokens/v2";
 import { parseMintMeta } from "@/features/spot/model/mintmeta";
-import { canonicalPad, launchOrigin, padSplit, OTHER, STONK_PLATFORM } from "../model/tokenpads.ts";
+import { BONK_PLATFORMS, canonicalPad, launchOrigin, padSplit, OTHER, STONK_PLATFORMS } from "../model/tokenpads.ts";
 import { addToStages, readStages, sortStages, stageLists, type StageLists } from "../model/pulselist.ts";
 import { passesRisk, type RiskPass } from "../../workspace/tokencols.ts";
 import { LAUNCHLAB, decodePool, onLaunchLab, poolOf, progress as launchProgress } from "../model/launchlab.ts";
@@ -134,8 +134,9 @@ export function shape(t: RawToken, curve: number | null, now = Date.now()): Toke
   const launchpad = launchOrigin(t);
   let stage: Token["stage"] = "live";
   if (graduatedAt && now - graduatedAt < TRACK_HOURS * 3600_000) stage = "migrated";
-  else if (!graduatedAt && launchpad && curve != null && curve >= 0.55) stage = "stretch";
+  else if (!graduatedAt && launchpad && curve != null && curve >= 0.55 && curve < 0.999) stage = "stretch";
   else if (!graduatedAt && launchpad && curve == null && (t.mcap || 0) > 30_000 && ageMin != null && ageMin < TRACK_HOURS * 60) stage = "stretch";
+  else if (!graduatedAt && curve != null && curve >= 0.999 && ageMin != null && ageMin < TRACK_HOURS * 60) stage = "migrated";
   else if (!graduatedAt && ageMin != null && ageMin < 180) stage = "new";
   else if (!graduatedAt && ageMin == null) stage = "new";
   const s5 = t.stats5m || {}, s1 = t.stats1h || {}, s24 = t.stats24h || {};
@@ -358,7 +359,7 @@ const llQuotes = new Map<string, number>([["So1111111111111111111111111111111111
 export function rememberLaunchPool(mint: string, pool: string) { llPool.set(mint, pool); cap(llPool, 50_000); const entry = reg.get(mint); if (entry) entry.launchPool = pool; }
 async function findLaunchPools(mints: string[]) {
   const now = Date.now();
-  const want = mints.filter((m) => !llPool.has(m) && !(now - (llMissed.get(m) || 0) < 600_000)).slice(0, 40);
+  const want = mints.filter((m) => !llPool.has(m) && !(now - (llMissed.get(m) || 0) < 600_000)).slice(0, 120);
   if (!want.length) return;
   const quotes = [...new Set([...[...llQuotes.entries()].sort((a, b) => b[1] - a[1]).map(([q]) => q), ...xMint.values(), ...xRaw.keys()])].slice(0, 90);
   for (const mint of want) {
@@ -386,9 +387,16 @@ async function launchLabProgress(mints: string[]): Promise<Map<string, number>> 
       const pool = acc?.owner === LAUNCHLAB ? decodePool(Buffer.from(acc.data[0], "base64")) : null;
       if (!pool || pool.base !== batch[k]) return;
       const entry = reg.get(batch[k]);
-      if (entry && pool.platform === STONK_PLATFORM && entry.raw.launchpad !== "stonkfun") {
-        entry.raw.launchpad = "stonkfun";
-        entry._s = undefined;
+      if (entry) {
+        const nextPad = STONK_PLATFORMS.has(pool.platform)
+          ? "stonkfun"
+          : BONK_PLATFORMS.has(pool.platform)
+            ? "letsbonk.fun"
+            : null;
+        if (nextPad && entry.raw.launchpad !== nextPad) {
+          entry.raw.launchpad = nextPad;
+          entry._s = undefined;
+        }
       }
       out.set(batch[k], launchProgress(pool));
       // every pool read teaches which quotes launches use, so the ones first seen through Jupiter are found sooner
@@ -422,8 +430,8 @@ async function onLaunch(d: Discovered) {
   const cur = reg.get(d.mint);
   if (d.pool) rememberLaunchPool(d.mint, d.pool);
   if (cur) {
-    if (d.launchpad && (!cur.raw.launchpad || cur.raw.launchpad === "raydium-launchlab")) {
-      cur.raw.launchpad = launchOrigin({ launchpad: d.launchpad }, cur.raw.launchpad) ?? undefined;
+    if (d.launchpad && (!cur.raw.launchpad || cur.raw.launchpad === "raydium-launchlab" || cur.raw.launchpad === "met-dbc")) {
+      cur.raw.launchpad = launchOrigin({ id: d.mint, launchpad: d.launchpad }, cur.raw.launchpad) ?? undefined;
       cur._s = undefined;
     }
     if (!cur.raw.dev && d.dev) cur.raw.dev = d.dev;

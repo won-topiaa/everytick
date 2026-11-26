@@ -30,9 +30,44 @@ export interface RawEvent { eventId: string; isActive?: boolean; isLive?: boolea
 export interface Team { name: string; short: string; logo: string | null }
 /** Where a market's price history is read: Polymarket by its YES token, Kalshi by its series and ticker. */
 export type HistoryKey = { provider: "polymarket"; token: string } | { provider: "kalshi"; series: string; ticker: string };
-export interface Market { id: string; title: string; open: boolean; yes: number; no: number; sellYes: number; sellNo: number; closes: number | null; team: Team | null; history: HistoryKey | null }
+export interface Market {
+  id: string;
+  title: string;
+  open: boolean;
+  yes: number;
+  no: number;
+  sellYes: number;
+  sellNo: number;
+  closes: number | null;
+  team: Team | null;
+  history: HistoryKey | null;
+  volume?: number;
+  liquidity?: number;
+  rules?: string;
+  outcomes?: string[];
+  tokenId?: string;
+  ticker?: string;
+  series?: string;
+}
 /** `game`: two teams, one market each (a match); the block draws it as a match, not as a list. */
-export interface Event { id: string; title: string; live: boolean; category: string; league: string; logo: string | null; volume: number; volume24h: number; closes: number | null; starts: number | null; game: boolean; markets: Market[] }
+export interface Event {
+  id: string;
+  title: string;
+  subtitle?: string;
+  description?: string;
+  live: boolean;
+  category: string;
+  league: string;
+  logo: string | null;
+  volume: number;
+  volume24h: number;
+  liquidity?: number;
+  closes: number | null;
+  starts: number | null;
+  game: boolean;
+  url?: string;
+  markets: Market[];
+}
 /** an image the venue publishes, kept only when it is an https address */
 const image = (u: unknown) => (typeof u === "string" && /^https:\/\/[^\s"'<>]+$/.test(u) ? u : null);
 
@@ -50,13 +85,21 @@ export function shapeEvent(e: RawEvent): Event | null {
     if (series && /^[A-Z0-9][A-Z0-9.\-]{0,79}$/.test(m.marketId) && /^[A-Z0-9][A-Z0-9.\-]{0,39}$/.test(series)) return { provider: "kalshi", series, ticker: m.marketId };
     return null;
   };
-  const markets = (e.markets || []).filter((m) => m.status === "open" && m.pricing && (m.pricing.buyYesPriceUsd > 0 || m.pricing.buyNoPriceUsd > 0)).map((m): Market => ({
-    id: m.marketId, title: m.title || "", open: true,
-    yes: usd(m.pricing!.buyYesPriceUsd), no: usd(m.pricing!.buyNoPriceUsd), sellYes: usd(m.pricing!.sellYesPriceUsd), sellNo: usd(m.pricing!.sellNoPriceUsd),
-    closes: m.closeTime ? m.closeTime * 1000 : null,
-    history: historyOf(m),
-    team: m.team?.name ? { name: m.team.name, short: (m.team.abbreviation || m.team.name.slice(0, 3)).toUpperCase(), logo: image(m.team.imageUrl) } : null,
-  }));
+  const markets = (e.markets || []).filter((m) => m.status === "open" && m.pricing && (m.pricing.buyYesPriceUsd > 0 || m.pricing.buyNoPriceUsd > 0)).map((m): Market => {
+    const h = historyOf(m);
+    return {
+      id: m.marketId, title: m.title || "", open: true,
+      yes: usd(m.pricing!.buyYesPriceUsd), no: usd(m.pricing!.buyNoPriceUsd), sellYes: usd(m.pricing!.sellYesPriceUsd), sellNo: usd(m.pricing!.sellNoPriceUsd),
+      volume: Number.isFinite(Number(m.pricing!.volume)) ? Number(m.pricing!.volume) : undefined,
+      outcomes: m.outcomes && m.outcomes.length === 2 ? m.outcomes : undefined,
+      tokenId: h?.provider === "polymarket" ? h.token : undefined,
+      ticker: h?.provider === "kalshi" ? h.ticker : undefined,
+      series: h?.provider === "kalshi" ? h.series : undefined,
+      closes: m.closeTime ? m.closeTime * 1000 : null,
+      history: h,
+      team: m.team?.name ? { name: m.team.name, short: (m.team.abbreviation || m.team.name.slice(0, 3)).toUpperCase(), logo: image(m.team.imageUrl) } : null,
+    };
+  });
   if (!markets.length) return null;
   // a game keeps the venue's order (the title's order: away, then home); anything else, the most likely first
   const game = markets.length === 2 && markets.every((m) => m.team) && (e.markets || []).every((m) => !m.sportsMarketType || m.sportsMarketType === "moneyline");
@@ -84,6 +127,38 @@ export function chance(yes: number): string {
   if (yes > 0 && yes < 0.01) return "<1%";
   if (yes > 0.99 && yes < 1) return ">99%";
   return Math.round(Math.max(0, Math.min(1, yes)) * 100) + "%";
+}
+/** Decimal payout multiplier for a contract priced at `price` (0.40 → "2.50×"). */
+export function multiplier(price: number): string {
+  if (!(price > 0 && price < 1)) return "—";
+  const m = 1 / price;
+  return (m >= 100 ? Math.round(m).toString() : m >= 10 ? m.toFixed(1) : m.toFixed(2)) + "×";
+}
+/** Net percentage return if the contract settles at $1 (0.40 → "+150%"). */
+export function roiPct(price: number): string {
+  if (!(price > 0 && price < 1)) return "—";
+  const r = (1 / price - 1) * 100;
+  return "+" + (r >= 100 ? Math.round(r).toLocaleString("en-US") : r >= 10 ? r.toFixed(0) : r.toFixed(1)) + "%";
+}
+/** Bid-ask spread in cents for a market side. */
+export function spreadCents(ask: number, bid: number): string {
+  if (!(ask > 0 && bid > 0 && ask >= bid)) return "—";
+  const diff = (ask - bid) * 100;
+  if (diff < 0.1) return "<0.1¢";
+  return (diff < 2 ? diff.toFixed(1) : Math.round(diff).toString()) + "¢";
+}
+/** Compact countdown until market close. */
+export function countdown(closeMs: number | null, now = Date.now()): string {
+  if (!closeMs || !Number.isFinite(closeMs)) return "";
+  const diff = closeMs - now;
+  if (diff <= 0) return "Ended";
+  const mins = Math.floor(diff / 60_000);
+  if (mins < 60) return Math.max(1, mins) + "m left";
+  const hours = Math.floor(mins / 60);
+  if (hours < 48) return hours + "h " + (mins % 60) + "m";
+  const days = Math.floor(hours / 24);
+  if (days < 60) return days + "d " + (hours % 24) + "h";
+  return new Date(closeMs).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
 /** Why an order cannot be sent, in words for the trader; null when it can. */

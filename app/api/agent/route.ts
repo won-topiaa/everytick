@@ -132,9 +132,9 @@ export async function POST(req: Request) {
     return Response.json(await optionsReply(intent.symbol, text, markets));
   }
   if (intent.kind === "whales") {
-    const { whales } = await import("@/features/perps/server/whales");
+    const { whalesDescribe } = await import("@/features/perps/server/whales");
     const dp = markets.find((m) => m.symbol === intent.symbol)?.dp ?? 2;
-    return Response.json({ kind: "whales", symbol: intent.symbol, text: whales().describe(intent.symbol, dp) });
+    return Response.json({ kind: "whales", symbol: intent.symbol, text: await whalesDescribe(intent.symbol, dp) });
   }
   if (intent.kind === "board") {
     return Response.json({ kind: "board", text: "Opened the options board: every market with a chain, where it sits against its walls and gamma flip." });

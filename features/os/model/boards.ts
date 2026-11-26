@@ -76,7 +76,7 @@ export function tokenBoardIn(boards: { id: string; template?: string | null }[],
 export type Place = "home" | "spot" | "stocks" | "portfolio" | "earn" | "predict" | "points" | "news" | "agent";
 export const PLACES: Record<Place, { name: string; hint: string }> = {
   home: { name: "Home", hint: "What is moving, new tokens, whales, what is due today." },
-  spot: { name: "Spot", hint: "What trades most, new and migrated tokens; a swap beside them." },
+  spot: { name: "Spot", hint: "Explore all Solana tokens and memecoins in one view, with instant swap beside it." },
   stocks: { name: "Stocks", hint: "Buy tokenized shares and hold them in your wallet, around the clock." },
   portfolio: { name: "Portfolio", hint: "Your account in figures, positions, your own record, alerts." },
   agent: { name: "Agent", hint: "Study a chart with Scout, revisit research, and open your wallet agent." },
@@ -136,11 +136,9 @@ export function placeBoard(place: Place): Workspace {
     { id: uid(), kind: "order", x: 18, y: 0, w: 6, h: 26, link: "a" },
     { id: uid(), kind: "positions", x: 7, y: 14, w: 11, h: 12, link: null },
   ] : place === "spot" ? [
-    { id: uid(), kind: "tokens", x: 0, y: 0, w: 6, h: 22, link: null, props: { column: "traded" } },
-    { id: uid(), kind: "tokens", x: 6, y: 0, w: 6, h: 22, link: null, props: { column: "fresh" } },
-    { id: uid(), kind: "tokens", x: 12, y: 0, w: 6, h: 22, link: null, props: { column: "migrated" } },
-    { id: uid(), kind: "swap", x: 18, y: 0, w: 6, h: 12, link: null },
-    { id: uid(), kind: "movers", x: 18, y: 12, w: 6, h: 10, link: null },
+    { id: uid(), kind: "tokens", x: 0, y: 0, w: 18, h: 24, link: null, props: { column: "all" } },
+    { id: uid(), kind: "swap", x: 18, y: 0, w: 6, h: 14, link: null },
+    { id: uid(), kind: "movers", x: 18, y: 14, w: 6, h: 10, link: null },
   ] : base.widgets;
   return { ...base, name: PLACES[place].name, template: "os-" + place, widgets };
 }

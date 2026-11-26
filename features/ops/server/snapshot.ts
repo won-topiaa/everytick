@@ -108,7 +108,7 @@ export async function snapshot(): Promise<Snapshot & { changes: Change[]; canRol
   const [opt, rel, wh, news] = await Promise.all([
     get<{ asof?: number; stale?: boolean }>(`http://127.0.0.1:${port}/api/options?symbol=BTC`, 8000),
     get<{ updated?: number; indicators?: { tier: number; next: number | null }[] }>(`http://127.0.0.1:${wport}/api/worker/releases`, 8000),
-    get<{ updated?: number; tracked?: number }>(`http://127.0.0.1:${port}/api/whales`, 5000),
+    get<{ updated?: number; tracked?: number }>(`http://127.0.0.1:${wport}/api/whales`, 5000),
     get<{ items?: { time?: number }[] }>(`http://127.0.0.1:${port}/api/live/news?symbol=BTC`, 5000),
   ]);
   const info: Snapshot["info"] = {

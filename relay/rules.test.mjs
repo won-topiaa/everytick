@@ -25,7 +25,70 @@ test("program logs turn into a sentence a trader can act on", () => {
   assert.match(reasonOf({}, ["Program log: Reduce-only order size is greater than trader position"]), /Reduce-only/);
   assert.match(reasonOf({}, ["Program log: Position not found: trader does not have a position in the asset"]), /no open position/);
   assert.match(reasonOf({}, ["Program log: Order size must be non-zero"]), /minimum/);
+  assert.match(reasonOf({}, ["Transfer: insufficient lamports 979556, need 2072640"]), /little SOL/);
+  assert.match(reasonOf({}, ["Transfer: insufficient lamports 979556, need 2072640"]), /0\.0010 SOL in wallet, needs 0\.0021 SOL/);
   assert.match(reasonOf({}, ["Program log: Something new happened"]), /Something new happened/);
+});
+
+test("sessionFundingLamports sizes one-click fee funding to wallet SOL and falls back cleanly when SOL is in Phoenix", async () => {
+  const { sessionFundingLamports } = await import("./server.mjs");
+  assert.deepEqual(sessionFundingLamports(0, 500_000), { ok: true, lamports: 0 });
+  assert.deepEqual(sessionFundingLamports(5_000_000, 11_000_000), { ok: true, lamports: 5_000_000 });
+  assert.deepEqual(sessionFundingLamports(5_000_000, 4_000_000), { ok: true, lamports: 2_500_000 });
+  const low = sessionFundingLamports(5_000_000, 1_004_556);
+  assert.equal(low.ok, false);
+  assert.equal(low.code, "low-sol-session");
+  assert.match(low.message, /0\.0010 SOL/);
+  assert.match(low.message, /wallet approval/);
+});
+
+test("parseSourceIps keeps valid unique IPv4 addresses only", async () => {
+  const { parseSourceIps } = await import("./server.mjs");
+  assert.deepEqual(parseSourceIps("172.31.23.223, 172.31.26.217, bad, 172.31.23.223, 172.31.30.24"), ["172.31.23.223", "172.31.26.217", "172.31.30.24"]);
+  assert.deepEqual(parseSourceIps(""), []);
+});
+
+test("isolatedLiquidation matches Phoenix maintenance fraction locally", async () => {
+  const { isolatedLiquidation } = await import("./server.mjs");
+  const sol = { leverageTiers: [{ maxLeverage: 25 }], riskFactors: { maintenanceBps: 5000 } }; // mm = 0.02
+  const longLiq = isolatedLiquidation(true, 100, 1, 10, sol);
+  assert.ok(longLiq !== null && Math.abs(longLiq - (90 / 0.98)) < 1e-6);
+  const shortLiq = isolatedLiquidation(false, 100, 1, 10, sol);
+  assert.ok(shortLiq !== null && Math.abs(shortLiq - (110 / 1.02)) < 1e-6);
+  assert.equal(isolatedLiquidation(true, 0, 1, 10, sol), null);
+});
+
+test("pickIsolatedSlot prefers existing asset slot, then empty slot, then unregistered (skipping maker)", async () => {
+  const { pickIsolatedSlot } = await import("./server.mjs");
+  const auth = "11111111111111111111111111111111";
+  const rows = [
+    { sub: 1, exists: true, maxPositions: 1, assetIds: [5], positionAuthority: auth },
+    { sub: 2, exists: true, maxPositions: 1, assetIds: [], positionAuthority: auth },
+    { sub: 3, exists: true, maxPositions: 1, assetIds: [0], positionAuthority: auth },
+    { sub: 4, exists: false, maxPositions: 0, assetIds: [], positionAuthority: "" },
+  ];
+  assert.deepEqual(pickIsolatedSlot(rows, 0, auth, 97), { sub: 3, needsRegistration: false, existing: true });
+  assert.deepEqual(pickIsolatedSlot(rows, 7, auth, 97), { sub: 2, needsRegistration: false, existing: false });
+  assert.deepEqual(pickIsolatedSlot([
+    { sub: 97, exists: false, maxPositions: 0, assetIds: [], positionAuthority: "" },
+    { sub: 98, exists: false, maxPositions: 0, assetIds: [], positionAuthority: "" },
+  ], 7, auth, 97), { sub: 98, needsRegistration: true, existing: false });
+});
+
+test("isFlightFeeFailure detects Flight builder-fee 0x5004 without masking real margin failures", async () => {
+  const { isFlightFeeFailure } = await import("./server.mjs");
+  assert.equal(isFlightFeeFailure([
+    "Program F1ightu9cujFYo34k9CabifLrJT8qzfDVM2Q7BqhJn2W invoke [1]",
+    "Program log: Phoenix Flight: Proxy",
+    "Program log: Phoenix Eternal: Place Market Order",
+    "Program log: Phoenix Eternal: Transfer Collateral",
+    "Program log: MarginInsufficientCollateral: Insufficient withdrawable collateral: requested 13526 quote lots, available 0 quote lots",
+    "Program EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih failed: custom program error: 0x5004",
+  ]), true);
+  assert.equal(isFlightFeeFailure([
+    "Program log: Phoenix Eternal: Place Market Order",
+    "Program log: InsufficientMargin: initial margin exceeded",
+  ]), false);
 });
 
 test("a SOL deposit is refused past Phoenix's caps or the wallet's balance, never clamped after signing", async () => {

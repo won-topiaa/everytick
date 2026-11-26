@@ -56,3 +56,25 @@ test("Predict expands the factory layout and preserves a trader's resized board"
   ws.widgets[0].h = 22;
   assert.deepEqual(decodeShare(btoa(JSON.stringify(ws)))?.widgets, ws.widgets);
 });
+
+test("Spot upgrades the original 3-column factory layout into the unified explorer while preserving custom boards", () => {
+  const ws = {
+    ...board([
+      { kind: "tokens", x: 0, y: 0, w: 6, h: 22, props: { column: "traded" } },
+      { kind: "tokens", x: 6, y: 0, w: 6, h: 22, props: { column: "fresh" } },
+      { kind: "tokens", x: 12, y: 0, w: 6, h: 22, props: { column: "migrated" } },
+      { kind: "swap", x: 18, y: 0, w: 6, h: 12 },
+      { kind: "movers", x: 18, y: 12, w: 6, h: 10 },
+    ]),
+    template: "os-spot",
+  };
+  const copy = decodeShare(btoa(JSON.stringify(ws)));
+  assert.deepEqual(copy?.widgets.map(({ kind, x, y, w, h }) => [kind, x, y, w, h]), [
+    ["tokens", 0, 0, 18, 24],
+    ["swap", 18, 0, 6, 14],
+    ["movers", 18, 14, 6, 10],
+  ]);
+  assert.equal(copy?.widgets[0].props?.column, "all");
+  ws.widgets[0].w = 8;
+  assert.equal(decodeShare(btoa(JSON.stringify(ws)))?.widgets.length, 5);
+});

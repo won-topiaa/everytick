@@ -93,11 +93,11 @@ export async function runTool(name: string, args: Record<string, string | number
     });
   }
   if (name === "get_whales") {
-    const { whales } = await import("@/features/perps/server/whales");
-    content = whales().describe(market?.symbol || null, market?.dp ?? 2);
+    const { whalesDescribe } = await import("@/features/perps/server/whales");
+    content = await whalesDescribe(market?.symbol || null, market?.dp ?? 2);
   }
   if (name === "get_liquidations") {
-    const { liqMaps } = await import("@/features/perps/server/liqmap");
+    const { liqDescribe } = await import("@/features/perps/server/liqmap");
     const sym = market?.symbol || symbol, ago = Number(args.hours_ago) || 0;
     if (ago > 0) {
       const { mapAt } = await import("@/features/perps/server/liqstore");
@@ -107,7 +107,7 @@ export async function runTool(name: string, args: Record<string, string | number
       try { old = mapAt(sym, at); } catch { old = null; }
       content = !old || at - old.time > Math.max(1800, ago * 1800) ? "No liquidation map is held for " + sym + " " + ago + " hours ago (history starts when the map was first kept)."
         : JSON.stringify({ symbol: sym, asOf: new Date(old.time * 1000).toISOString(), mark: old.mark, markNow: market?.mark ?? null, venues: old.venues, within2pct: within(old, 0.02), within5pct: within(old, 0.05), within10pct: within(old, 0.1), note: "longs: USD liquidated by a fall of that size; shorts: by a rise" });
-    } else content = liqMaps().describe(sym);
+    } else content = await liqDescribe(sym);
   }
   if (name === "get_history") {
     const { historySpan, tickAt, ticksBetween, venueTicksBetween } = await import("@/features/perps/server/markethistory");

@@ -14,7 +14,7 @@ import { SWAP_FEE_BPS } from "../../fees/model";
 import { AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, SystemProgram, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { rpc } from "../../../lib/server/rpc";
 
-import { jupHeaders, jupTake, jupSaw429, JUP_HOST } from "./jupbudget";
+import { jupHeaders, jupTradeFetch, JUP_HOST } from "./jupbudget";
 import { pickTip, TIP_SWQOS, TIP_DUAL } from "../../perps/server/tips";
 import { autoSlippageBps } from "./autoslip";
 import { referrerFor } from "../../points/server/db";
@@ -31,10 +31,15 @@ async function router(path: string, init?: RequestInit, timeout = 8000): Promise
   let last: Error | null = null;
   for (const base of ROUTERS) {
     if ((down.get(base) || 0) > Date.now()) continue;
-    if (isPublic(base) && !jupTake("trade")) { last = new Error("quote busy, retrying"); continue; }
     try {
-      const r = await fetch(base + path, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), ...jupHeaders(base) }, signal: AbortSignal.timeout(timeout) });
-      if (r.status === 429) { if (isPublic(base)) jupSaw429(); last = new Error("quote busy, retrying"); continue; }
+      const r = isPublic(base)
+        ? await jupTradeFetch(
+            base + path,
+            { method: init?.method, headers: init?.headers, body: typeof init?.body === "string" ? init.body : undefined },
+            timeout,
+          )
+        : await fetch(base + path, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), ...jupHeaders(base) }, signal: AbortSignal.timeout(timeout) });
+      if (r.status === 429) { last = new Error("quote busy, retrying"); continue; }
       if (r.status >= 500 && !isPublic(base)) { down.set(base, Date.now() + 5000); last = new Error("router " + r.status); continue; }
       return r;
     } catch (e) { if (!isPublic(base)) down.set(base, Date.now() + 5000); last = e as Error; }

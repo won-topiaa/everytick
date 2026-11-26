@@ -20,7 +20,10 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
   if (closed) return closed;
   const { action } = await ctx.params;
   if (action !== "open" && action !== "close" && action !== "execute") return Response.json({ error: "not found" }, { status: 404, headers });
-  if (!allow("txv:" + clientIp(req), 1, 2, 12)) return Response.json({ error: "Too many requests. Wait a moment." }, { status: 429, headers });
+  const bucket = action === "execute" ? "txv-exec:" : "txv-quote:";
+  if (!allow(bucket + clientIp(req), 1, action === "execute" ? 4 : 3, action === "execute" ? 16 : 18)) {
+    return Response.json({ error: "Too many requests. Wait a moment." }, { status: 429, headers });
+  }
   let b: Record<string, unknown>;
   try { b = await req.json(); } catch { return Response.json({ error: "bad json" }, { status: 400, headers }); }
   try {

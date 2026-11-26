@@ -2,9 +2,10 @@ import "server-only";
 import fs from "node:fs";
 import { largeThreshold } from "../../asset/model/largetrades";
 import path from "node:path";
-import { live } from "./live";
+import { ensureLiveMarkets, liveMarkets } from "./marketlist";
 import { traderFromChain } from "./traderchain";
 import { ANY_TX_VERSION, rpc } from "../../../lib/server/rpc";
+import { ROLE, WORKER_URL } from "../../../lib/server/role";
 import { shared } from "../../../lib/server/shared";
 import { liquidationEstimate, maintenanceFraction } from "../model/liq";
 import { decodeTrader } from "@ellipsis-labs/rise";
@@ -102,9 +103,10 @@ export class WhaleWatch {
   accounts = { all: 0, funded: 0 };
   lastChainScan = 0;
   chainOk = false;
+  saving = false;
 
   start() {
-    if (this.started) return;
+    if (this.started || ROLE === "web") return;
     this.started = true;
     this.load();
     const loop = async () => {
@@ -134,13 +136,14 @@ export class WhaleWatch {
   }
 
   marketsToWatch() {
-    const rows = live().list().slice().sort((a, b) => (b.volume || 0) - (a.volume || 0));
+    const rows = liveMarkets().slice().sort((a, b) => (b.volume || 0) - (a.volume || 0));
     const top = rows.slice(0, 12).map((m) => m.symbol);
     for (const s of ["SOL", "BTC", "ETH"]) if (!top.includes(s) && rows.some((m) => m.symbol === s)) top.push(s);
     return top;
   }
 
   async pollFills() {
+    await ensureLiveMarkets();
     const symbols = this.marketsToWatch();
     const fresh: WhalePrint[] = [];
     for (const symbol of symbols) {
@@ -220,6 +223,8 @@ export class WhaleWatch {
     return !!(st?.snapshot?.subaccounts || []).length;
   }
 
+  private apiRestUntil = 0;
+
   /**
    * A trader's account from chain through our own node; Phoenix's API (rate-limited per host) when that fails, and
    * for spline makers, whose account lags their fills (features/perps/model/traderchain.ts).
@@ -227,7 +232,13 @@ export class WhaleWatch {
   async state(authority: string) {
     const chain = await traderFromChain(authority).catch(() => null);
     if (chain && !chain.splines) return chain;
+    if (Date.now() < this.apiRestUntil) return null;
     const r = await fetch(`${API()}/v1/trader/state/${authority}?traderPdaIndex=0`, { cache: "no-store", signal: AbortSignal.timeout(6000) }).catch(() => null);
+    if (r?.status === 429) {
+      const retry = Number(r.headers.get("retry-after")) || 15;
+      this.apiRestUntil = Date.now() + Math.max(5000, Math.min(60_000, retry * 1000));
+      return null;
+    }
     // a spline maker's account lags its fills: rather nothing (the last reading stands) than a wrong side
     if (!r?.ok) return chain && !chain.splines ? chain : null;
     return r.json().catch(() => (chain && !chain.splines ? chain : null));
@@ -284,7 +295,7 @@ export class WhaleWatch {
 
   /** Trader accounts by key, decoded: each authority's collateral and positions; `viaApi`: spline makers, whose account lags. */
   async decode(keys: string[]) {
-    const markets = live().list();
+    const markets = await ensureLiveMarkets();
     const byAsset = new Map(markets.map((m) => [m.assetId, m]));
     const { data } = await getMultiple(keys);
     const perAuthority = new Map<string, { collateral: number; positions: WhalePosition[] }>();
@@ -366,7 +377,7 @@ export class WhaleWatch {
 
   /** Positions by account (`only`: just these, from the chain pass; otherwise the largest, when the chain scan is down). */
   async refreshPositions(only?: Whale[]) {
-    const markets = new Map(live().list().map((m) => [m.symbol, m]));
+    const markets = new Map((await ensureLiveMarkets()).map((m) => [m.symbol, m]));
     const order = only ?? [...this.whales.values()]
       .filter((w) => w.misses < 3)
       .sort((a, b) => (b.notional - a.notional) || (b.lastSeen - a.lastSeen))
@@ -481,20 +492,7 @@ export class WhaleWatch {
 
   /** a few sentences for Scout */
   describe(symbol: string | null, dp = 2): string {
-    const v = this.view(symbol);
-    const usd = (n: number) => (n >= 1e6 ? "$" + (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? "$" + Math.round(n / 1e3) + "k" : "$" + Math.round(n));
-    if (!v.positions.length && !v.prints.length) return (symbol ? symbol : "Phoenix") + ": no whale positions above " + usd(WHALE_POSITION_USD) + " or large trades above " + usd((symbol && this.largeBy.get(symbol)) || WHALE_TRADE_USD) + " that I can see right now. " + v.tracked + " accounts are being watched; large fills are traced back to their accounts as they happen.";
-    const total = v.longUsd + v.shortUsd;
-    const lean = total ? Math.round((v.longUsd / total) * 100) : 50;
-    const parts: string[] = [];
-    parts.push(`${symbol || "Across Phoenix"}: whales hold ${usd(v.longUsd)} long against ${usd(v.shortUsd)} short (${lean}% long) in ${v.positions.length} position${v.positions.length === 1 ? "" : "s"} above ${usd(WHALE_POSITION_USD)}.`);
-    const top = v.positions.slice(0, 3).map((p) => `${p.short} ${p.side} ${usd(p.notional)} from ${p.entry.toFixed(dp)}${p.pnl != null ? ` (${p.pnl >= 0 ? "+" : "−"}${usd(Math.abs(p.pnl))})` : ""}${p.liq ? `, liquidation near ${p.liq.toFixed(dp)}` : ""}`);
-    if (top.length) parts.push("Largest: " + top.join("; ") + ".");
-    const recent = v.events.slice(0, 3).map((e) => `${e.short} ${e.kind === "open" ? "opened" : e.kind === "close" ? "closed" : e.kind === "add" ? "added to" : e.kind === "reduce" ? "cut" : "flipped"} a ${e.side} ${usd(Math.abs(e.kind === "close" ? e.delta : e.notional))} ${e.symbol}`);
-    if (recent.length) parts.push("Recently: " + recent.join("; ") + ".");
-    const prints = v.prints.slice(0, 2).map((p) => `${p.side === "buy" ? "bought" : "sold"} ${usd(p.usd)} at ${p.price.toFixed(dp)}${p.short ? " (" + p.short + ")" : ""}`);
-    if (prints.length) parts.push("Latest large prints: " + prints.join("; ") + ".");
-    return parts.join(" ");
+    return describeWhaleView(this.view(symbol), dp);
   }
 
   /** what the terminal shows for one market, plus the overall leaderboard */
@@ -527,15 +525,57 @@ export class WhaleWatch {
     } catch { /* first run */ }
   }
   save() {
-    try {
-      fs.mkdirSync(path.dirname(FILE), { recursive: true });
-      fs.writeFileSync(FILE, JSON.stringify({ whales: [...this.whales.values()], prints: this.prints.slice(0, 200), events: this.events.slice(0, 200), history: Object.fromEntries(this.history) }));
-    } catch { /* read-only disk: fine */ }
+    if (this.saving) return;
+    this.saving = true;
+    const payload = JSON.stringify({ whales: [...this.whales.values()], prints: this.prints.slice(0, 200), events: this.events.slice(0, 200), history: Object.fromEntries(this.history) });
+    const tmp = FILE + ".tmp";
+    void fs.promises.mkdir(path.dirname(FILE), { recursive: true })
+      .then(() => fs.promises.writeFile(tmp, payload))
+      .then(() => fs.promises.rename(tmp, FILE))
+      .catch(() => { /* read-only disk: fine */ })
+      .finally(() => { this.saving = false; });
   }
+}
+
+export type WhaleView = ReturnType<WhaleWatch["view"]>;
+
+export function describeWhaleView(v: WhaleView, dp = 2): string {
+  const usd = (n: number) => (n >= 1e6 ? "$" + (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? "$" + Math.round(n / 1e3) + "k" : "$" + Math.round(n));
+  const tradeThr = v.thresholds?.trade || WHALE_TRADE_USD;
+  const posThr = v.thresholds?.position || WHALE_POSITION_USD;
+  if (!v.positions.length && !v.prints.length) return (v.symbol ? v.symbol : "Phoenix") + ": no whale positions above " + usd(posThr) + " or large trades above " + usd(tradeThr) + " that I can see right now. " + v.tracked + " accounts are being watched; large fills are traced back to their accounts as they happen.";
+  const total = v.longUsd + v.shortUsd;
+  const lean = total ? Math.round((v.longUsd / total) * 100) : 50;
+  const parts: string[] = [];
+  parts.push(`${v.symbol || "Across Phoenix"}: whales hold ${usd(v.longUsd)} long against ${usd(v.shortUsd)} short (${lean}% long) in ${v.positions.length} position${v.positions.length === 1 ? "" : "s"} above ${usd(posThr)}.`);
+  const top = v.positions.slice(0, 3).map((p) => `${p.short} ${p.side} ${usd(p.notional)} from ${p.entry.toFixed(dp)}${p.pnl != null ? ` (${p.pnl >= 0 ? "+" : "−"}${usd(Math.abs(p.pnl))})` : ""}${p.liq ? `, liquidation near ${p.liq.toFixed(dp)}` : ""}`);
+  if (top.length) parts.push("Largest: " + top.join("; ") + ".");
+  const recent = v.events.slice(0, 3).map((e) => `${e.short} ${e.kind === "open" ? "opened" : e.kind === "close" ? "closed" : e.kind === "add" ? "added to" : e.kind === "reduce" ? "cut" : "flipped"} a ${e.side} ${usd(Math.abs(e.kind === "close" ? e.delta : e.notional))} ${e.symbol}`);
+  if (recent.length) parts.push("Recently: " + recent.join("; ") + ".");
+  const prints = v.prints.slice(0, 2).map((p) => `${p.side === "buy" ? "bought" : "sold"} ${usd(p.usd)} at ${p.price.toFixed(dp)}${p.short ? " (" + p.short + ")" : ""}`);
+  if (prints.length) parts.push("Latest large prints: " + prints.join("; ") + ".");
+  return parts.join(" ");
 }
 
 export function whales(): WhaleWatch {
   const w = shared("whaleWatch", () => new WhaleWatch());
   w.start();
   return w;
+}
+
+/** Role-safe read of the whale view: `web` fetches over loopback from `worker` without running GPA scans. */
+export async function whalesView(symbol: string | null): Promise<WhaleView | null> {
+  if (ROLE !== "web") return whales().view(symbol);
+  const q = symbol ? "?symbol=" + encodeURIComponent(symbol) : "";
+  try {
+    const r = await fetch(WORKER_URL + "/api/whales" + q, { cache: "no-store", signal: AbortSignal.timeout(2500) });
+    if (!r.ok) return null;
+    return (await r.json()) as WhaleView;
+  } catch { return null; }
+}
+
+export async function whalesDescribe(symbol: string | null, dp = 2): Promise<string> {
+  const v = await whalesView(symbol);
+  if (!v) return (symbol || "Phoenix") + ": whale data is temporarily unavailable.";
+  return describeWhaleView(v, dp);
 }

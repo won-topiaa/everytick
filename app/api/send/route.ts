@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 export async function POST(req: Request) {
   const closed = alphaRefuse(req);
   if (closed) return closed;
-  if (!allow("send:" + clientIp(req), 1, 10, 30)) return Response.json({ error: "The send queue is busy. This request was declined before broadcast." }, { status: 429, headers: { "retry-after": "1", "x-everytick-admission": "rejected", "cache-control": "no-store" } });
+  if (!allow("send:" + clientIp(req), 1, 20, 60)) return Response.json({ error: "The send queue is busy. This request was declined before broadcast." }, { status: 429, headers: { "retry-after": "1", "x-everytick-admission": "rejected", "cache-control": "no-store" } });
   const input = await readObjectBody<{ tx?: unknown; wait?: unknown; until?: unknown }>(req, 8192);
   if (!input.ok) return json({ error: input.status === 413 ? "request too large" : "bad json" }, input.status);
   const b = input.value;

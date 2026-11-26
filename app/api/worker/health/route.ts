@@ -7,8 +7,9 @@ import { jupChartStatus } from "@/features/charts/server/jupcharts";
 import { registryStats } from "@/features/spot/server/tokens";
 import { storeState } from "@/features/wallet/server/store";
 import { historyLaneStats } from "@/lib/server/rpc";
+import { egressStats } from "@/lib/server/egress";
 export const dynamic = "force-dynamic";
 export function GET() {
   const mem = process.memoryUsage();
-  return Response.json({ ok: true, role: ROLE, up: Math.round(process.uptime()), lag: loopLag(), rssMb: Math.round(mem.rss / 1048576), registry: registryStats(), walletRecord: storeState(), historyLanes: historyLaneStats(), geyser: geyserStatus(), tape: tapeStatus(), history: historyStatus(), jupCharts: jupChartStatus(), jupiter: jupStats() }, { headers: { "cache-control": "no-store" } });
+  return Response.json({ ok: true, role: ROLE, up: Math.round(process.uptime()), lag: loopLag(), rssMb: Math.round(mem.rss / 1048576), registry: registryStats(), walletRecord: storeState(), historyLanes: historyLaneStats(), geyser: geyserStatus(), tape: tapeStatus(), history: historyStatus(), jupCharts: jupChartStatus(), jupiter: jupStats(), egress: egressStats() }, { headers: { "cache-control": "no-store" } });
 }

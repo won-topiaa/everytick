@@ -102,7 +102,12 @@ export function fundingText(n: number | null | undefined) {
 
 export function bookQty(n: number | null | undefined) {
   if (!finite(n)) return dash;
-  return loc(n, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const a = Math.abs(n);
+  if (a >= 10_000) return loc(n, { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+  if (a >= 1_000) return loc(n, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  if (a >= 1) return loc(n, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (a >= 0.01) return loc(n, { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+  return loc(n, { minimumFractionDigits: 4, maximumFractionDigits: 4 });
 }
 
 export function clock(total: number) {

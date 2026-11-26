@@ -132,12 +132,15 @@ async function builderFee(_s: State): Promise<{ builder: string; factor: bigint 
 }
 
 function reasonOf(logs: string[] | null | undefined, err: unknown): string {
-  const all = (logs || []).join("\n");
+  const raw = logs || [];
+  const all = raw.join("\n");
   if (/insufficient lamports/i.test(all)) return "Not enough SOL in the wallet for this order and its fees.";
   if (/insufficient funds/i.test(all)) return "Not enough of the collateral token in the wallet.";
-  const line = (logs || []).reverse().find((l) => /Error Message:|Error Code:/.test(l));
-  const msg = line ? line.replace(/^.*Error Message:\s*/, "").replace(/\.$/, "") : null;
-  return msg ? "GMX refused the order: " + msg + "." : "The order would fail on chain (" + JSON.stringify(err).slice(0, 80) + ").";
+  const line = [...raw].reverse().find((l) => /Error Message:|Error Code:/.test(l));
+  const msg = line
+    ? line.replace(/^.*Error Message:\s*/, "").replace(/^.*Error Code:\s*/, "").replace(/\. Error Number:.*$/, "").trim().replace(/[.!?]*$/, "")
+    : null;
+  return msg ? "GMX refused the order: " + msg + "." : "GMX rejected this order on chain.";
 }
 async function simulate(b64: string): Promise<string | null> {
   const r = await rpc<{ value: { err: unknown; logs: string[] | null } }>("simulateTransaction", [b64, { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true, commitment: "confirmed" }], 8000);
@@ -207,8 +210,9 @@ export async function gmxOpen(r: OpenRequest): Promise<Built> {
   let bad = await simulate(made.tx);
   // a builder fee that does not go through must never be what stops a trade
   if (bad && fee && !/Not enough/.test(bad)) { const plain = build(false); const again = await simulate(plain.tx); if (!again) { made = plain; feeOn = false; bad = null; } }
-  // nor may our own fee: an order that only fails with it goes out without it
+  // nor may our own fee or delivery tip: an order that only fails with them goes out without
   if (bad && own) { const bare = single(withNode(() => order(feeOn)), r.wallet, [tipIx(r.wallet)]); if (!(await simulate(bare.tx))) { made = { tx: bare.tx, extras: false }; bad = null; } }
+  if (bad && /Not enough SOL/i.test(bad)) { const rawTx = single(withNode(() => order(feeOn)), r.wallet, []); if (!(await simulate(rawTx.tx))) { made = { tx: rawTx.tx, extras: false }; bad = null; } }
   if (bad) throw new Error(bad);
   const tx = made.tx, taken = own && made.extras ? own : null;
   const quote: TradeQuote = {
@@ -254,8 +258,9 @@ export async function gmxClose(r: CloseRequest): Promise<Built> {
   let made = build(true), feeOn = !!fee;
   let bad = await simulate(made.tx);
   if (bad && fee && !/Not enough/.test(bad)) { const plain = build(false); const again = await simulate(plain.tx); if (!again) { made = plain; feeOn = false; bad = null; } }
-  // nor may our own fee: an order that only fails with it goes out without it
+  // nor may our own fee or delivery tip: an order that only fails with them goes out without
   if (bad && own) { const bare = single(withNode(() => order(feeOn)), r.wallet, [tipIx(r.wallet)]); if (!(await simulate(bare.tx))) { made = { tx: bare.tx, extras: false }; bad = null; } }
+  if (bad && /Not enough SOL/i.test(bad)) { const rawTx = single(withNode(() => order(feeOn)), r.wallet, []); if (!(await simulate(rawTx.tx))) { made = { tx: rawTx.tx, extras: false }; bad = null; } }
   if (bad) throw new Error(bad);
   const tx = made.tx, taken = own && made.extras ? own : null;
   return {

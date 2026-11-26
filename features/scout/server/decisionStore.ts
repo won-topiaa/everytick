@@ -65,9 +65,20 @@ export function forwardRecord(task:string,key:string,source:string,version:strin
   const s=db();
   const open=s.prepare("SELECT asof,value FROM forecast WHERE task=? AND instrument=? AND source=? AND version=? AND result IS NULL AND asof<=?").all(task,key,source,version,now-step);
   const byTime=open.length?new Map(series.map(x=>[x.t,x.v])):null;
+  const tol=Math.max(1,Math.round(step*0.08));
+  const findAt=(want:number):number|undefined=>{
+    const exact=byTime?.get(want);
+    if(exact!=null)return exact;
+    let best:number|undefined, bestDiff=tol+1;
+    for(const x of series){
+      const diff=Math.abs(x.t-want);
+      if(diff<=tol && diff<bestDiff){bestDiff=diff;best=x.v;}
+    }
+    return best;
+  };
   const update=s.prepare("UPDATE forecast SET result=?,settled=? WHERE task=? AND instrument=? AND source=? AND version=? AND asof=? AND result IS NULL");
   for(const r of open){
-    const end=byTime?.get(Number(r.asof)+step);
+    const end=findAt(Number(r.asof)+step);
     if(end!=null && Number.isFinite(end))update.run(Number(target(Number(r.value),end)),now,task,key,source,version,r.asof);
   }
   if(asOf<=now && now<asOf+step && Number.isFinite(value)){
