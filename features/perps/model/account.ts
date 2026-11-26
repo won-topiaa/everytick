@@ -243,8 +243,8 @@ function rows(v: any): any[] {
   return [];
 }
 function when(v: unknown) {
-  if (typeof v === "string" && v.includes("T")) return new Date(v).toLocaleString();
+  if (typeof v === "string" && v.includes("T")) return new Date(v).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
   const n = Number(v);
   if (!Number.isFinite(n) || n <= 0) return dash;
-  return new Date((n > 1e12 ? n : n * 1000)).toLocaleString();
+  return new Date((n > 1e12 ? n : n * 1000)).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 }

@@ -54,7 +54,7 @@ function short(x:View,scope:string){
     const fmtH = (h: "4"|"24") => `${h}h up ${pct(100*out.horizons![h].up)} · flat ${pct(100*out.horizons![h].flat)} · down ${pct(100*out.horizons![h].down)}`;
     return `${out.asset || "Market"} · ${fmtH("4")} / ${fmtH("24")}`;
   }
-  if(x.slot!=null)return "Solana slot "+x.slot.toLocaleString()+" · "+(x.launched1h??0)+" tokens launched in the past hour";
+  if(x.slot!=null)return "Solana slot "+x.slot.toLocaleString("en-US")+" · "+(x.launched1h??0)+" tokens launched in the past hour";
   return "No measured observation";
 }
 export function describeDecision(data:unknown,scope:string){

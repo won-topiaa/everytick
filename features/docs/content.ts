@@ -114,7 +114,7 @@ export const DOCS: DocGroup[] = [
     { slug: "blocks", title: "Blocks", lead: "A block shows one thing or does one thing. Add block lists them all; this page says what each is for.", sections: [
       { id: "use", title: "Adding, moving, removing", body: [
         { list: [
-          "**Add block** opens the list. Search by what you would call it (\"liquidations\", \"고래\") or pick a group.",
+          "**Add block** opens the list. Search by what you would call it (\"liquidations\", \"whales\") or pick a group.",
           "Drag a block by its title to move it, by its corner to resize it. The **×** removes it from this board.",
           "Or ask in the bar: \"add news for NVDA\", \"remove the order book\".",
         ] },

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EXPLORER_TABS, filterAndSortTokens, mergeExplorerRows, stageBadge } from "./explorer.ts";
+import { EXPLORER_TABS, SOLANA_MINT_RE, categoryCounts, filterAndSortTokens, isLaunchpadTab, mergeExplorerRows, stageBadge } from "./explorer.ts";
 import type { Token } from "../server/tokens.ts";
 
 function tok(over: Partial<Token>): Token {
@@ -77,4 +77,28 @@ test("explorer filters by search query, risk, launchpad, and sorts numerically",
   const searchHit = filterAndSortTokens(rows, { query: "m2", risk: "all", pad: null, namedPads: [], sortKey: "default", sortDir: "desc" });
   assert.deepEqual(searchHit.map((r) => r.symbol), ["BONK"]);
   assert.equal(stageBadge(rows[1]).label, "Verified");
+});
+
+test("CEX Spot categories classify Blue Chip, DeFi, LST/Stables, and Memes accurately", () => {
+  const jup = tok({ mint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", symbol: "JUP", name: "Jupiter", mcap: 900_000_000, verified: true, launchpad: null });
+  const jito = tok({ mint: "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn", symbol: "jitoSOL", name: "Jito Staked SOL", mcap: 2_000_000_000, verified: true, launchpad: null });
+  const wif = tok({ mint: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm", symbol: "WIF", name: "dogwifhat", mcap: 600_000_000, verified: true, launchpad: null });
+  const freshMeme = tok({ mint: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", symbol: "CATZ", name: "Pump Cat", mcap: 80_000, launchpad: "pump.fun", stage: "new" });
+  const pulse = { fresh: [freshMeme], stretch: [], migrated: [] };
+  const trending = { trending: [wif], traded: [jup], verified: [jup, jito, wif] };
+
+  assert.deepEqual(mergeExplorerRows("bluechip", pulse, trending).map((r) => r.symbol), ["WIF", "JUP", "jitoSOL"]);
+  assert.deepEqual(mergeExplorerRows("defi", pulse, trending).map((r) => r.symbol), ["JUP"]);
+  assert.deepEqual(mergeExplorerRows("lst", pulse, trending).map((r) => r.symbol), ["jitoSOL"]);
+  assert.deepEqual(mergeExplorerRows("memes", pulse, trending).map((r) => r.symbol), ["WIF", "CATZ"]);
+  const counts = categoryCounts(pulse, trending);
+  assert.equal(counts.all, 4);
+  assert.equal(counts.bluechip, 3);
+  assert.equal(counts.defi, 1);
+  assert.equal(counts.lst, 1);
+  assert.equal(counts.memes, 2);
+  assert.equal(isLaunchpadTab("bluechip"), false);
+  assert.equal(isLaunchpadTab("memes"), true);
+  assert.equal(SOLANA_MINT_RE.test(jup.mint), true);
+  assert.equal(SOLANA_MINT_RE.test("SOL"), false);
 });
