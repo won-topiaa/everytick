@@ -75,10 +75,10 @@ export function tokenBoardIn(boards: { id: string; template?: string | null }[],
  */
 export type Place = "home" | "spot" | "stocks" | "portfolio" | "earn" | "predict" | "points" | "news" | "agent";
 export const PLACES: Record<Place, { name: string; hint: string }> = {
-  home: { name: "Home", hint: "What is moving, new tokens, whales, what is due today." },
+  home: { name: "Home", hint: "Live perpetuals, 24h movers, market breadth, funding rates, and macro calendar." },
   spot: { name: "Spot", hint: "Explore all Solana tokens and memecoins in one view, with instant swap beside it." },
   stocks: { name: "Stocks", hint: "Buy tokenized shares and hold them in your wallet, around the clock." },
-  portfolio: { name: "Portfolio", hint: "Your account in figures, positions, your own record, alerts." },
+  portfolio: { name: "Portfolio", hint: "Unified exchange account: balances, open perpetuals, margin health, earn, and history." },
   agent: { name: "Agent", hint: "Study a chart with Scout, revisit research, and open your wallet agent." },
   earn: { name: "Earn", hint: "Lend what is idle or borrow against it." },
   news: { name: "News", hint: "The day's stories from every publisher, by subject; a market in a headline opens it." },
@@ -91,13 +91,9 @@ export function placeBoard(place: Place): Workspace {
   const from = (id: string) => TEMPLATES.find((t) => t.id === id)!.build();
   const base = place === "stocks" ? from("stocks") : blank(PLACES[place].name);
   const widgets: Workspace["widgets"] = place === "home" ? [
-    { id: uid(), kind: "movers", x: 0, y: 0, w: 7, h: 13, link: null },
-    { id: uid(), kind: "tokens", x: 7, y: 0, w: 7, h: 13, link: null, props: { column: "fresh" } },
-    { id: uid(), kind: "chart", x: 14, y: 0, w: 10, h: 13, link: "a" },
-    { id: uid(), kind: "signals", x: 0, y: 13, w: 7, h: 11, link: "a" },
-    { id: uid(), kind: "whales", x: 7, y: 13, w: 7, h: 11, link: "a" },
-    { id: uid(), kind: "releases", x: 14, y: 13, w: 6, h: 11, link: null },
-    { id: uid(), kind: "news", x: 20, y: 13, w: 4, h: 11, link: "a" },
+    { id: uid(), kind: "markets", x: 0, y: 0, w: 24, h: 24, link: null },
+    { id: uid(), kind: "funding", x: 0, y: 24, w: 12, h: 10, link: null },
+    { id: uid(), kind: "releases", x: 12, y: 24, w: 12, h: 10, link: null },
   ] : place === "stocks" ? [
     // bought like a share: the company's chart, the share's ticket beside it, the list of companies with a share;
     // its news and earnings under the chart. No perp block (owner, 16 Nov).
@@ -107,12 +103,9 @@ export function placeBoard(place: Place): Workspace {
     { id: uid(), kind: "news", x: 0, y: 14, w: 9, h: 10, link: "a" },
     { id: uid(), kind: "company", x: 9, y: 14, w: 9, h: 10, link: "a" },
   ] : place === "portfolio" ? [
-    { id: uid(), kind: "summary", x: 0, y: 0, w: 11, h: 14, link: null },
-    { id: uid(), kind: "positions", x: 11, y: 0, w: 13, h: 14, link: null },
-    { id: uid(), kind: "record", x: 0, y: 14, w: 10, h: 12, link: null },
-    { id: uid(), kind: "alerts", x: 10, y: 14, w: 6, h: 12, link: "a" },
-    { id: uid(), kind: "funding", x: 16, y: 14, w: 8, h: 12, link: null },
-    { id: uid(), kind: "swap", x: 0, y: 26, w: 8, h: 12, link: null },
+    { id: uid(), kind: "summary", x: 0, y: 0, w: 24, h: 24, link: null },
+    { id: uid(), kind: "positions", x: 0, y: 24, w: 16, h: 10, link: null },
+    { id: uid(), kind: "alerts", x: 16, y: 24, w: 8, h: 10, link: "a" },
   ] : place === "earn" ? [
     { id: uid(), kind: "earn", x: 0, y: 0, w: 16, h: 22, link: null },
     { id: uid(), kind: "summary", x: 16, y: 0, w: 8, h: 22, link: null },

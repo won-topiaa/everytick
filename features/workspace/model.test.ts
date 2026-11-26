@@ -78,3 +78,46 @@ test("Spot upgrades the original 3-column factory layout into the unified explor
   ws.widgets[0].w = 8;
   assert.equal(decodeShare(btoa(JSON.stringify(ws)))?.widgets.length, 5);
 });
+
+test("Home and Portfolio upgrade unedited factory layouts into full-width CEX desks while preserving custom boards", () => {
+  const home = {
+    ...board([
+      { kind: "movers", x: 0, y: 0, w: 7, h: 13 },
+      { kind: "tokens", x: 7, y: 0, w: 7, h: 13, props: { column: "fresh" } },
+      { kind: "chart", x: 14, y: 0, w: 10, h: 13, link: "a" },
+      { kind: "signals", x: 0, y: 13, w: 7, h: 11, link: "a" },
+      { kind: "whales", x: 7, y: 13, w: 7, h: 11, link: "a" },
+      { kind: "releases", x: 14, y: 13, w: 6, h: 11 },
+      { kind: "news", x: 20, y: 13, w: 4, h: 11, link: "a" },
+    ]),
+    template: "os-home",
+  };
+  const hUp = decodeShare(btoa(JSON.stringify(home)));
+  assert.deepEqual(hUp?.widgets.map(({ kind, x, y, w, h }) => [kind, x, y, w, h]), [
+    ["markets", 0, 0, 24, 24],
+    ["funding", 0, 24, 12, 10],
+    ["releases", 12, 24, 12, 10],
+  ]);
+  home.widgets[0].w = 8;
+  assert.equal(decodeShare(btoa(JSON.stringify(home)))?.widgets.length, 7);
+
+  const pf = {
+    ...board([
+      { kind: "summary", x: 0, y: 0, w: 11, h: 14 },
+      { kind: "positions", x: 11, y: 0, w: 13, h: 14 },
+      { kind: "record", x: 0, y: 14, w: 10, h: 12 },
+      { kind: "alerts", x: 10, y: 14, w: 6, h: 12, link: "a" },
+      { kind: "funding", x: 16, y: 14, w: 8, h: 12 },
+      { kind: "swap", x: 0, y: 26, w: 8, h: 12 },
+    ]),
+    template: "os-portfolio",
+  };
+  const pUp = decodeShare(btoa(JSON.stringify(pf)));
+  assert.deepEqual(pUp?.widgets.map(({ kind, x, y, w, h }) => [kind, x, y, w, h]), [
+    ["summary", 0, 0, 24, 24],
+    ["positions", 0, 24, 16, 10],
+    ["alerts", 16, 24, 8, 10],
+  ]);
+  pf.widgets[0].w = 12;
+  assert.equal(decodeShare(btoa(JSON.stringify(pf)))?.widgets.length, 5);
+});
