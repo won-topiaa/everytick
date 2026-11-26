@@ -110,6 +110,11 @@ function tickIndex(price: number, step: number, side: "bid" | "ask"): number {
   return side === "bid" ? Math.floor(n + 1e-8) : Math.ceil(n - 1e-8);
 }
 
+export function stepDecimals(step: number): number {
+  if (!(step > 0) || !Number.isFinite(step)) return 0;
+  return decimals(step);
+}
+
 function decimals(step: number): number {
   const [mantissa, exponent] = step.toExponential().split("e");
   return Math.min(10, Math.max(0, (mantissa.split(".")[1]?.length || 0) - Number(exponent)));
