@@ -21,7 +21,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
   const { action } = await ctx.params;
   if (action !== "open" && action !== "close" && action !== "execute") return Response.json({ error: "not found" }, { status: 404, headers });
   const bucket = action === "execute" ? "txv-exec:" : "txv-quote:";
-  if (!allow(bucket + clientIp(req), 1, action === "execute" ? 4 : 3, action === "execute" ? 16 : 18)) {
+  if (!allow(bucket + clientIp(req), 1, action === "execute" ? 4 : 6, action === "execute" ? 16 : 36)) {
     return Response.json({ error: "Too many requests. Wait a moment." }, { status: 429, headers });
   }
   let b: Record<string, unknown>;

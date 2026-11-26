@@ -41,9 +41,18 @@ export interface Row {
 const HOURS = 8760;
 const num = (v: unknown) => { const n = typeof v === "string" ? Number(v) : typeof v === "number" ? v : NaN; return Number.isFinite(n) ? n : null; };
 
-/** Names two venues use for the same underlying. Only applied when the prices agree. */
-const ALIAS: Record<string, string> = { XAU: "GOLD", XAG: "SILVER", WBTC: "BTC", SKHYNIX: "SKHY", EUR: "EURUSD", GBP: "GBPUSD" };
+/** Names two venues use for the same underlying. Only applied when the prices agree (or 1000x meme units match). */
+const ALIAS: Record<string, string> = {
+  XAU: "GOLD", XAG: "SILVER", WBTC: "BTC", SKHYNIX: "SKHY", EUR: "EURUSD", GBP: "GBPUSD",
+  KPEPE: "PEPE", "1000PEPE": "PEPE", KBONK: "BONK", "1000BONK": "BONK",
+  KSHIB: "SHIB", "1000SHIB": "SHIB", KFLOKI: "FLOKI", "1000FLOKI": "FLOKI",
+};
 export const canon = (s: string) => { const u = s.toUpperCase().replace(/-PERP$|-USD$|USDT?$(?<=.{6,})/, ""); return ALIAS[u] || u; };
+/** Price multiplier for 1000x-denominated meme perp contracts (kPEPE, 1000BONK, etc.). */
+export const unitScaleOf = (s: string): number => {
+  const u = s.toUpperCase().replace(/-PERP$|-USD$|USDT?$(?<=.{6,})/, "");
+  return /^(K|1000)(PEPE|BONK|SHIB|FLOKI)$/.test(u) ? 1000 : 1;
+};
 
 /** Our own market rows: funding is a percentage per `fundingInterval` seconds. */
 export function fromPhoenix(markets: { symbol: string; mark: number | null; funding: number | null; fundingInterval: number; openInterest: number | null; volume: number | null; maxLeverage: number }[]): Quote[] {
@@ -84,7 +93,9 @@ export function compare(quotes: Quote[]): Row[] {
     const list = groups.get(key) || [];
     // a second quote from the same venue (an alias collision) or a price that disagrees starts its own row
     const ref = list.find((x) => x.mark && q.mark);
-    const clash = list.some((x) => x.venue === q.venue) || (!!ref && Math.abs(q.mark! / ref.mark! - 1) > SAME_PRICE);
+    const norm = (x: Quote) => (x.mark ? x.mark / unitScaleOf(x.market) : null);
+    const qNorm = norm(q), refNorm = ref ? norm(ref) : null;
+    const clash = list.some((x) => x.venue === q.venue) || (!!refNorm && !!qNorm && Math.abs(qNorm / refNorm - 1) > SAME_PRICE);
     if (clash) { const own = q.venue + ":" + q.market; groups.set(own, [...(groups.get(own) || []), q]); }
     else { list.push(q); groups.set(key, list); }
   }

@@ -45,18 +45,58 @@ async function call(path: string, body?: unknown, method = body ? "POST" : "GET"
   return j;
 }
 
-let statsKept: { at: number; rows: TradeMarket[] } | null = null;
+export interface JupDepthRow {
+  symbol: string;
+  mint: string;
+  price: number;
+  maxLeverage: number;
+  minCollateralUsd: number;
+  openFeeBps: number;
+  maxPriceImpactBps: number;
+  longAvailableUsd: number;
+  shortAvailableUsd: number;
+  longUtilizationPct: number;
+  shortUtilizationPct: number;
+  borrowYearLong: number;
+  borrowYearShort: number;
+}
+
+let statsKept: { at: number; rows: TradeMarket[]; depths: JupDepthRow[] } | null = null;
 export async function jupMarkets(): Promise<TradeMarket[]> {
   if (statsKept && Date.now() - statsKept.at < 4000) return statsKept.rows;
+  const depths: JupDepthRow[] = [];
   const rows = await Promise.all(JUP_PERP_MARKETS.map(async (m): Promise<TradeMarket> => {
     const [s, pool] = await Promise.all([call("/market-stats?mint=" + m.mint, undefined, "GET", 5000).catch(() => null), call("/pool-info?mint=" + m.mint, undefined, "GET", 5000).catch(() => null)]);
     // each side's borrow, a percent per hour at the pool's utilization (Jupiter's fee docs)
     const bl = num(pool?.longBorrowRatePercent), bs = num(pool?.shortBorrowRatePercent);
-    return { venue: "jupiter", id: m.mint, symbol: m.symbol, name: m.symbol + "-PERP", price: num(s?.price), maxLeverage: 100, minCollateralUsd: 10, pay: ["USDC", "SOL"], chartMint: m.mint, fundingYear: null,
+    const price = num(s?.price);
+    const longAvail = num(pool?.longAvailableLiquidity), shortAvail = num(pool?.shortAvailableLiquidity);
+    if (price != null && price > 0) {
+      depths.push({
+        symbol: m.symbol,
+        mint: m.mint,
+        price,
+        maxLeverage: 100,
+        minCollateralUsd: 10,
+        openFeeBps: (num(pool?.openFeePercent) ?? 0.06) * 100,
+        maxPriceImpactBps: (num(pool?.maxPriceImpactFeePercent) ?? 0.94) * 100,
+        longAvailableUsd: longAvail ?? 0,
+        shortAvailableUsd: shortAvail ?? 0,
+        longUtilizationPct: num(pool?.longUtilizationPercent) ?? 50,
+        shortUtilizationPct: num(pool?.shortUtilizationPercent) ?? 50,
+        borrowYearLong: bl != null ? (bl / 100) * 8760 : 0.12,
+        borrowYearShort: bs != null ? (bs / 100) * 8760 : 0.12,
+      });
+    }
+    return { venue: "jupiter", id: m.mint, symbol: m.symbol, name: m.symbol + "-PERP", price, maxLeverage: 100, minCollateralUsd: 10, pay: ["USDC", "SOL"], chartMint: m.mint, fundingYear: null,
       borrowYear: bl != null && bs != null ? { long: bl / 100 * 8760, short: bs / 100 * 8760 } : null };
   }));
-  if (rows.some((r) => r.price != null)) statsKept = { at: Date.now(), rows };
+  if (rows.some((r) => r.price != null)) statsKept = { at: Date.now(), rows, depths };
   return rows;
+}
+export async function jupDepths(): Promise<JupDepthRow[]> {
+  await jupMarkets();
+  return statsKept?.depths || [];
 }
 async function solPrice(): Promise<number | null> { return (await jupMarkets()).find((m) => m.symbol === "SOL")?.price ?? null; }
 
@@ -126,7 +166,7 @@ async function finish(b64: string, wallet: string, keeper: boolean, fee: VenueFe
   }
 }
 
-export async function jupOpen(r: OpenRequest): Promise<Built> {
+export async function jupOpen(r: OpenRequest, opts?: { forceLegacy?: boolean }): Promise<Built> {
   const m = JUP_PERP_MARKETS.find((x) => x.mint === r.market);
   if (!m) throw new Error("This market is not available on Jupiter Perps.");
   const inputMint = r.pay === "SOL" ? SOL : USDC;
@@ -135,9 +175,8 @@ export async function jupOpen(r: OpenRequest): Promise<Built> {
     collateralMint: r.side === "long" ? m.mint : USDC, inputMint, marketMint: m.mint,
     collateralTokenDelta: String(Math.round(r.amount * (r.pay === "SOL" ? 1e9 : 1e6))),
     leverage: String(Math.round(r.leverage * 10) / 10), maxSlippageBps: String(Math.round(r.slippageBps)), side: r.side, walletAddress: r.wallet,
-    // "legacy": a request the wallet alone signs and a keeper fills, which can carry our fee. Jupiter's instant
-    // orders are signed by its own service before the wallet sees them and cannot be changed.
-    ...(venueFeeOn() ? { transactionType: "legacy" } : {}),
+    // "legacy": a request the wallet alone signs and a keeper fills, which can carry our fee and join Jito bundles.
+    ...(venueFeeOn() || opts?.forceLegacy ? { transactionType: "legacy" } : {}),
   });
   const q = (j.quote || {}) as Record<string, unknown>;
   if (typeof j.serializedTxBase64 !== "string") throw new Error("Jupiter Perps did not return an order.");
@@ -159,24 +198,33 @@ export async function jupOpen(r: OpenRequest): Promise<Built> {
   return { quote, tx, submit: keeper ? "venue" : "send", action: "increase-position" };
 }
 
-export async function jupClose(r: CloseRequest): Promise<Built> {
+export async function jupClose(r: CloseRequest, opts?: { fraction?: number; forceLegacy?: boolean }): Promise<Built> {
   const mine = await jupPositions(r.wallet);
   const pos = mine.find((p) => p.id === r.position);
   if (!pos) throw new Error("This position is not open in this wallet.");
+  const frac = opts?.fraction != null ? Math.max(0.01, Math.min(1, opts.fraction)) : 1;
+  const entire = frac >= 0.995;
+  const sizeDeltaUsd = entire ? 0 : Math.max(10, pos.sizeUsd * frac);
+  const collDeltaUsd = entire ? 0 : Math.max(0, (pos.collateralUsd ?? 0) * frac);
   const j = await call("/positions/decrease", {
-    positionPubkey: r.position, entirePosition: true, collateralUsdDelta: "0", sizeUsdDelta: "0", ...(venueFeeOn() ? { transactionType: "legacy" } : {}),
+    positionPubkey: r.position,
+    entirePosition: entire,
+    collateralUsdDelta: entire ? "0" : String(Math.round(collDeltaUsd * 1e6)),
+    sizeUsdDelta: entire ? "0" : String(Math.round(sizeDeltaUsd * 1e6)),
+    ...(venueFeeOn() || opts?.forceLegacy ? { transactionType: "legacy" } : {}),
     desiredMint: r.receive === "SOL" ? SOL : USDC, maxSlippageBps: String(Math.round(r.slippageBps)),
   });
   const q = (j.quote || {}) as Record<string, unknown>;
   if (typeof j.serializedTxBase64 !== "string") throw new Error("Jupiter Perps did not return an order.");
   const keeper = j.requireKeeperSignature === true;
-  const fee = keeper ? null : venueFee(pos.sizeUsd, await solPrice());
+  const closeUsd = entire ? pos.sizeUsd : sizeDeltaUsd;
+  const fee = keeper ? null : venueFee(closeUsd, await solPrice());
   const done = await finish(j.serializedTxBase64, r.wallet, keeper, fee);
   const tx = done.tx, taken = done.feeTaken ? fee : null;
   return {
     quote: {
       venue: "jupiter", market: pos.market, symbol: pos.symbol, side: pos.side, price: pos.mark, worst: pos.mark ? worstPrice(pos.mark, pos.side, r.slippageBps, false) : null,
-      sizeUsd: pos.sizeUsd, collateralUsd: 0, leverage: 0, liq: null,
+      sizeUsd: closeUsd, collateralUsd: 0, leverage: 0, liq: null,
       fees: [{ label: "Close fee", usd: num(q.closeFeeUsd) }, { label: "Price impact", usd: num(q.priceImpactFeeUsd) }, { label: "Borrow fee owed", usd: num(q.outstandingBorrowFeeUsd) }, ...(taken ? [{ label: feeLabel(taken), usd: taken.usd }] : [])],
       notes: ["You receive about $" + (num(q.transferAmountUsd) ?? 0).toFixed(2) + " in " + (r.receive === "SOL" ? "SOL" : "USDC") + " (profit and loss after fees: $" + (num(q.pnlAfterFeesUsd) ?? 0).toFixed(2) + ")."],
     },

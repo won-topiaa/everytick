@@ -83,14 +83,27 @@ const sdkPrices = (s: State, p: Pool, px: Px) => {
   return { index_token: v(px.index, p.index), long_token: v(px.long, p.long), short_token: v(px.short, p.short) };
 };
 
-export type GmxRow = TradeMarket & { oiUsd: number; fundingYearLong: number; ownPrice: boolean };
+export type GmxRow = TradeMarket & {
+  oiUsd: number;
+  oiLongUsd: number;
+  oiShortUsd: number;
+  longAvailableUsd: number;
+  shortAvailableUsd: number;
+  poolLongUsd: number;
+  poolShortUsd: number;
+  fundingYearLong: number;
+  fundingYearShort: number;
+  borrowYearLong: number;
+  borrowYearShort: number;
+  ownPrice: boolean;
+};
 /** The token itself on Solana, when the market's underlying is one (BONK, WIF…): its spot candles chart the market. */
 function realMint(s: State, symbol: string): string | null {
   for (const [mint, t] of s.tokens) if (s.real.has(mint) && (t.name === symbol || t.name === "W" + symbol) && t.name !== "USDC" && t.name !== "USDT") return mint;
   return null;
 }
 let statsKept: { at: number; rows: GmxRow[] } | null = null;
-/** One row per symbol (the deepest USDC pool), with the leverage limit, open interest and funding the pool reports. */
+/** One row per symbol (the deepest USDC pool), with the leverage limit, open interest, available liquidity and funding the pool reports. */
 export async function gmxMarkets(): Promise<GmxRow[]> {
   if (statsKept && Date.now() - statsKept.at < 15_000) return statsKept.rows;
   const { sdk, s } = await ready();
@@ -100,26 +113,44 @@ export async function gmxMarkets(): Promise<GmxRow[]> {
   for (const p of pools) {
     const pr = px.get(p.marketToken);
     if (!pr || p.supply === 0n) continue;
-    let maxLeverage: number | null = null, oiUsd = 0, fundingYearLong = 0;
+    let maxLeverage: number | null = null, oiUsd = 0, oiLongUsd = 0, oiShortUsd = 0;
+    let longAvailableUsd = 0, shortAvailableUsd = 0, poolLongUsd = 0, poolShortUsd = 0;
+    let fundingYearLong = 0, fundingYearShort = 0, borrowYearLong = 0, borrowYearShort = 0;
     try {
       const market = sdk.Market.decode(p.data), model = market.to_model(p.supply);
       const st = model.status({ prices: sdkPrices(s, p, pr) });
       const f = st.min_collateral_factor_for_long > st.min_collateral_factor_for_short ? st.min_collateral_factor_for_long : st.min_collateral_factor_for_short;
       if (f > 0n) maxLeverage = Math.floor(Number(GMX_USD * 10n / f)) / 10;
-      oiUsd = fromGmxUsd(st.open_interest_for_long) + fromGmxUsd(st.open_interest_for_short);
+      oiLongUsd = fromGmxUsd(st.open_interest_for_long);
+      oiShortUsd = fromGmxUsd(st.open_interest_for_short);
+      oiUsd = oiLongUsd + oiShortUsd;
+      const longRem = st.max_reserve_value_for_long > st.reserved_value_for_long ? st.max_reserve_value_for_long - st.reserved_value_for_long : 0n;
+      const shortRem = st.max_reserve_value_for_short > st.reserved_value_for_short ? st.max_reserve_value_for_short - st.reserved_value_for_short : 0n;
+      longAvailableUsd = fromGmxUsd(longRem);
+      shortAvailableUsd = fromGmxUsd(shortRem);
+      const pvL = st.pool_value_without_pnl_for_long as unknown as { min?: bigint; max?: bigint };
+      const pvS = st.pool_value_without_pnl_for_short as unknown as { min?: bigint; max?: bigint };
+      poolLongUsd = pvL?.min != null ? fromGmxUsd(pvL.min) : longAvailableUsd;
+      poolShortUsd = pvS?.min != null ? fromGmxUsd(pvS.min) : shortAvailableUsd;
       fundingYearLong = Number(st.funding_rate_per_second_for_long) / 1e20 * 31_536_000;
+      fundingYearShort = Number(st.funding_rate_per_second_for_short) / 1e20 * 31_536_000;
+      borrowYearLong = Math.max(0, Number(st.borrowing_rate_per_second_for_long) / 1e20 * 31_536_000);
+      borrowYearShort = Math.max(0, Number(st.borrowing_rate_per_second_for_short) / 1e20 * 31_536_000);
     } catch { /* the row still trades; it only shows less */ }
     rows.push({
       venue: "gmx", id: p.marketToken, symbol: p.symbol, name: p.name, price: pr.index,
       // a little under the venue's limit: an order sized at the very limit is refused once its fees are taken
       maxLeverage: maxLeverage ? Math.max(1, Math.min(100, Math.floor(maxLeverage * 0.9))) : 20,
-      minCollateralUsd: 2, pay: p.long === WSOL ? ["USDC", "SOL"] : ["USDC"], oiUsd, fundingYearLong, ownPrice: ownPrice(p.index),
+      minCollateralUsd: 2, pay: p.long === WSOL ? ["USDC", "SOL"] : ["USDC"],
+      oiUsd, oiLongUsd, oiShortUsd, longAvailableUsd, shortAvailableUsd, poolLongUsd, poolShortUsd,
+      fundingYearLong, fundingYearShort, borrowYearLong, borrowYearShort, ownPrice: ownPrice(p.index),
       chartMint: realMint(s, p.symbol), fundingYear: fundingYearLong,
     });
   }
   statsKept = { at: Date.now(), rows };
   return rows;
 }
+export async function gmxDepths(): Promise<GmxRow[]> { return gmxMarkets(); }
 
 /**
  * The builder fee for an order (gmxbuilder.ts): our builder's user account and the rate it advertises, only when it
@@ -180,7 +211,7 @@ async function ownFee(s: State, sizeUsd: number, builderOn: boolean): Promise<Ve
 }
 const blockhash = async () => (await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }], 6000)).value.blockhash;
 
-export async function gmxOpen(r: OpenRequest): Promise<Built> {
+export async function gmxOpen(r: OpenRequest, opts?: { blockhash?: string }): Promise<Built> {
   const { sdk, s } = await ready();
   const p = s.all.get(r.market);
   if (!p || s.picked.get(p.symbol)?.marketToken !== p.marketToken) throw new Error("This market is not available on GMX.");
@@ -194,7 +225,7 @@ export async function gmxOpen(r: OpenRequest): Promise<Built> {
   const worst = worstPrice(px.index, r.side, r.slippageBps, true);
   const fee = await builderFee(s);
   const own = await ownFee(s, sizeUsd, !!fee);
-  const bh = await blockhash();
+  const bh = opts?.blockhash || await blockhash();
   const extra = [...(own ? [venueFeeIx(new PublicKey(r.wallet), own)] : []), tipIx(r.wallet)];
   const order = (withFee: boolean) => sdk.create_orders("MarketIncrease", [{
     market_token: p.marketToken, is_long: r.side === "long", size: gmxUsd(sizeUsd), amount: BigInt(Math.round(r.amount * 10 ** payDec)),
@@ -228,7 +259,7 @@ export async function gmxOpen(r: OpenRequest): Promise<Built> {
   return { quote, tx, submit: "send" };
 }
 
-export async function gmxClose(r: CloseRequest): Promise<Built> {
+export async function gmxClose(r: CloseRequest, opts?: { fraction?: number; blockhash?: string }): Promise<Built> {
   const { sdk, s } = await ready();
   const acc = await getMultiple([r.position]);
   const pos = acc.data[0] ? readGmxPosition(acc.data[0]) : null;
@@ -241,12 +272,14 @@ export async function gmxClose(r: CloseRequest): Promise<Built> {
   const dec = s.tokens.get(p.index)!.decimals;
   const worst = worstPrice(px.index, pos.side, r.slippageBps, false);
   const fee = await builderFee(s);
-  const sizeUsd = fromGmxUsd(pos.sizeUsd);
+  const frac = opts?.fraction != null ? Math.max(0.01, Math.min(1, opts.fraction)) : 1;
+  const closeRaw = frac >= 0.995 ? pos.sizeUsd : (pos.sizeUsd * BigInt(Math.round(frac * 10_000))) / 10_000n;
+  const sizeUsd = fromGmxUsd(closeRaw);
   const own = await ownFee(s, sizeUsd, !!fee);
-  const bh = await blockhash();
+  const bh = opts?.blockhash || await blockhash();
   const extra = [...(own ? [venueFeeIx(new PublicKey(r.wallet), own)] : []), tipIx(r.wallet)];
   const order = (withFee: boolean) => sdk.create_orders("MarketDecrease", [{
-    market_token: p.marketToken, is_long: pos.side === "long", size: pos.sizeUsd, amount: 0n,
+    market_token: p.marketToken, is_long: pos.side === "long", size: closeRaw, amount: 0n,
     acceptable_price: gmxUnitPrice(worst, dec), nonce: new PublicKey(crypto.randomBytes(32)).toBase58() as never,
   }], {
     recent_blockhash: bh, payer: r.wallet, collateral_or_swap_out_token: pos.collateralToken,

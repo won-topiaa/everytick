@@ -77,3 +77,13 @@ test("Jupiter's hourly borrow percent becomes a yearly fraction per side", () =>
   const [none] = fromJupiter([{ symbol: "SOL", stats: { price: "73.8" } }]);
   assert.equal(none.borrowYear, null);
 });
+
+test("1000x meme perp aliases (kPEPE / 1000BONK) match spot-unit venues when scaled prices agree", () => {
+  const rows = compare([
+    ...fromPhoenix([{ symbol: "kPEPE", mark: 0.012, funding: 0.001, fundingInterval: 3600, openInterest: 1000, volume: 100_000, maxLeverage: 10 }]),
+    ...fromGmx([{ symbol: "PEPE", price: 0.00001205, ownPrice: true, fundingYearLong: 0.12, oiUsd: 50_000, maxLeverage: 10 }]),
+  ]);
+  const pepe = rows.find((r) => r.symbol === "PEPE");
+  assert.ok(pepe);
+  assert.equal(pepe.quotes.length, 2);
+});
