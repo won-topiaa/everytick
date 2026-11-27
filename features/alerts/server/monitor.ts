@@ -7,7 +7,7 @@ import "server-only";
  */
 import { evaluate, fireText, type Candle, type ChartRule } from "../chartrules.ts";
 import { activeAlerts, endAlert, markDelivery, noteSide, pendingEvents, pruneEvents, recordFire } from "./db.ts";
-import { deliver } from "../notify.ts";
+import { deliver, type DeliverDeps } from "../notify.ts";
 
 const EVERY_MS = 15_000;
 
@@ -49,6 +49,19 @@ async function readCandles(base: string, symbol: string, interval: number): Prom
   return j.candles.filter((c) => Number.isFinite(c?.time) && Number.isFinite(c?.close) && c.close > 0);
 }
 
+export interface AlertPassDeps extends Omit<DeliverDeps, "mark"> {
+  candles: PassDeps["candles"];
+  now: () => number;
+}
+
+/** One whole pass, as the worker runs it: check every rule that is on, then say what is pending. */
+export async function alertPass(deps: AlertPassDeps): Promise<{ fired: number; told: number }> {
+  const fired = await checkPass({ rules: activeAlerts, candles: deps.candles, now: deps.now });
+  const pending = pendingEvents();
+  const told = pending.length ? await deliver(pending, { ...deps, mark: markDelivery }) : 0;
+  return { fired, told };
+}
+
 let started = false;
 export function startChartAlerts() {
   if (started) return;
@@ -60,13 +73,12 @@ export function startChartAlerts() {
     try {
       const { ROLE, WEB_URL } = await import("../../../lib/server/role.ts");
       const base = ROLE === "worker" ? WEB_URL : "http://127.0.0.1:" + (process.env.PORT || 3000);
-      await checkPass({ rules: activeAlerts, candles: (s, i) => readCandles(base, s, i), now: Date.now });
-      const pending = pendingEvents();
-      if (pending.length) {
-        const telegram = !!(process.env.TG_BOT_TOKEN || "").trim();
-        const [{ say }, { chatsOf }] = await Promise.all([import("../../telegram/server/bot"), import("../../telegram/server/db.ts")]);
-        await deliver(pending, { chatsOf, say, mark: markDelivery, telegram, site: (process.env.PUBLIC_URL || "https://everytick.xyz").replace(/\/$/, "") });
-      }
+      const [{ say }, { chatsOf }] = await Promise.all([import("../../telegram/server/bot"), import("../../telegram/server/db.ts")]);
+      await alertPass({
+        candles: (s, i) => readCandles(base, s, i), now: Date.now, chatsOf, say,
+        telegram: !!(process.env.TG_BOT_TOKEN || "").trim(),
+        site: (process.env.PUBLIC_URL || "https://everytick.xyz").replace(/\/$/, ""),
+      });
       if (Date.now() - pruned > 3_600_000) { pruneEvents(); pruned = Date.now(); }
     } catch (err) {
       console.error("[chart alerts] " + String((err as Error)?.message || err));
