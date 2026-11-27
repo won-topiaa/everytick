@@ -12,21 +12,25 @@ import { gmxClose, gmxMarkets, gmxOpen, gmxPositions } from "./gmx";
 import { jupClose, jupMarkets, jupOpen, jupPositions } from "./jupiter";
 import { fetchKaminoMarketReserves, obligationPositions, readObligations } from "@/features/earn/server/lend/kamino";
 import { KAMINO_ATOMIC_MARKETS, canonicalAtomicPerpSymbol } from "@/features/earn/model/flashmultiply";
+import { readExternalAtomicLendPositions } from "@/features/earn/server/multipool";
 import { USDC } from "@/features/wallet/model/pnl";
 
-/** Detects active 1-TX low-leverage spot-backed positions across all verified Kamino markets (Main, Altcoins, xStocks) and presents them as seamless perpetual positions. */
+/** Detects active 1-TX low-leverage spot-backed positions across Kamino (Main/Altcoins/xStocks), Jupiter Lend, and Save and presents them as seamless perpetual positions. */
 async function atomicSpotPositions(wallet: string): Promise<VenuePosition[]> {
-  const perMarket = await Promise.allSettled(
-    KAMINO_ATOMIC_MARKETS.map(async (cfg) => {
-      const [reserves, obligations] = await Promise.all([
-        fetchKaminoMarketReserves(cfg.id, 25_000),
-        readObligations(wallet, cfg.id),
-      ]);
-      return { reserves, obligations };
-    }),
-  );
+  const [perMarket, extPositions] = await Promise.all([
+    Promise.allSettled(
+      KAMINO_ATOMIC_MARKETS.map(async (cfg) => {
+        const [reserves, obligations] = await Promise.all([
+          fetchKaminoMarketReserves(cfg.id, 25_000),
+          readObligations(wallet, cfg.id),
+        ]);
+        return { reserves, obligations };
+      }),
+    ),
+    readExternalAtomicLendPositions(wallet).catch(() => [] as VenuePosition[]),
+  ]);
 
-  const out: VenuePosition[] = [];
+  const out: VenuePosition[] = [...extPositions];
   for (const item of perMarket) {
     if (item.status !== "fulfilled") continue;
     const { reserves, obligations } = item.value;

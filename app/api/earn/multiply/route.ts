@@ -1,5 +1,10 @@
 import { alphaRefuse } from "@/features/points/server/alphapass";
-import { buildAtomicMultiply, buildAtomicUnwind, listAtomicMultiplyMarkets } from "@/features/earn/server/flashmultiply";
+import {
+  buildMultiPoolAtomicClose,
+  buildMultiPoolAtomicOpen,
+  listMultiPoolAtomicMarkets,
+} from "@/features/earn/server/multipool";
+import type { LendingPoolVenue } from "@/features/earn/model/lend-router";
 import { allow, clientIp } from "@/lib/server/ratelimit";
 import { readObjectBody } from "@/lib/server/request-body";
 
@@ -13,7 +18,7 @@ export async function GET(req: Request) {
     return Response.json({ error: "rate limited" }, { status: 429 });
   }
   try {
-    const markets = await listAtomicMultiplyMarkets();
+    const markets = await listMultiPoolAtomicMarkets();
     return Response.json({ markets, at: Date.now() }, { headers: { "cache-control": "no-store" } });
   } catch (e) {
     return Response.json({ error: String((e as Error).message || "Atomic margin markets unavailable.") }, { status: 502 });
@@ -29,10 +34,14 @@ export async function POST(req: Request) {
   }
   const input = await readObjectBody<{
     action?: "open" | "close";
+    protocol?: LendingPoolVenue;
     wallet?: string;
     reserveId?: string;
+    mint?: string;
     collReserveId?: string;
     debtReserveId?: string;
+    vaultId?: number;
+    positionId?: number;
     side?: "long" | "short";
     marginUsd?: number;
     leverage?: number;
@@ -46,21 +55,33 @@ export async function POST(req: Request) {
 
   try {
     if (b.action === "close") {
+      const protocol: LendingPoolVenue = b.protocol === "juplend" || b.protocol === "save" ? b.protocol : "kamino";
+      if (protocol === "juplend") {
+        const vaultId = Number(b.vaultId);
+        const positionId = Number(b.positionId);
+        if (!Number.isInteger(vaultId) || vaultId <= 0 || !Number.isInteger(positionId) || positionId <= 0) {
+          return Response.json({ ok: false, message: "Vault ID and position ID are required." }, { status: 400 });
+        }
+        const out = await buildMultiPoolAtomicClose({ wallet, protocol, vaultId, positionId, slippageBps: b.slippageBps });
+        return Response.json(out, { status: out.ok ? 200 : 400, headers: { "cache-control": "no-store" } });
+      }
       const collReserveId = String(b.collReserveId || "");
       const debtReserveId = String(b.debtReserveId || "");
       if (!KEY.test(collReserveId) || !KEY.test(debtReserveId)) {
         return Response.json({ ok: false, message: "Collateral and debt reserve IDs are required." }, { status: 400 });
       }
-      const out = await buildAtomicUnwind({ wallet, collReserveId, debtReserveId, slippageBps: b.slippageBps });
+      const out = await buildMultiPoolAtomicClose({ wallet, protocol, collReserveId, debtReserveId, slippageBps: b.slippageBps });
       return Response.json(out, { status: out.ok ? 200 : 400, headers: { "cache-control": "no-store" } });
     }
 
     const reserveId = String(b.reserveId || "");
-    if (!KEY.test(reserveId)) return Response.json({ ok: false, message: "Choose a reserve market." }, { status: 400 });
+    const mint = typeof b.mint === "string" && KEY.test(b.mint) ? b.mint : undefined;
+    if (!KEY.test(reserveId) && !mint) return Response.json({ ok: false, message: "Choose a reserve market." }, { status: 400 });
     const side = b.side === "short" ? "short" : "long";
-    const out = await buildAtomicMultiply({
+    const out = await buildMultiPoolAtomicOpen({
       wallet,
-      reserveId,
+      reserveId: KEY.test(reserveId) ? reserveId : "",
+      mint,
       side,
       marginUsd: Number(b.marginUsd || 0),
       leverage: Number(b.leverage || 2),

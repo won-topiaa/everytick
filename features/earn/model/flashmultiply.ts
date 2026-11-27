@@ -111,6 +111,8 @@ export const ALLOWED_MULTIPLY_PROGRAMS = new Set<string>([
   ATA_PROGRAM,
   KLEND,
   JUPITER_V6,
+  "jupr81YtYssSyPt8jbnGuiWon5f6x9TcDEFxYe3Bdzi", // Jupiter Lend Fluid Vaults
+  "So1endDq2YkqhipRh3WViPa8hdiSpxWy6z3Z6tMCpAo", // Save (Solend) Main Pool
 ]);
 
 export const SF_SCALE = 1n << 60n;

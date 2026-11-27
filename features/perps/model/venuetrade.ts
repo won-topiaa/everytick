@@ -79,8 +79,14 @@ export interface VenuePosition {
   entry: number | null; mark: number | null; liq: number | null; pnlUsd: number | null; leverage: number | null;
   /** Net annualized carry rate fraction (positive = trader receives, negative = trader pays) */
   carryYear?: number | null;
-  /** Present for 1-TX low-leverage spot-backed perp positions so UI closes them atomically via /api/swap/txm */
-  atomic?: { collReserveId: string; debtReserveId: string } | null;
+  /** Present for 1-TX low-leverage spot-backed perp positions across Kamino / Jupiter Lend / Save so UI closes them atomically via /api/swap/txm */
+  atomic?: {
+    protocol?: "kamino" | "juplend" | "save";
+    collReserveId: string;
+    debtReserveId: string;
+    vaultId?: number;
+    positionId?: number;
+  } | null;
 }
 
 export const isAddress = (s: unknown): s is string => typeof s === "string" && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s);

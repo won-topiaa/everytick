@@ -61,7 +61,7 @@ const SUPPORTED_EXT_PERP_SYMBOLS = new Set([
 ]);
 
 let cachedTreasuryUsdcAta: { checkedAt: number; exists: boolean; ata: PublicKey | null } | null = null;
-async function getTreasuryUsdcAta(): Promise<PublicKey | null> {
+export async function getTreasuryUsdcAta(): Promise<PublicKey | null> {
   if (!VALID_PK.test(TREASURY_ADDR)) return null;
   if (cachedTreasuryUsdcAta && Date.now() - cachedTreasuryUsdcAta.checkedAt < 300_000) {
     return cachedTreasuryUsdcAta.exists ? cachedTreasuryUsdcAta.ata : null;
@@ -73,7 +73,7 @@ async function getTreasuryUsdcAta(): Promise<PublicKey | null> {
   return exists ? ata : null;
 }
 
-function splUsdcFeeIx(sourceAta: PublicKey, destAta: PublicKey, owner: PublicKey, atoms: bigint): TransactionInstruction {
+export function splUsdcFeeIx(sourceAta: PublicKey, destAta: PublicKey, owner: PublicKey, atoms: bigint): TransactionInstruction {
   const data = Buffer.alloc(9);
   data[0] = 3;
   data.writeBigUInt64LE(atoms, 1);
@@ -86,6 +86,14 @@ function splUsdcFeeIx(sourceAta: PublicKey, destAta: PublicKey, owner: PublicKey
     ],
     data,
   });
+}
+
+export function getSupportedPerpSymbols(): Set<string> {
+  const supported = new Set<string>(SUPPORTED_EXT_PERP_SYMBOLS);
+  for (const [sym] of live().markets) {
+    if (sym) supported.add(sym.toUpperCase());
+  }
+  return supported;
 }
 
 async function allAtomicReserves(): Promise<{ cfg: KaminoAtomicMarketConfig; reserves: LendReserve[] }[]> {
@@ -107,7 +115,7 @@ if (!SWAP_ROUTERS.some((u) => isJupHost(u))) SWAP_ROUTERS.push(JUP_HOST + "/swap
 
 type JupIx = { programId: string; accounts: { pubkey: string; isSigner: boolean; isWritable: boolean }[]; data: string };
 
-async function jupSwapInstructionsRaw(q: Quote, user: string): Promise<{ body: TransactionInstruction[]; tables: string[] }> {
+export async function jupSwapInstructionsRaw(q: Quote, user: string): Promise<{ body: TransactionInstruction[]; tables: string[] }> {
   const { fee, requested, ...quoteResponse } = q;
   void fee; void requested;
   // wrapAndUnwrapSol: false keeps wSOL directly inside user's wSOL ATA so Kamino flashBorrow/deposit/borrow/repay compose with 0 wrap overhead (~12k CU saved).
@@ -188,6 +196,9 @@ export interface AtomicMultiplyMarket {
   usdcReserveId: string;
   reserveId: string;
   mint: string;
+  decimals?: number;
+  borrowFactorPct?: number;
+  availUsdcUsd?: number;
   priceUsd: number;
   maxLtvPct: number;
   liqThresholdPct: number;
@@ -265,6 +276,9 @@ export async function listAtomicMultiplyMarkets(): Promise<AtomicMultiplyMarket[
       usdcReserveId: usdc.id,
       reserveId: r.id,
       mint: r.mint,
+      decimals: dec.decimals,
+      borrowFactorPct: dec.borrowFactorPct,
+      availUsdcUsd: usdcAvail,
       priceUsd: r.unitPriceUsd!,
       maxLtvPct: dec.loanToValuePct,
       liqThresholdPct: dec.liquidationThresholdPct,
