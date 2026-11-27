@@ -26,6 +26,7 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
     const read = readRuleSpec({ symbol: was.symbol, interval: was.interval, condition: was.condition, check: was.check, frequency: was.frequency, note: was.note, source: body.value.source });
     if (!read.ok || read.spec.source.kind !== "drawing") return no(read.ok ? "That is not a drawing." : read.error, 400);
     const moved = moveAlertDrawing(wallet, id, read.spec.source);
+    if (moved === "full") return no(ACTIVE_PER_WALLET + " alerts are already on. Pause or remove one first.", 409);
     return moved ? Response.json({ ok: true, alert: moved }) : no("That alert watches another drawing.", 409);
   }
   const status = body.value.status;

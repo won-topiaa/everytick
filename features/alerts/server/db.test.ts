@@ -96,7 +96,7 @@ test("chart alerts are the wallet's own, fire once per bar, once means once, and
     // moving the drawing: same drawing only, re-armed
     assert.equal(db.moveAlertDrawing("alice", id, { kind: "drawing", drawingId: "other", type: "horizontal", points: [{ time: T0, price: 90 }], log: false }), null);
     const moved = db.moveAlertDrawing("alice", id, { kind: "drawing", drawingId: "d1", type: "horizontal", points: [{ time: T0, price: 90 }], log: false }, now + 7);
-    assert.ok(moved && moved.source.kind === "drawing" && moved.source.points[0].price === 90 && moved.armedAt === now + 7);
+    assert.ok(moved && moved !== "full" && moved.source.kind === "drawing" && moved.source.points[0].price === 90 && moved.armedAt === now + 7);
 
     // deliveries are marked, removed rules take their unsent firings with them
     const pending = db.pendingEvents();
@@ -111,5 +111,11 @@ test("chart alerts are the wallet's own, fire once per bar, once means once, and
     // caps on what is on
     for (let i = db.alertsOf("frank").length; i < ACTIVE_PER_WALLET; i++) assert.ok(db.createAlert("frank", spec({ source: { kind: "drawing", drawingId: "f" + i, type: "horizontal", points: [{ time: T0, price: 100 + i }] } })).ok);
     assert.equal(db.createAlert("frank", spec({ source: { kind: "drawing", drawingId: "fx", type: "horizontal", points: [{ time: T0, price: 1 }] } })).ok, false);
+    const ended = db.alertsOf("frank")[0];
+    db.endAlert(ended.id, now);
+    assert.ok(db.createAlert("frank", spec({ source: { kind: "drawing", drawingId: "fx", type: "horizontal", points: [{ time: T0, price: 1 }] } })).ok);
+    assert.ok(ended.source.kind === "drawing");
+    assert.equal(db.moveAlertDrawing("frank", ended.id, ended.source), "full", "an expired drawing cannot bypass the active limit when moved");
+    assert.equal(db.alertOf("frank", ended.id)!.status, "ended");
   } finally { tgdb().close(); delete process.env.TG_DB; rmSync(root, { recursive: true, force: true }); }
 });

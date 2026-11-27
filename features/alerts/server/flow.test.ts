@@ -156,6 +156,52 @@ test("an alert set through the API is checked by the worker, recorded once and s
     assert.equal((await one.DELETE(req("/api/alerts/" + lineId, alice, "DELETE"), params(lineId))).status, 200);
     assert.equal((await json(await list.GET(req("/api/alerts", alice)))).body.alerts.some((a: { id: string }) => a.id === lineId), false);
     assert.equal((await one.DELETE(req("/api/alerts/" + lineId, alice, "DELETE"), params(lineId))).status, 404);
+
+    // Rectangles use the same authenticated storage, worker, delivery and deduplication path.
+    const start = T + 20 * IV;
+    clock = start * 1000;
+    const rectangle = { symbol: "SOL", interval: IV, condition: "enter_exit", check: "close", frequency: "per_bar",
+      source: { kind: "drawing", drawingId: "rectangle", type: "box", points: [{ time: start, price: 100 }, { time: start + 8 * IV, price: 110 }] } };
+    const box = await json(await list.POST(req("/api/alerts", alice, "POST", rectangle)));
+    assert.equal(box.status, 201);
+    const boxId = box.body.alert.id as string;
+    const once = await json(await list.POST(req("/api/alerts", alice, "POST", { ...rectangle, frequency: "once" })));
+    assert.equal(once.status, 201);
+    candles.splice(0, candles.length, bar(start, 90), bar(start + IV, 105));
+    telegramUp = true;
+    await pass((start + 2 * IV) * 1000 + 1000);
+    state = (await json(await list.GET(req("/api/alerts", alice)))).body;
+    const boxEvents = () => state.events.filter((e: { ruleId: string }) => e.ruleId === boxId);
+    assert.equal(boxEvents().length, 1);
+    assert.match(boxEvents()[0].text, /entered the rectangle/);
+    assert.equal(boxEvents()[0].delivery, "sent");
+    assert.equal(state.alerts.find((a: { id: string }) => a.id === once.body.alert.id).status, "triggered");
+    await pass(clock + 15_000);
+    state = (await json(await list.GET(req("/api/alerts", alice)))).body;
+    assert.equal(boxEvents().length, 1);
+    candles.push(bar(start + 2 * IV, 115));
+    await pass((start + 3 * IV) * 1000 + 1000);
+    state = (await json(await list.GET(req("/api/alerts", alice)))).body;
+    assert.equal(boxEvents().length, 2);
+    assert.match(boxEvents()[0].text, /left the rectangle/);
+    const resized = { ...rectangle.source, points: [{ time: start + IV, price: 90 }, { time: start + 12 * IV, price: 120 }] };
+    assert.equal((await one.PATCH(req("/api/alerts/" + boxId, alice, "PATCH", { status: "paused" }), params(boxId))).status, 200);
+    assert.equal((await one.PATCH(req("/api/alerts/" + boxId, bob, "PATCH", { source: resized }), params(boxId))).status, 404);
+    const moved = await json(await one.PATCH(req("/api/alerts/" + boxId, alice, "PATCH", { source: resized }), params(boxId)));
+    assert.equal(moved.status, 200);
+    assert.deepEqual(moved.body.alert.source.points, resized.points);
+    assert.equal(moved.body.alert.armedAt, clock);
+    assert.equal(moved.body.alert.status, "paused", "moving a paused rectangle does not turn it on");
+    assert.equal((await one.PATCH(req("/api/alerts/" + boxId, alice, "PATCH", { status: "active" }), params(boxId))).status, 200);
+    await pass(clock + 15_000);
+    state = (await json(await list.GET(req("/api/alerts", alice)))).body;
+    assert.equal(boxEvents().length, 2, "resizing does not turn history into a fresh crossing");
+    assert.deepEqual(state.alerts.find((a: { id: string }) => a.id === boxId).source.points, resized.points, "restored from storage");
+    await pass((start + 14 * IV) * 1000);
+    state = (await json(await list.GET(req("/api/alerts", alice)))).body;
+    assert.equal(state.alerts.find((a: { id: string }) => a.id === boxId).status, "ended");
+    assert.equal(boxEvents().length, 2, "the right time edge did not create an exit event");
+    assert.equal((await one.DELETE(req("/api/alerts/" + boxId, alice, "DELETE"), params(boxId))).status, 200);
   } finally {
     Date.now = realNow;
     rmSync(root, { recursive: true, force: true });

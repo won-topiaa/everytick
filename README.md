@@ -165,6 +165,18 @@ them every 15 seconds; its web and worker processes share a persistent, host-loc
 the release directory. Tokyo standby does not run this watcher. Cross-region replication of alert rules
 and firing history is not guaranteed, and Telegram alert monitoring is unavailable during Tokyo failover.
 
+Drawing alerts show a clock on their visible geometry (on, paused, fired or ended); an orange dot
+means the stored line differs from the drawing and needs **Move to line**. Rectangles support
+**enters or leaves**: a price is inside when it is between the two prices, including the boundaries,
+and its time is between the two corners. The time edge alone never fires; the alert ends after
+the right time edge (after the final bar can close for close checks). Closed-bar checks compare
+two closes; live checks compare sampled prices, so an entry and exit between samples can be missed.
+Moving or resizing a rectangle updates its server snapshot and re-arms it; a failed update is
+shown and can be retried with **Update rectangle**. Paused and already-fired one-shot alerts stay
+paused or fired when moved. These entry/exit operators follow the
+[TradingView drawing-alert model](https://www.tradingview.com/support/solutions/43000763315/);
+the finite time bounds above are everytick's explicit rectangle semantics.
+
 **Coverage limits.** TWAP and relative volume use UTC anchors; relative volume matches offsets in
 prior anchor periods, with no extrapolation of an unfinished bar. Session shading uses configurable
 local clocks with IANA daylight-saving rules, not an exchange holiday calendar; a session range can

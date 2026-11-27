@@ -88,9 +88,10 @@ export function setAlertStatus(wallet: string, id: string, status: "active" | "p
 }
 
 /** Moves a drawing rule to the line as it is drawn now (the same drawing), armed again. */
-export function moveAlertDrawing(wallet: string, id: string, source: DrawingSource, now = Date.now()): ChartRule | null {
+export function moveAlertDrawing(wallet: string, id: string, source: DrawingSource, now = Date.now()): ChartRule | null | "full" {
   const r = alertOf(wallet, id);
   if (!r || r.source.kind !== "drawing" || r.source.drawingId !== source.drawingId || r.source.type !== source.type) return null;
+  if (r.status === "ended" && alertsOf(wallet).filter(x => x.status === "active").length >= ACTIVE_PER_WALLET) return "full";
   db().prepare("UPDATE chart_alerts SET spec = ?, updated = ?, armed_at = ?, side = NULL, checked_at = NULL, status = CASE WHEN status = 'ended' THEN 'active' ELSE status END WHERE id = ? AND wallet = ?")
     .run(JSON.stringify(specOf({ ...r, source })), now, now, id, wallet);
   return alertOf(wallet, id);
