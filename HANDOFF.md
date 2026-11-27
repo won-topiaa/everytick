@@ -3,7 +3,15 @@
 - Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`; base: `1ca2229`.
 - Implementation commit: `869b49e0cc1cd3ea64b8742fffd66b6c2ea59213`.
 - Current branch tip: run `git rev-parse HEAD` (handoff-only commits may follow the implementation).
-- Status: the channel and rectangle fill-drag fix is complete; no implementation work remains.
+- Status: channel/rectangle fill-drag fix is complete and deployed as `e0d558a`.
+- Current task (base `e0d558a`): place sell trade markers above candle highs and buy markers below
+  candle lows, with sell labels above their circles and buy labels below. Keep amount-based sizing,
+  same-side aggregation, opposite-side separation, compact-chart scaling, accessible details,
+  collision avoidance, and exact execution prices in details unchanged.
+- Pending: implement placement, add focused regressions, run tests/typecheck/build, and capture
+  desktop/mobile normal/fullscreen screenshots with overlap measurements.
+- Backup policy for this task: update this handoff and normally push meaningful commits to the
+  existing GitHub feature branch. No GitHub main/force push/PR, internal canonical push, or deployment.
 
 The renderer now picks parallel-channel lines, including the dashed middle line, and rectangle borders or
 anchors, rather than their filled interiors. Dragging the fill pans the chart without changing saved drawing
