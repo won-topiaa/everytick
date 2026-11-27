@@ -47,7 +47,7 @@ Source-available Trade + Vault frontend for **everytick**, the fully on-chain pe
 ### Trading
 #### Chart indicators
 
-The Indicators menu contains 113 studies. Search by name, abbreviation or description, filter by
+The Indicators menu contains 123 studies. Search by name, abbreviation or description, filter by
 category, or star a study and choose **Favourites**. Add a study twice for independent instances.
 In **On chart → Settings**, edit formula inputs, price source (where meaningful), plot visibility,
 colour, stroke width and oscillator reference levels. Save applies the settings to that instance only.
@@ -118,6 +118,27 @@ Everytick defaults to a 21-bar fit, 3-bar SMA smoothing and a multiplier of 2. H
 weights; the MA channel averages highs and lows separately. ADR averages chart-bar ranges: select daily
 bars for a daily figure. Special K needs 725 bars before its main plot; the signal needs longer.
 
+**Custom category.** Ten studies are listed under **Custom** in the category filter. They are
+original implementations of widely published ideas, not copies of any third-party or paid script.
+Each instance has its own inputs, plot colours and widths, and (for panes) reference levels.
+
+| Study | Defaults and signal |
+|---|---|
+| Squeeze Momentum | BB 20 × 2 inside KC 20 × 1.5 ATR(SMA of true range) = squeeze; momentum is the 20-bar regression endpoint of price minus the mean of the Donchian midline and SMA; release marker on the first closed bar after a squeeze |
+| WaveTrend | Channel 10, average 21, signal SMA 4; crosses marked on close, by default only beyond ±60 (or every cross) |
+| RSI Trend Band | RSI 14 smoothed by EMA 5, SMA 20 ± 1 standard deviation; breaks are a close outside the band |
+| ATR Trailing Signal | Wilder ATR 10 × 2 ratcheting trail; buy/sell when the close crosses it |
+| Market Structure BOS/CHoCH | Pivots 5/5 confirmed by their right bars; a close (or wick) through the latest swing is a BOS in the current direction, a CHoCH against it |
+| Liquidity Sweep | Wick beyond the latest confirmed swing (5/5, at most 200 bars old) with a close back inside |
+| Fair Value Gap | Three-candle gap of at least 0.05% of price, formed on the third close, tracked for 200 bars until filled at the far edge or midpoint |
+| Volume Breakout | First close beyond the prior 20-bar high/low; confirmed when base volume ≥ 1.5 × its prior 20-bar SMA, otherwise marked unconfirmed |
+| Trend Consensus Score | Votes from close vs EMA 20, EMA 20 vs 50, MACD 12/26/9, RSI 14 vs 50 and +DI/−DI when ADX 14 ≥ 20; each vote ×20 (−100…+100), EMA 5 smoothed |
+| Market Regime Filter | Background: high volatility when ATR 14 % of price ranks ≥ 80th percentile of the prior 100 bars; otherwise uptrend/downtrend when ADX 14 ≥ 25 and Choppiness 14 < 61.8, else range |
+
+Signals are decided on a closed bar: the live bar never carries a marker, and swings appear only on the
+bar that confirms them (never drawn back at the pivot). Sweeps and fair value gaps are OHLC price patterns;
+they do not measure resting orders, liquidity or order flow.
+
 **Settings and persistence.** Existing `et-chart-studies` keys such as `ema` and `ema:50` load unchanged.
 New or edited instances append `@` and a validated configuration with a stable ID. A legacy source
 gets an ID when first referenced. Source links refer to that ID and a plot number, not the current
@@ -148,7 +169,8 @@ Missing history produces a notice or warm-up gaps, not a partial range labelled 
 Actual uptick/downtick Net Volume, volume-at-price profiles, historical delta/CVD, settlement/holiday
 feeds, cross-symbol ratios/breadth, funding, OI, liquidation history, fundamentals and on-chain series
 need data not present in the chart. Auto-drawing/pattern scanners, composite trading strategies,
-exchange session annotations and projected Zig Zag legs are not part of this indicator/settings pass.
+exchange session annotations and projected Zig Zag legs are not part of this indicator/settings pass
+(the Custom studies mark single-bar patterns only; they draw no trendlines or trade plans).
 
 For a local production build, `node --experimental-strip-types scripts/check-chart-studies.mjs
 http://127.0.0.1:PORT OUTPUT_DIR` exercises the real `/os` menu and worker with deterministic
