@@ -1,0 +1,26 @@
+# Chart interaction handoff
+
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`; base: `1ca2229`.
+- Current commit: run `git rev-parse HEAD` (this note is committed with the change).
+- Status: the channel and rectangle fill-drag fix is complete; no implementation work remains.
+
+The renderer now picks parallel-channel lines, including the dashed middle line, and rectangle borders or
+anchors, rather than their filled interiors. Dragging the fill pans the chart without changing saved drawing
+coordinates. Ellipse and Fibonacci picking are unchanged. Existing drawing and axis cursors are retained.
+
+Run `npm test`, `npx tsc --noEmit`, and `npm run build`. The change was also checked in Chrome on desktop
+1280x900 and mobile 390x844, in normal and fullscreen charts, with real mouse or touch gestures.
+
+If `npm run dev` fails on the Yellowstone native browser import, serve the production build instead:
+
+```sh
+ET_ROLE=web ET_STANDBY=1 POINTS_SYNC_MIN=0 DATA_DIR=/tmp/everytick-chart-preview \
+  npx next start -p 3100 --hostname 127.0.0.1
+```
+
+In another shell, `node --experimental-strip-types scripts/check-drawing-toolbar.mjs http://127.0.0.1:3100 /tmp/everytick-toolbar-check`
+checks drawing-toolbar behavior. To check this fix manually, drag from inside a channel away from its lines
+and confirm that candles move while its saved points do not; then drag each line and an anchor. Repeat with a
+rectangle, on desktop and mobile, in normal and fullscreen views.
+
+Do not push GitHub `main`, force-push, create a PR, or deploy unless explicitly requested.
