@@ -6,12 +6,17 @@
 import "server-only";
 import { compare, fromGmx, fromJupiter, fromPhoenix, VENUES, type Quote, type Row, type VenueId } from "@/features/perps/model/venues";
 import { live } from "./live";
-import { WEB_URL, ROLE } from "../../../lib/server/role";
+import { ensureLiveMarkets } from "./marketlist";
+import { ROLE } from "../../../lib/server/role";
+import { egressFetch } from "../../../lib/server/egress";
 import { gmxMarkets } from "./venuetrade/gmx";
 
 const UA = "everytick/1.0 (+https://everytick.xyz)";
 async function get(url: string, ms = 6000): Promise<unknown | null> {
-  try { const r = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(ms), headers: { accept: "application/json", "user-agent": UA } }); return r.ok ? await r.json() : null; } catch { return null; }
+  try {
+    const r = await egressFetch(url, { lane: "trade", timeoutMs: ms, headers: { accept: "application/json", "user-agent": UA } });
+    return r.ok ? await r.json() : null;
+  } catch { return null; }
 }
 interface Kept { at: number; quotes: Quote[] }
 const kept = new Map<VenueId, Kept>();
@@ -26,7 +31,7 @@ async function read(id: VenueId): Promise<Quote[] | null> {
     // the market list lives in the web process; the worker asks it over loopback
     type M = Parameters<typeof fromPhoenix>[0];
     let rows: M = [];
-    if (ROLE === "worker") { const j = (await get(WEB_URL + "/api/live/markets", 3000)) as { markets?: M } | null; rows = j?.markets || []; }
+    if (ROLE === "worker") { rows = (await ensureLiveMarkets().catch(() => [])) as unknown as M; }
     else { try { rows = live().list() as unknown as M; } catch { rows = []; } }
     return rows.length ? fromPhoenix(rows) : null;
   }

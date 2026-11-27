@@ -125,3 +125,15 @@ test("odds multiplier, ROI, spread and countdown format clearly for traders", ()
   assert.equal(countdown(1_000_000 + 5 * 86_400_000, 1_000_000), "5d 0h");
   assert.equal(countdown(900_000, 1_000_000), "Ended");
 });
+
+test("multi-outcome events cap nested markets to top 24 by probability", () => {
+  const many = Array.from({ length: 40 }, (_, i) => ({
+    marketId: "POLY-M" + i,
+    title: "Candidate " + i,
+    status: "open",
+    pricing: { buyYesPriceUsd: (i + 1) * 10_000, sellYesPriceUsd: i * 10_000, buyNoPriceUsd: 900_000, sellNoPriceUsd: 890_000, volume: 10 },
+  }));
+  const shaped = shapeEvent({ ...EVENT, markets: many })!;
+  assert.equal(shaped.markets.length, 24);
+  assert.equal(shaped.markets[0].id, "POLY-M39");
+});

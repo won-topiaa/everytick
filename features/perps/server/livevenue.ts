@@ -24,7 +24,7 @@ import { egressFetch } from "../../../lib/server/egress";
  * and a half a second, and a 429 with "retry-after: 2" beyond that. Two of our processes share an address, so each
  * takes a burst of twelve and then one every 1.5 s.
  */
-const VENUE_BURST = Math.max(1, Number(process.env.VENUE_BURST ?? 12));
+const VENUE_BURST = Math.max(1, Number(process.env.VENUE_BURST ?? 4));
 const VENUE_GAP_MS = Math.max(50, Number(process.env.VENUE_GAP_MS ?? 1500));
 const quietByMarket = new Map<string, Set<() => void>>();
 export function promoteVenueRead(key: string) {
@@ -54,7 +54,7 @@ function venuePump() {
     const next = (turn === 0 && venueQ.pages.shift()) || (turn === 3 && venueQ.quiet.shift()) ||
       venueQ.urgent.shift() || venueQ.pages.shift() || venueQ.quiet.shift();
     next!();
-    venueQ.freeAt = Math.max(venueQ.freeAt, now + 50);
+    venueQ.freeAt = Math.max(venueQ.freeAt, now + 200);
     venuePump();
   };
   venueQ.timer = setTimeout(go, Math.max(0, venueQ.freeAt - Date.now()));

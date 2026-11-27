@@ -104,11 +104,12 @@ export function shapeEvent(e: RawEvent): Event | null {
   // a game keeps the venue's order (the title's order: away, then home); anything else, the most likely first
   const game = markets.length === 2 && markets.every((m) => m.team) && (e.markets || []).every((m) => !m.sportsMarketType || m.sportsMarketType === "moneyline");
   if (!game) markets.sort((a, b) => b.yes - a.yes);
+  const trimmed = game ? markets : markets.slice(0, 24);
   const close = e.metadata?.closeTime ? Date.parse(e.metadata.closeTime) : NaN;
   const begin = typeof e.beginAt === "number" ? e.beginAt * 1000 : e.beginAt ? Date.parse(e.beginAt) : NaN;
   return {
     id: e.eventId, title: e.metadata?.title || e.eventId, live: !!e.isLive, category: e.category || "", league: e.metadata?.league || "", logo: image(e.metadata?.imageUrl),
-    volume: usd(e.volumeUsd), volume24h: usd(e.volume24hr), closes: Number.isFinite(close) ? close : null, starts: Number.isFinite(begin) ? begin : null, game, markets,
+    volume: usd(e.volumeUsd), volume24h: usd(e.volume24hr), closes: Number.isFinite(close) ? close : null, starts: Number.isFinite(begin) ? begin : null, game, markets: trimmed,
   };
 }
 

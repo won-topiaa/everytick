@@ -6,10 +6,11 @@ import "server-only";
  */
 import { decodeConditionalOrderCollection, decodeGlobalTraderIndex, decodeOrderbook, decodeStopLosses, decodeTrader, getGlobalTraderIndexAddresses, getPhoenixConditionalOrdersAddress, getPhoenixStopLossAddress, getPhoenixTraderSubaccountAddress, PHOENIX_GLOBAL_CONFIGURATION_ADDRESS, PHOENIX_PROGRAM_ADDRESS } from "@ellipsis-labs/rise";
 import { getMultiple } from "../../../lib/server/rpc";
-import { ROLE, WEB_URL } from "../../../lib/server/role";
+import { ROLE } from "../../../lib/server/role";
 import { chainSubOf, snapshotOf, triggersOfCollection, triggersOfStops, type AssetInfo, type ChainSub, type ChainTrigger } from "../model/traderchain";
 import { collateralAssets } from "./collateral-assets";
 import { live } from "./live";
+import { ensureLiveMarkets } from "./marketlist";
 
 /** 0 (cross) and up to 100 isolated: MAX_SUBACCOUNTS in the venue's SDK */
 const SUBACCOUNTS = 101;
@@ -34,10 +35,8 @@ async function assets(): Promise<Map<number, Asset>> {
   if (assetsKept && Date.now() - assetsKept.at < 60_000 && assetsKept.map.size) return assetsKept.map;
   type Row = { assetId?: number; symbol: string; baseLotsDecimals: number; marketPubkey?: string | null };
   let rows: Row[] = [];
-  if (ROLE === "worker") {
-    const r = await fetch(WEB_URL + "/api/live/markets", { cache: "no-store", signal: AbortSignal.timeout(3000) }).catch(() => null);
-    rows = r?.ok ? (((await r.json()) as { markets?: Row[] }).markets || []) : [];
-  } else rows = live().list() as unknown as Row[];
+  if (ROLE === "worker") rows = (await ensureLiveMarkets()) as unknown as Row[];
+  else rows = live().list() as unknown as Row[];
   const map = new Map(rows.filter((m) => Number.isInteger(m.assetId) && (m.assetId as number) >= 0).map((m) => [m.assetId as number, { symbol: m.symbol, baseLotsDecimals: m.baseLotsDecimals, marketPubkey: m.marketPubkey ?? null }]));
   if (map.size) assetsKept = { at: Date.now(), map };
   return map.size ? map : assetsKept?.map || map;
@@ -112,8 +111,11 @@ export async function traderFromChain(authority: string, only?: number[], fresh 
     } catch { /* not a trader account */ }
   });
   if (!only?.length && whole) { if (known.size > 20_000) known.clear(); known.set(authority, { at: Date.now(), idx: there.includes(0) ? there : [0, ...there] }); }
-  const triggers = await triggersFor(subs, (sub) => accounts.find((a) => a.sub === sub)!.address);
-  return { ...snapshotOf(subs, map, triggers, subs.some(s => s.spotBalances?.length) ? await collateralAssets() : []), slot, accounts };
+  const [triggers, collat] = await Promise.all([
+    triggersFor(subs, (sub) => accounts.find((a) => a.sub === sub)!.address),
+    subs.some((s) => s.spotBalances?.length) ? collateralAssets().catch(() => []) : Promise.resolve([]),
+  ]);
+  return { ...snapshotOf(subs, map, triggers, collat), slot, accounts };
 }
 
 /**

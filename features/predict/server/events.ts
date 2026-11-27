@@ -32,6 +32,18 @@ const num = (v: unknown) => {
 };
 
 const safeImg = (u: unknown) => (typeof u === "string" && /^https:\/\/[^\s"'<>]+$/.test(u) ? u : null);
+const trimText = (u: unknown, max = 1400): string | undefined => {
+  if (typeof u !== "string") return undefined;
+  const s = u.trim();
+  if (!s) return undefined;
+  return s.length > max ? s.slice(0, max).trimEnd() + "…" : s;
+};
+const dedupRules = (raw: unknown, evDesc: string | undefined): string | undefined => {
+  const r = trimText(raw, 900);
+  if (!r) return undefined;
+  if (evDesc && (r === evDesc || evDesc.startsWith(r.slice(0, 120)))) return undefined;
+  return r;
+};
 
 function parseJsonArray(v: unknown): string[] {
   if (Array.isArray(v)) return v.map(String);
@@ -82,6 +94,7 @@ async function fetchPolymarketDirect(category: string): Promise<Event[]> {
 
   const events: Event[] = [];
   for (const ev of list) {
+    const evDesc = trimText(ev.description, 1400);
     const rawMarkets = Array.isArray(ev.markets) ? (ev.markets as Record<string, unknown>[]) : [];
     const markets: Market[] = [];
     for (const m of rawMarkets) {
@@ -109,7 +122,7 @@ async function fetchPolymarketDirect(category: string): Promise<Event[]> {
         sellNo,
         volume: num(m.volumeNum ?? m.volume),
         liquidity: num(m.liquidityNum ?? m.liquidity),
-        rules: String(m.description || ev.description || "").trim() || undefined,
+        rules: dedupRules(m.description, evDesc),
         outcomes: outcomes.length === 2 ? outcomes : undefined,
         tokenId: token || undefined,
         closes: Number.isFinite(closeMs) ? closeMs : null,
@@ -119,13 +132,14 @@ async function fetchPolymarketDirect(category: string): Promise<Event[]> {
     }
     if (!markets.length) continue;
     markets.sort((a, b) => b.yes - a.yes);
+    const topMarkets = markets.slice(0, 24);
     const closeMs = typeof ev.endDate === "string" ? Date.parse(ev.endDate) : NaN;
     const slug = typeof ev.slug === "string" ? ev.slug : "";
     events.push({
       id: "POLY-" + String(ev.id || slug),
       title: String(ev.title || ""),
       subtitle: typeof ev.subtitle === "string" ? ev.subtitle : undefined,
-      description: typeof ev.description === "string" ? ev.description.trim() : undefined,
+      description: evDesc,
       live: !!ev.live,
       category: category === "trending" ? String((ev.tags as { label?: string }[] | undefined)?.[0]?.label || "Trending") : category,
       league: "",
@@ -137,7 +151,7 @@ async function fetchPolymarketDirect(category: string): Promise<Event[]> {
       starts: null,
       game: false,
       url: slug ? "https://polymarket.com/event/" + encodeURIComponent(slug) : undefined,
-      markets,
+      markets: topMarkets,
     });
   }
   // Rank competitive, actively priced events ahead of near-resolved 99.5%+ markets
@@ -189,7 +203,7 @@ async function fetchKalshiDirect(category: string): Promise<Event[]> {
         sellNo: noBid > 0 && noBid < 1 ? noBid : Math.max(0.01, noAsk - 0.01),
         volume: vol,
         liquidity: liq,
-        rules: [m.rules_primary, m.rules_secondary].filter(Boolean).map(String).join("\n").trim() || undefined,
+        rules: trimText([m.rules_primary, m.rules_secondary].filter(Boolean).map(String).join("\n"), 1200),
         ticker,
         series: series || undefined,
         closes: Number.isFinite(closeMs) ? closeMs : null,
@@ -199,12 +213,17 @@ async function fetchKalshiDirect(category: string): Promise<Event[]> {
     }
     if (!markets.length) continue;
     markets.sort((a, b) => b.yes - a.yes);
+    const topMarkets = markets.slice(0, 24);
+    const evDesc = topMarkets[0]?.rules;
+    for (const m of topMarkets) {
+      if (evDesc && m.rules === evDesc) m.rules = undefined;
+    }
     const ticker = String(ev.event_ticker || "");
     events.push({
       id: ticker,
       title: String(ev.title || ticker),
       subtitle: typeof ev.sub_title === "string" ? ev.sub_title : undefined,
-      description: markets[0]?.rules,
+      description: evDesc,
       live: false,
       category: cat || category,
       league: "",
@@ -216,7 +235,7 @@ async function fetchKalshiDirect(category: string): Promise<Event[]> {
       starts: null,
       game: false,
       url: series ? "https://kalshi.com/markets/" + encodeURIComponent(series.toLowerCase()) : undefined,
-      markets,
+      markets: topMarkets,
     });
   }
   const competitive = (ev: Event) => ev.markets.some((m) => m.yes >= 0.03 && m.yes <= 0.97);

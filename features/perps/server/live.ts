@@ -441,20 +441,26 @@ export class LiveHub {
 
   hydratedAt = new Map<string, number>();
   hydrating = new Map<string, Promise<void>>();
-  /** hydrate at most every 10 s per market, sharing one call between concurrent requests */
-  hydrateSoon(symbol: string): Promise<void> {
+  /** hydrate at most every 10 s per market, skipping when WS already holds live mark + fresh fine-grained book */
+  hydrateSoon(symbol: string, urgent = true): Promise<void> {
     const busy = this.hydrating.get(symbol);
     if (busy) return busy;
-    if (Date.now() - (this.hydratedAt.get(symbol) || 0) < 10_000) return Promise.resolve();
-    const p = this.hydrate(symbol).catch(() => undefined).finally(() => { this.hydratedAt.set(symbol, Date.now()); this.hydrating.delete(symbol); });
+    const now = Date.now();
+    if (now - (this.hydratedAt.get(symbol) || 0) < 10_000) return Promise.resolve();
+    const row = this.markets.get(symbol);
+    const wsLive = this.socket?.readyState === WebSocket.OPEN;
+    if (wsLive && (row?.mark ?? row?.mid ?? 0) > 0 && (!urgent || now - (this.fineBookAt.get(symbol) || 0) < 15_000)) {
+      return Promise.resolve();
+    }
+    const p = this.hydrate(symbol, urgent).catch(() => undefined).finally(() => { this.hydratedAt.set(symbol, Date.now()); this.hydrating.delete(symbol); });
     this.hydrating.set(symbol, p);
     return p;
   }
 
-  async hydrate(symbol: string) {
+  async hydrate(symbol: string, urgent = true) {
     if (!symbol) return;
     try {
-      const r = await egressFetch(api() + "/v1/view/market/" + encodeURIComponent(symbol), { lane: "trade", timeoutMs: 8_000 });
+      const r = await egressFetch(api() + "/v1/view/market/" + encodeURIComponent(symbol), { lane: urgent ? "trade" : "bg", timeoutMs: 8_000 });
       if (!r.ok) return;
       const body = await r.json();
       const m = body?.market;

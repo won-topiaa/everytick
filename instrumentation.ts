@@ -42,9 +42,14 @@ export async function register() {
   // the first visitor after a start should not be the one who waits for a cold read (measured 18 Nov 2026: the
   // releases calendar 7.6 s, the front page's panel 1.2 s): each is asked for once here, one after another
   if (ROLE !== "web") setTimeout(async () => {
-    for (const path of ["/api/worker/releases", "/api/worker/front", "/api/worker/lpyields", "/api/tokens/stocks?part=tradable"]) {
-      await fetch(`http://127.0.0.1:${process.env.PORT || 3000}${path}`, { signal: AbortSignal.timeout(30_000) }).then((r) => r.arrayBuffer()).catch(() => undefined);
+    const selfOrigin = `http://127.0.0.1:${process.env.PORT || 3000}`;
+    for (const path of ["/api/worker/releases", "/api/worker/front", "/api/worker/lpyields", "/api/tokens/stocks?part=tradable", "/api/tokens/stocks?part=tradable&slim=1"]) {
+      await fetch(`${selfOrigin}${path}`, { signal: AbortSignal.timeout(30_000) }).then((r) => r.arrayBuffer()).catch(() => undefined);
     }
+    setInterval(() => {
+      fetch(`${selfOrigin}/api/tokens/stocks?part=tradable`, { signal: AbortSignal.timeout(10_000) }).then((r) => r.arrayBuffer()).catch(() => undefined);
+      fetch(`${selfOrigin}/api/tokens/stocks?part=tradable&slim=1`, { signal: AbortSignal.timeout(10_000) }).then((r) => r.arrayBuffer()).catch(() => undefined);
+    }, 22_000).unref?.();
   }, 8000).unref?.();
   // what every venue quotes, written down every hour (features/perps/server/markethistory.ts)
   if (ROLE !== "web") Promise.all([import("./features/perps/server/markethistory"), import("./features/perps/server/venues")]).then(([h, v]) => h.startVenueLog(() => v.venuesBoard())).catch(() => undefined);
@@ -110,12 +115,19 @@ export async function register() {
       }).catch(() => undefined);
     }, 2000).unref?.();
   }
-  // options: the default tabs (BTC options, the board) answer from memory on the first visit
+  // options & prediction: default tabs answer from pre-encoded memory (<2 ms) on the first visit
   setTimeout(() => {
+    const webOrigin = `http://127.0.0.1:${process.env.PORT || 3000}`;
     import("./features/asset/server/options").then(async ({ snapshot, board }) => {
       await snapshot("BTC").catch(() => undefined);
       await board().catch(() => undefined);
     }).catch(() => undefined);
+    const warmPredict = () => {
+      fetch(`${webOrigin}/api/predict/events?provider=polymarket&category=trending`, { signal: AbortSignal.timeout(10_000) }).then((r) => r.arrayBuffer()).catch(() => undefined);
+      fetch(`${webOrigin}/api/predict/events?provider=kalshi&category=trending`, { signal: AbortSignal.timeout(10_000) }).then((r) => r.arrayBuffer()).catch(() => undefined);
+    };
+    warmPredict();
+    setInterval(warmPredict, 20_000).unref?.();
   }, 4000).unref?.();
   // the markets' own history is written from the first minutes, not from the first visitor
   setTimeout(() => { Promise.all([import("./features/perps/server/markethistory"), import("./features/perps/server/live")]).then(([h, l]) => h.startTickLog(() => l.live().list())).catch(() => undefined); }, 9000).unref?.();
