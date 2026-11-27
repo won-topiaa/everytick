@@ -133,30 +133,42 @@ class Sender {
             if (tx?.meta?.logMessages) rec.reason = reasonOf(tx.meta.logMessages, v.err);
           }
         }
+        if ((rec.status as string) !== "pending") stopTimers();
         this.tell(sig);
       } catch { /* the next look */ } finally { looking = false; }
     };
     // the first seconds decide how fast a trade feels: first check right as the earliest leader slot can replay (~110ms), then every 45ms on local 1ms RPC
     let watch: ReturnType<typeof setInterval> | null = null;
-    const startWatch = setTimeout(() => {
+    let tick: ReturnType<typeof setInterval> | null = null;
+    let startWatch: ReturnType<typeof setTimeout> | null = null;
+    const stopTimers = () => {
+      if (startWatch) { clearTimeout(startWatch); startWatch = null; }
+      if (watch) { clearInterval(watch); watch = null; }
+      if (tick) { clearInterval(tick); tick = null; }
+    };
+    startWatch = setTimeout(() => {
+      startWatch = null;
       if (rec.status !== "pending") return;
       void look();
       watch = setInterval(() => {
-        if (rec.status !== "pending" || Date.now() - rec.receivedAt > WATCH_FOR_MS) { if (watch) clearInterval(watch); return; }
+        if (rec.status !== "pending" || Date.now() - rec.receivedAt > WATCH_FOR_MS) { if (watch) { clearInterval(watch); watch = null; } return; }
         void look();
       }, WATCH_MS);
+      watch.unref?.();
     }, 110);
     startWatch.unref?.();
-    const tick = setInterval(() => {
-      if (rec.status !== "pending") return clearInterval(tick);
+    tick = setInterval(() => {
+      if (rec.status !== "pending") { stopTimers(); return; }
       if (Date.now() - rec.receivedAt > TIMEOUT_MS) {
         rec.status = "expired"; rec.reason = "It did not land in time. Check your positions before trying again.";
+        stopTimers();
         this.tell(sig);
-        return clearInterval(tick);
+        return;
       }
       send();
       void look();
     }, REBROADCAST_MS);
+    tick.unref?.();
     return rec;
   }
   stats() {

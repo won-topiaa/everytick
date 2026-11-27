@@ -3,7 +3,7 @@
 import "server-only";
 import { Buffer } from "buffer";
 import https from "node:https";
-import { Horizons, Pacer, isOurs, historyIsApart, historyLanes, isArchive, listAcross, sourceAddresses, txAcross, type Ask, type Asked } from "@/lib/rpclanes";
+import { Horizons, Pacer, isOurs, historyIsApart, historyLanes, isArchive, listAcross, pickRpcPrimary, sourceAddresses, txAcross, type Ask, type Asked } from "@/lib/rpclanes";
 /** the `maxSupportedTransactionVersion` to send with every getTransaction: see features/spot/model/tapeparse.ts for why not 0 */
 export { ANY_TX_VERSION } from "@/features/spot/model/tapeparse";
 
@@ -53,6 +53,7 @@ const g = globalThis as unknown as { __etRpcProbe?: NodeJS.Timeout };
 export function startRpcProbe() {
   if (g.__etRpcProbe) return;
   g.__etRpcProbe = setInterval(() => { for (const u of rpcUrls()) void probe(u); }, 2000);
+  g.__etRpcProbe.unref?.();
   for (const u of rpcUrls()) void probe(u);
 }
 export function rpcHealth() { return rpcUrls().map((u, i) => ({ i, local: /127\.0\.0\.1|localhost/.test(u), ...(health.get(u) || { ok: null, at: 0, behind: null, ms: null }) })); }
@@ -86,7 +87,8 @@ async function post(body: string, timeoutMs: number, method?: string, skip?: Set
   if (method && !urls.some((u) => u === PUBLIC_RPC || u === "https://api.mainnet-beta.solana.com") && !skip?.has(PUBLIC_RPC) && urls.length < all.length) urls.push(PUBLIC_RPC);
   if (!urls.length) throw new Error("rpc unavailable: no endpoint serves " + method);
   let last: unknown = null;
-  // stick with the last endpoint that answered while it stays healthy
+  // reclaim primary local ~1ms RPC once probed healthy; otherwise stick with the last healthy endpoint
+  preferred = pickRpcPrimary(configured, preferred, (u) => health.get(u)?.ok);
   const start = Math.max(0, urls.indexOf(all[Math.min(preferred, all.length - 1)]));
   const order = health.get(urls[start])?.ok === false ? urls : [urls[start], ...urls.filter((_, i) => i !== start)];
   for (const url of order) {

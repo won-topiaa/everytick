@@ -11,7 +11,7 @@ import { intentInputs } from "@/features/intent/server/inputs";
 import { findToken, gateToken, type Found } from "@/features/intent/server/token";
 import { spotImpact } from "@/features/intent/model/gate";
 import { complete, modelConfig } from "@/features/scout/server/llm";
-import { live } from "@/features/perps/server/live";
+import { ensureLiveMarkets } from "@/features/perps/server/marketlist";
 import { allow, clientIp } from "@/lib/server/ratelimit";
 export const dynamic = "force-dynamic";
 const headers = { "cache-control": "no-store" };
@@ -32,9 +32,7 @@ export async function POST(req: Request) {
   if (closed) return closed;
   if (!allow("intent:" + clientIp(req), 1, 1, 6)) return Response.json({ error: "Please wait a moment." }, { status: 429, headers });
   const body = await req.json().catch(() => ({})) as { text?: unknown; intent?: unknown };
-  const hub = live();
-  await hub.ensureStats().catch(() => undefined);
-  const symbols = hub.list().map((m) => m.symbol);
+  const symbols = (await ensureLiveMarkets()).map((m) => m.symbol);
   let intent: Intent | null = null, missing: string[] = [], capped = false, from: "rules" | "scout" | "given" = "rules", ticker: string | null = null;
   if (body.intent) { intent = validIntent(body.intent, symbols); from = "given"; missing = intent && !intent.budget ? ["budget"] : []; }
   else {

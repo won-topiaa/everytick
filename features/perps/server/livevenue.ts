@@ -5,6 +5,7 @@ import { readTicking } from "../../charts/server/ticking";
 import { INTERVALS, api } from "./livemarket";
 import { dropLead } from "../../charts/model/holefill";
 import type { LiveHub } from "./live";
+import { egressFetch } from "../../../lib/server/egress";
 
 /**
  * The venue's own history: its candles and its fills, read over HTTP when a chart first needs them and after the
@@ -94,7 +95,7 @@ async function readVenuePage(url: string, symbol: string, tf: string, urgent: bo
   let rows: any = null;
   for (let attempt = 0; attempt < 4; attempt++) {
     await venueTurn(urgent, before !== undefined, symbol + ":" + tf);
-    const r = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(15_000) });
+    const r = await egressFetch(url, { lane: urgent ? "trade" : "bg", timeoutMs: 15_000 });
     if (r.status === 429) { venueCool(Math.max(2000, (Number(r.headers.get("retry-after")) || 2) * 1000) * (attempt + 1)); continue; }
     if (!r.ok) throw Error("Venue candles HTTP " + r.status);
     rows = await r.json();
@@ -297,7 +298,7 @@ export const venueMethods = {
     let cursor = "";
     for (let i = 0; i < pages; i++) {
       const url = `${api()}/v1/trades/${encodeURIComponent(symbol)}/fills?limit=500` + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
-      const r = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+      const r = await egressFetch(url, { lane: "bg", timeoutMs: 10_000 });
       if (!r.ok) return;
       const body = await r.json();
       const rows = Array.isArray(body?.data) ? body.data : [];

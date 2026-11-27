@@ -41,7 +41,7 @@ import { VENUE_FEE_BPS } from "./venuetrade/fee";
 import { PHOENIX_BUILDER_BPS } from "./phoenixbuilder";
 import { listMultiPoolAtomicMarkets } from "@/features/earn/server/multipool";
 
-const RELAY_URL = (process.env.RELAY_URL || "http://127.0.0.1:3112").replace(/\/$/, "");
+const RELAY_URL = (process.env.RELAY_URL || "http://127.0.0.1:" + (process.env.RELAY_PORT || "8791")).replace(/\/$/, "");
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const BUNDLE_JITO_TIP_LAMPORTS = 100_000; // 0.0001 SOL default bundle tip (strictly <= 0.005 SOL audit cap)
 const ATOMIC_1TX_SYMBOLS = new Set(["SOL", "BTC", "CBBTC", "JITOSOL", "JUPSOL"]);
@@ -470,7 +470,7 @@ async function buildPhoenixRelayOrder(params: {
         })()
       : undefined;
 
-  const r = await fetch(RELAY_URL + "/prepare", {
+  const r = await fetch(RELAY_URL + "/tx", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({

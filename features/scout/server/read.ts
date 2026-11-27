@@ -6,7 +6,7 @@
 import "server-only";
 import { fundingFacts } from "../model/read";
 import { px } from "@/lib/format";
-import { live } from "@/features/perps/server/live";
+import { ensureLiveMarkets } from "../../perps/server/marketlist";
 import { headlines, matchNews } from "@/features/asset/server/news";
 import { snapshot } from "@/features/asset/server/options";
 import { complete, modelConfig } from "@/features/scout/server/llm";
@@ -21,9 +21,8 @@ const flying = shared("scoutReadsFlying", () => new Map<string, Promise<MarketRe
 const LANGS: Record<string, string> = { en: "English", ko: "Korean" };
 
 async function gather(symbol: string): Promise<{ facts: MarketFacts; dp: number } | null> {
-  const hub = live();
-  await hub.ensureStats().catch(() => undefined);
-  const m = hub.list().find((x) => x.symbol === symbol);
+  const rows = await ensureLiveMarkets();
+  const m = rows.find((x) => x.symbol === symbol);
   if (!m) return null;
   const dp = m.dp ?? 2;
   const mark = m.mark ?? m.oracle ?? m.mid ?? null;
