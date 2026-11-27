@@ -9,6 +9,8 @@ import { loopLag } from "@/lib/server/looplag";
 import { sseMetrics } from "@/lib/server/subscription-stream";
 export const dynamic = "force-dynamic";
 
+let phoenixProbeCache: { at: number; ok: boolean; ms: number; note?: string } | null = null;
+
 /** Everything an order needs: market data, the order service (relay), the Solana RPC and Phoenix's API. */
 export async function GET() {
   const checks: Record<string, { ok: boolean; ms?: number; note?: string }> = {};
@@ -25,10 +27,19 @@ export async function GET() {
       if (!r.ok || (await r.json()).ready!==true) throw new Error("relay metadata readiness " + r.status);
     }),
     time("rpc", async () => { const slot = await rpc<number>("getSlot", [], 4000); if (!(slot > 0)) throw new Error("no slot"); }),
-    time("phoenix", async () => {
-      const r = await fetch((process.env.DATA_API_URL || "https://perp-api.phoenix.trade").replace(/\/$/, "") + "/v1/markets/stats/latest", { cache: "no-store", signal: AbortSignal.timeout(4000) });
-      if (!r.ok) throw new Error("api " + r.status);
-    }),
+    (async () => {
+      const now = Date.now();
+      const ttl = phoenixProbeCache?.note?.includes("429") ? 60_000 : 30_000;
+      if (phoenixProbeCache && now - phoenixProbeCache.at < ttl) {
+        checks.phoenix = { ok: phoenixProbeCache.ok, ms: phoenixProbeCache.ms, ...(phoenixProbeCache.note ? { note: phoenixProbeCache.note } : {}) };
+        return;
+      }
+      await time("phoenix", async () => {
+        const r = await fetch((process.env.DATA_API_URL || "https://perp-api.phoenix.trade").replace(/\/$/, "") + "/v1/markets/stats/latest", { cache: "no-store", signal: AbortSignal.timeout(4000) });
+        if (!r.ok) throw new Error("api " + r.status);
+      });
+      phoenixProbeCache = { at: Date.now(), ok: !!checks.phoenix?.ok, ms: checks.phoenix?.ms ?? 0, note: checks.phoenix?.note };
+    })(),
   ]);
   // phoenix's public stats API rate-limits now and then: reported, not fatal (trading goes on chain)
   const ok = ["markets", "relay", "rpc"].every((k) => checks[k]?.ok);

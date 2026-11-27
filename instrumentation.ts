@@ -1,6 +1,30 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs" || process.env.NEXT_PHASE === "phase-production-build") return;
   const { ROLE } = await import("./lib/server/role");
+  const gInst = globalThis as unknown as { __etStopping?: boolean; __etShutdownWired?: boolean; __etRelayStop?: () => void };
+  if (!gInst.__etShutdownWired) {
+    gInst.__etShutdownWired = true;
+    let lastUnhandledAt = 0;
+    process.on("unhandledRejection", (reason) => {
+      const now = Date.now();
+      if (now - lastUnhandledAt < 5000) return;
+      lastUnhandledAt = now;
+      const msg = reason instanceof Error ? `${reason.name}: ${reason.message} | ${(reason.stack || "").split("\n")[1]?.trim() || ""}` : String(reason);
+      console.warn("[runtime] caught unhandledRejection:", msg);
+    });
+    const gracefulStop = (sig: string) => {
+      if (gInst.__etStopping) return;
+      gInst.__etStopping = true;
+      try { gInst.__etRelayStop?.(); } catch { /* ignore */ }
+      import("./lib/server/subscription-stream")
+        .then(({ closeAllSseStreams }) => { closeAllSseStreams(); })
+        .catch(() => undefined);
+      console.log(`[shutdown] ${ROLE} received ${sig}; closing streams & exiting cleanly`);
+      setTimeout(() => process.exit(0), 900).unref?.();
+    };
+    process.on("SIGTERM", () => gracefulStop("SIGTERM"));
+    process.on("SIGINT", () => gracefulStop("SIGINT"));
+  }
   await import("./lib/server/looplag");
   (await import("./lib/server/rpc")).startRpcProbe();
   // Token state lives in the route bundle's module instance, so it is started by a request to this process,
@@ -53,15 +77,26 @@ export async function register() {
   const path = await import("node:path");
   const root = process.env.APP_ROOT || process.cwd();
   const script = path.join(root, "relay", "server.mjs");
-  // the order service runs beside the app and comes back by itself if it dies (backoff 1 s → 30 s)
+  // the order service runs beside the app and comes back by itself if it dies (backoff 1 s → 30 s), never respawning during SIGTERM shutdown
   let delay = 1000;
+  let relayChild: ReturnType<typeof spawn> | null = null;
+  let relayTimer: ReturnType<typeof setTimeout> | null = null;
+  gInst.__etRelayStop = () => {
+    if (relayTimer) { clearTimeout(relayTimer); relayTimer = null; }
+    if (relayChild && !relayChild.killed) { try { relayChild.kill("SIGTERM"); } catch { /* ignore */ } }
+  };
   const start = () => {
+    if (gInst.__etStopping) return;
     const startedAt = Date.now();
     const child = spawn(process.execPath, [script], { cwd: root, env: process.env, stdio: "inherit" });
+    relayChild = child;
     child.on("exit", (code) => {
+      if (relayChild === child) relayChild = null;
+      if (gInst.__etStopping) return;
       if (Date.now() - startedAt > 60_000) delay = 1000;
       console.error("[relay] exited with " + code + "; restarting in " + delay + " ms");
-      setTimeout(start, delay);
+      relayTimer = setTimeout(() => { relayTimer = null; start(); }, delay);
+      relayTimer.unref?.();
       delay = Math.min(30_000, delay * 2);
     });
   };

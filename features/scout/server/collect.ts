@@ -59,6 +59,7 @@ async function rates(){
   ]);
 }
 export function startCollector() {
+  const startedAt=Date.now();
   let busy=false,lastRates=0,marketBusy=false,candle=-1,nextMarket=0;
   const markets=["SOL","BTC","ETH","XRP","ADA","LINK","AVAX","LTC","BCH","AAVE","NEAR"];
   const recordMarket=async()=>{
@@ -67,7 +68,7 @@ export function startCollector() {
     if(marketBusy || nextMarket>=markets.length)return;
     const symbol=markets[nextMarket++]; marketBusy=true;
     try {const {decision}=await import("./decide");await decision("perps",symbol);}
-    catch(e){console.warn("[scout] market observation postponed",symbol,e instanceof Error?e.name:"error");}
+    catch(e){if(Date.now()-startedAt>60_000)console.warn("[scout] market observation postponed",symbol,e instanceof Error?e.name:"error");}
     finally {marketBusy=false;}
   };
   const run=async()=>{
