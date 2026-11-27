@@ -94,7 +94,23 @@ REAL_PREV_NM=$([ -n "$PREV" ] && readlink -f "$PREV/node_modules" 2>/dev/null ||
 if [ -n "$REAL_PREV_NM" ] && [ -d "$REAL_PREV_NM" ] && cmp -s package-lock.json "$PREV/package-lock.json"; then cp -al "$REAL_PREV_NM" node_modules
 else npm ci --no-audit --no-fund --legacy-peer-deps; fi
 # NEXT_PUBLIC_* settings (Privy app id…) are baked into the client bundle at build time
-if [ -s "$ENVDIR/terminal.env" ]; then set -a; eval "$(grep -E '^NEXT_PUBLIC_[A-Z0-9_]+=' "$ENVDIR/terminal.env")"; set +a; fi
+if [ -s "$ENVDIR/terminal.env" ]; then
+  public_line=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    public_line=$((public_line + 1))
+    case "$line" in NEXT_PUBLIC_*=*)
+      key="${line%%=*}"; value="${line#*=}"
+      if [[ ! "$key" =~ ^NEXT_PUBLIC_[A-Z0-9_]+$ ]]; then
+        echo "Invalid NEXT_PUBLIC setting on line $public_line" >&2; exit 1
+      fi
+      case "$value" in \"*\"|\'*\') value="${value:1:${#value}-2}" ;; esac
+      if [[ "$value" == *\"* || "$value" == *\'* || "$value" == *\\* || "$value" == *$'\r'* || "$value" == *" #"* ]]; then
+        echo "Unsupported NEXT_PUBLIC quoting, escape or comment on line $public_line" >&2; exit 1
+      fi
+      export "$key=$value"
+    ;; esac
+  done < "$ENVDIR/terminal.env"
+fi
 if [ "${SKIP_TESTS:-0}" != "1" ]; then
   log "unit tests"
   npm test
