@@ -159,6 +159,12 @@ as dependencies or alert sources. On-chart alerts detect a selected plot crossin
 at a **live** bar close: active, visible chart only; no background service, push delivery, replay of
 missed alerts or historical/backfill notifications.
 
+Separately, **On the server** in the Alerts block and **Alert** on supported perp drawings save
+rules for background monitoring and linked Telegram delivery. The Frankfurt primary worker checks
+them every 15 seconds; its web and worker processes share a persistent, host-local SQLite file outside
+the release directory. Tokyo standby does not run this watcher. Cross-region replication of alert rules
+and firing history is not guaranteed, and Telegram alert monitoring is unavailable during Tokyo failover.
+
 **Coverage limits.** TWAP and relative volume use UTC anchors; relative volume matches offsets in
 prior anchor periods, with no extrapolation of an unfinished bar. Session shading uses configurable
 local clocks with IANA daylight-saving rules, not an exchange holiday calendar; a session range can
