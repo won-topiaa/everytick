@@ -107,4 +107,6 @@ test("CEX Spot categories classify Blue Chip, DeFi, LST/Stables, and Memes accur
   assert.equal(isSortKey("bad"), false);
   assert.equal(compactCount(112480), "112.5K");
   assert.equal(compactCount(980), "980");
+  const ghostXStock = tok({ mint: "GhostXStock11111111111111111111111111111111", symbol: "HPEx", name: "Hewlett Packard Enterprise xStock", mcap: 105_700_000_000, liquidity: 0, vol24h: 0.1, verified: true, launchpad: null });
+  assert.equal(mergeExplorerRows("bluechip", pulse, { ...trending, verified: [ghostXStock] }).some((r) => r.symbol === "HPEx"), false);
 });

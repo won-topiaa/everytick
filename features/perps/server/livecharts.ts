@@ -87,7 +87,7 @@ export const chartMethods = {
     if (!this.ready) await this.refreshMarkets().catch(() => undefined);
     // market detail (mark, book) only blocks the chart when we know nothing about the market yet
     const known = this.markets.get(symbol);
-    const hydrating = this.hydrateSoon(symbol);
+    const hydrating = this.hydrateSoon(symbol, served);
 
     const key = symbol + ":" + sec;
     // our own record of this chart, read from disk the first time it is asked for (features/charts/server/barstore.ts)

@@ -113,3 +113,29 @@ export function tokenSignals(t: SpotTelemetryInput): TokenSignal[] {
 
   return out.slice(0, 3);
 }
+
+/**
+ * Detects dust-trade valuation mirages where a dormant/unseeded pool ($0-$500 liquidity)
+ * prints an absurd price & multi-billion market cap from a sub-dollar swap (e.g. dormant xStock mints
+ * like HPEx/JBLx/AXTIx/REGNx showing $300k-$7M/share and $90B-$105B MCap on $0.0-$0.7 liquidity).
+ */
+export function isPhantomValuation(input: {
+  name?: string | null;
+  price: number | null;
+  mcap: number | null;
+  liquidity: number | null;
+  vol24h: number;
+  curve: number | null;
+}): boolean {
+  const mc = input.mcap ?? 0;
+  const liq = input.liquidity ?? 0;
+  const vol = input.vol24h || 0;
+  const isTokenizedStock = /\b(xStock|Ondo Tokenized)\b/i.test(input.name || "");
+  if (isTokenizedStock && liq < 2_000 && vol < 2_000) return true;
+  if (input.curve == null) {
+    if (mc >= 500_000 && liq < 500 && vol < 500) return true;
+    if (mc >= 10_000_000 && liq < 5_000 && vol < 5_000) return true;
+    if (input.liquidity != null && liq < 10_000 && liq >= 0 && mc >= 500_000 && mc / Math.max(1, liq) > 10_000) return true;
+  }
+  return false;
+}

@@ -144,7 +144,7 @@ export function isLstOrStable(t: Token): boolean {
 export function isBlueChip(t: Token): boolean {
   const s = symUp(t);
   if (BLUECHIP_SYMS.has(s)) return true;
-  return Boolean(t.verified && (t.mcap ?? 0) >= 25_000_000);
+  return Boolean(t.verified && (t.mcap ?? 0) >= 25_000_000 && (t.liquidity ?? 0) >= 25_000 && (t.vol24h ?? 0) >= 1_000);
 }
 
 export function isDefi(t: Token): boolean {

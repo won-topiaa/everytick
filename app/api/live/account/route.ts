@@ -143,11 +143,13 @@ async function build(authority: string, light: boolean, fresh: boolean): Promise
   const api = () => getJson("/v1/trader/state/" + authority + "?traderPdaIndex=0");
   const chain = await traderSnapshot(authority, fresh).catch(() => null);
   let state: any = null;
+  let preSpot: Promise<{ counted: number | null; worth: number | null }> | null = null;
   const partial: string[] = [];
   if (chain && !chain.splines) {
+    preSpot = spotUsd(chain, authority);
     if (light) state = chain;
     else {
-      // resting orders from the books on chain, when every subaccount could be named; else from Phoenix; else said to be unknown
+      // resting orders from the books on chain concurrently with spotUsd valuation
       const books = await ordersFromChain(chain, fresh).catch(() => null);
       if (books?.complete) state = { ...chain, snapshot: { subaccounts: chain.snapshot.subaccounts.map((s) => ({ ...s, orders: books.bySub.get(s.subaccountIndex) || [] })) } };
       else { state = (await api()) || chain; if (state === chain) partial.push("orders"); }
@@ -160,7 +162,9 @@ async function build(authority: string, light: boolean, fresh: boolean): Promise
   }
   if (!state) return null;
   const subs: any[] = state?.snapshot?.subaccounts || [];
-  const spot = await spotUsd(state, authority);
+  const spot = preSpot && state?.snapshot?.subaccounts?.[0]?.spotCollaterals === chain?.snapshot?.subaccounts?.[0]?.spotCollaterals
+    ? await preSpot
+    : await spotUsd(state, authority);
   const body: Record<string, unknown> = {
     open: subs.some((s) => Number(s.collateral) > 0 || (s.positions || []).length || (s.orders || []).length || (s.spotCollaterals || []).some((row: any) => Number(row.balance) > 0)),
     // the trader account is there, funded or not (`open` says it holds something)

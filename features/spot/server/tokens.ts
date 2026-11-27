@@ -22,6 +22,7 @@ const JUP = process.env.JUP_TOKENS_URL || JUP_HOST + "/tokens/v2";
 import { parseMintMeta } from "@/features/spot/model/mintmeta";
 import { BONK_PLATFORMS, canonicalPad, launchOrigin, padSplit, OTHER, STONK_PLATFORMS } from "../model/tokenpads.ts";
 import { filterAndSortTokens, isBlueChip, isDefi, isLstOrStable, isMeme, type ExplorerTab, type SortDir, type SortKey } from "../model/explorer.ts";
+import { isPhantomValuation } from "../model/tokenmetrics.ts";
 import { addToStages, readStages, sortStages, stageLists, type StageLists } from "../model/pulselist.ts";
 import { passesRisk, type RiskPass } from "../../workspace/tokencols.ts";
 import { LAUNCHLAB, decodePool, onLaunchLab, poolOf, progress as launchProgress } from "../model/launchlab.ts";
@@ -141,20 +142,32 @@ export function shape(t: RawToken, curve: number | null, now = Date.now()): Toke
   else if (!graduatedAt && ageMin != null && ageMin < 180) stage = "new";
   else if (!graduatedAt && ageMin == null) stage = "new";
   const s5 = t.stats5m || {}, s1 = t.stats1h || {}, s24 = t.stats24h || {};
+  const vol5m = (s5.buyVolume || 0) + (s5.sellVolume || 0);
+  const vol1h = (s1.buyVolume || 0) + (s1.sellVolume || 0);
+  const vol24h = (s24.buyVolume || 0) + (s24.sellVolume || 0);
+  const rawPrice = num(t.usdPrice);
+  const rawMcap = num(t.mcap) ?? num(t.fdv);
+  const rawFdv = num(t.fdv);
+  const liq = num(t.liquidity);
+  const phantom = isPhantomValuation({ name: t.name, price: rawPrice, mcap: rawMcap, liquidity: liq, vol24h, curve });
+  const finalRisk = phantom ? Math.max(75, risk) : risk;
+  const finalFlags = phantom
+    ? [{ key: "phantom", level: "bad" as const, text: "No active pool liquidity — dust trade valuation ignored" }, ...flags]
+    : flags;
   return {
     mint: t.id, name: t.name || t.symbol || t.id.slice(0, 6), symbol: t.symbol || "?", icon: (rememberIcon(t.id, t.icon), t.icon ? "/api/tokens/icon/" + t.id : null), decimals: t.decimals ?? 6, dev: t.dev || null,
     launchpad, program: t.tokenProgram === "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb" ? "token-2022" : "spl",
     createdAt: created, graduatedAt, graduatedPool: t.graduatedPool || null,
-    price: num(t.usdPrice), mcap: num(t.mcap) ?? num(t.fdv), fdv: num(t.fdv), liquidity: num(t.liquidity), holders: num(t.holderCount),
-    change5m: num(s5.priceChange), change1h: num(s1.priceChange), change24h: num(s24.priceChange),
-    vol5m: (s5.buyVolume || 0) + (s5.sellVolume || 0), vol1h: (s1.buyVolume || 0) + (s1.sellVolume || 0), vol24h: (s24.buyVolume || 0) + (s24.sellVolume || 0),
+    price: phantom ? null : rawPrice, mcap: phantom ? null : rawMcap, fdv: phantom ? null : rawFdv, liquidity: liq, holders: num(t.holderCount),
+    change5m: phantom ? null : num(s5.priceChange), change1h: phantom ? null : num(s1.priceChange), change24h: phantom ? null : num(s24.priceChange),
+    vol5m, vol1h, vol24h,
     buyUsd1h: num(s1.buyVolume), sellUsd1h: num(s1.sellVolume),
     buys1h: s1.numBuys || 0, sells1h: s1.numSells || 0, traders1h: s1.numTraders || 0, netBuyers5m: s5.numNetBuyers || 0,
     organic: num(t.organicScore), organicLabel: t.organicScoreLabel || null, verified: !!t.isVerified,
     dev_pct: num(t.audit?.devBalancePercentage), top10_pct: num(t.audit?.topHoldersPercentage), devMints: num(t.audit?.devMints), devMigrations: num(t.audit?.devMigrations),
     mintRenounced: t.audit?.mintAuthorityDisabled ?? null, freezeRenounced: t.audit?.freezeAuthorityDisabled ?? null,
     socials: { twitter: t.twitter, website: t.website, telegram: t.telegram, instagram: t.instagram },
-    curve, risk, flags, stage,
+    curve, risk: finalRisk, flags: finalFlags, stage,
   };
 }
 
@@ -778,7 +791,11 @@ function buildCatalogSnap(): CatalogSnap {
 
   for (const r of trending) trendingList.push(put(shape(r, reg.get(r.id)?.curve ?? null, now)));
   for (const r of traded) tradedList.push(put(shape(r, reg.get(r.id)?.curve ?? null, now)));
-  for (const r of verified) verifiedList.push(put(shape(r, reg.get(r.id)?.curve ?? null, now)));
+  for (const r of verified) {
+    const v24 = (r.stats24h?.buyVolume || 0) + (r.stats24h?.sellVolume || 0);
+    if ((r.liquidity ?? 0) < 100 && v24 < 25) continue;
+    verifiedList.push(put(shape(r, reg.get(r.id)?.curve ?? null, now)));
+  }
 
   let launched1h = 0, graduated1h = 0, clean = 0;
   const pads = new Map<string, number>();
