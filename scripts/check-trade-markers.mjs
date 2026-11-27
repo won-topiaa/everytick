@@ -27,7 +27,7 @@ const results = [];
 try {
   for (const kind of ["compact", "mobile", "large"]) {
     const mobile = kind === "mobile", viewport = mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 };
-    const context = await browser.newContext({ viewport, hasTouch: mobile, isMobile: mobile, deviceScaleFactor: 1, serviceWorkers: "block" });
+    const context = await browser.newContext({ viewport, hasTouch: mobile, isMobile: mobile, deviceScaleFactor: 2, serviceWorkers: "block" });
     await context.addInitScript(({ kind, now, mobile }) => {
       if (mobile) Object.defineProperty(document, "fullscreenEnabled", { value: false });
       const ws = { id: "ws-markers", name: "Trading", template: "os-trade", links: { a: "BTC", b: "BTC", c: "BTC", d: "BTC" }, createdAt: now * 1000, updatedAt: now * 1000,
@@ -71,7 +71,18 @@ try {
           ringOverlapArea: rings.reduce((sum, a, i) => sum + rings.slice(i + 1).reduce((s, b) => s + overlapArea(a, b), 0), 0),
           labelOverlaps: labels.reduce((sum, a, i) => sum + labels.slice(i + 1).filter(b => hit(a, b)).length + rings.filter(b => hit(a, b)).length, 0) };
       });
-      await chart.screenshot({ path: path.join(out, kind + "-" + stage + ".png"), animations: "disabled" });
+      // A fullscreen chart is larger than the panel's element box, so capture the page there.
+      const shot = (name, clip) => stage === "fullscreen" || clip
+        ? page.screenshot({ path: path.join(out, name), animations: "disabled", clip })
+        : chart.screenshot({ path: path.join(out, name), animations: "disabled" });
+      await shot(kind + "-" + stage + ".png");
+      const parts = [...metrics.rings, ...metrics.labels];
+      const x0 = Math.min(...parts.map(r => r.x)) - 36, y0 = Math.min(...parts.map(r => r.y)) - 36;
+      const x1 = Math.max(...parts.map(r => r.x + r.width)) + 36, y1 = Math.max(...parts.map(r => r.y + r.height)) + 36;
+      const vp = page.viewportSize();
+      const clip = { x: Math.max(0, x0), y: Math.max(0, y0) };
+      Object.assign(clip, { width: Math.min(vp.width, x1) - clip.x, height: Math.min(vp.height, y1) - clip.y });
+      await shot(kind + "-" + stage + "-cluster.png", clip);
       results.push({ kind, stage, ...metrics });
       assert.ok(metrics.rings.length >= 2, "fixture must contain dense opposing marks");
       assert.ok(metrics.labels.length > 0, "amounts remain visible");
@@ -109,7 +120,7 @@ try {
       }
       assert.equal(await buttons.nth(top).getAttribute("aria-pressed"), "true");
       await chart.getByRole("tooltip").waitFor();
-      await chart.screenshot({ path: path.join(out, kind + "-" + stage + "-inspect.png"), animations: "disabled" });
+      await shot(kind + "-" + stage + "-inspect.png");
       await page.mouse.click(2, 2);
       await chart.getByRole("tooltip").waitFor({ state: "detached" });
     }
@@ -132,5 +143,6 @@ try {
     assert.deepEqual(restored.labels.map(l => l.text), panel.labels.map(l => l.text));
   }
   await writeFile(path.join(out, "metrics.json"), JSON.stringify(results, null, 2));
-  console.log(JSON.stringify(results.map(({ kind, stage, rings, labels, ringOverlaps, labelOverlaps }) => ({ kind, stage, diameters: [...new Set(rings.map(r => r.width))], amounts: labels.map(l => l.text), ringOverlaps, labelOverlaps })), null, 2));
+  console.log(JSON.stringify(results.map(({ kind, stage, plot, scale, rings, labels, ringOverlaps, ringOverlapArea, labelOverlaps }) => ({ kind, stage, plot: [Math.round(plot.width), Math.round(plot.height)], scale,
+    diameters: [...new Set(rings.map(r => r.width))], rings: rings.length, amounts: labels.map(l => l.text), ringOverlaps, ringOverlapArea: Math.round(ringOverlapArea), labelOverlaps })), null, 2));
 } finally { await browser.close(); }
