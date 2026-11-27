@@ -16,11 +16,15 @@
 - Measured ring overlaps: desktop compact panel 3 -> 0; mobile panel 6 -> 0; all nine final views
   have zero ring or label overlaps and at least 6px measured wick clearance.
 - Keyboard focus, arrow navigation, pointer/touch details, execution prices, compact scaling and
-  fullscreen restoration passed. No implementation work remains; this change is not deployed.
+  fullscreen restoration passed. No implementation work remains.
+- Deployment (user-requested): merged internal main `9b35d11` (backend ops, no chart overlap) into the
+  branch, then canonical push + guarded Frankfurt/Tokyo deploy of this branch tip. Verify the live
+  commit with the deploy status check; 1,189 tests, tsc and build passed after the merge.
 - Evidence: session files `marker-candle-baseline/` and `marker-candle-fixed/` contain screenshots and
   `metrics.json`. Reproduce using the command below; its fixtures never contact trading services.
 - Backup policy for this task: update this handoff and normally push meaningful commits to the
-  existing GitHub feature branch. No GitHub main/force push/PR, internal canonical push, or deployment.
+  existing GitHub feature branch. No GitHub main/force push/PR. Internal canonical push and deployment
+  only on an explicit user request (granted for this marker change).
 
 ```sh
 node --experimental-strip-types scripts/check-trade-markers.mjs http://127.0.0.1:3100 OUTPUT_DIR
