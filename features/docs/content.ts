@@ -269,8 +269,11 @@ export const DOCS: DocGroup[] = [
       { id: "use", title: "Using the chart", body: [
         { list: [
           "Timeframes: 1s, 15s, 1m, 5m, 15m, 1H, 4H, 1D.",
-          "Drawing tools down the left side: trend line, ray, extended line, horizontal and vertical lines, rectangle, ellipse, arrow, text, Fibonacci retracement and measure. They stay with the market.",
+          "Drawing tools down the left side: trend line, ray, extended line, horizontal and vertical lines, rectangle, ellipse, arrow, Path, text, Fibonacci retracement and measure. They stay with the market.",
           "Indicators (SMA, EMA, WMA, Bollinger Bands, VWAP, RSI, MACD, ATR, Stochastic, OBV, CCI, ROC) are behind **fx**; a log scale beside it.",
+          "Drag empty price space with the mouse or one finger to move time and price together. The crosshair stays over the chart and drawings; selected drawings remain editable. Moving vertically keeps the price scale fixed; double-click the price axis to auto-fit it again.",
+          "With separate indicator panes on, double-click or double-tap empty price space to maximize the price pane with its overlays. Repeat to restore volume, indicator and comparison panes. Your timeframe, indicators and drawings stay unchanged.",
+          "**Path**, beside Arrow in Shapes, joins up to 100 points, with an arrow at the end. Click or tap each corner; press the last corner again, Enter or **Finish** to end. Escape cancels. Select the path to move it, edit its corners, color or width, copy or delete it. Path alerts are not supported because a path can cross the same time more than once.",
           "**Magnet** snaps a drawing to the candles, **Stay** keeps the tool after a drawing, and drawings can be locked, hidden, undone and saved as an image.",
           "Liquidation clusters above and below the price are marked with their size.",
         ] },
