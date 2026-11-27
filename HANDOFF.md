@@ -4,8 +4,11 @@
   release 20261127144804. Current branch tip: run `git rev-parse HEAD`.
 - Current task (base `83ddbb4`): the owner asked for a gentler price-axis (right axis) drag again: the same drag
   distance must change the price range less. No amount was given; it was measured before and after (below).
-- Status: implemented and verified locally, pushed to this GitHub branch only. **Not deployed**: no internal canonical
-  push and no Frankfurt/Tokyo deploy yet; do that only on an explicit owner request (guarded wrapper, see below).
+- Status: implemented (`b29612c`) and verified locally. Deployment requested by the owner on 28 Nov 2026: internal
+  main had moved to `1efbfc8` (everytick-ops: CEX/predict/stocks server and order-execution changes, no chart or
+  deploy files, not yet live), so it was merged into this branch (not rebased; 1,195 tests, tsc and build pass after
+  the merge), then this branch tip was pushed to canonical and deployed with the guarded wrapper to Frankfurt +
+  Tokyo. That deploy therefore also shipped `1efbfc8`. Check the live commit with `bash deploy/et-git.sh status`.
 - Earlier tasks on this branch (trade markers outside candle wicks `1a824eb`, channel/rectangle fill drag `869b49e`)
   are complete and live; their notes and checks are in this file at `83ddbb4`.
 
