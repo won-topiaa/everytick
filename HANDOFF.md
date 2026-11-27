@@ -1,7 +1,8 @@
 # Chart interaction handoff
 
 - Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`; base: `1ca2229`.
-- Current commit: run `git rev-parse HEAD` (this note is committed with the change).
+- Implementation commit: `869b49e0cc1cd3ea64b8742fffd66b6c2ea59213`.
+- Current branch tip: run `git rev-parse HEAD` (handoff-only commits may follow the implementation).
 - Status: the channel and rectangle fill-drag fix is complete; no implementation work remains.
 
 The renderer now picks parallel-channel lines, including the dashed middle line, and rectangle borders or
