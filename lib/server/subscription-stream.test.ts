@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resetSseMetricsForTests, sseMetrics, sseStream, subscriptionStream } from "./subscription-stream.ts";
+import { closeAllSseStreams, resetSseMetricsForTests, sseMetrics, sseStream, subscriptionStream } from "./subscription-stream.ts";
 
 for (const action of ["abort", "cancel"]) {
   test("release a stream once on " + action, async () => {
@@ -96,4 +96,20 @@ test("sseStream evicts a permanently stalled slow client and unsubscribes once",
   const reader = stream.getReader();
   await reader.read();
   assert.equal((await reader.read()).done, true);
+});
+
+
+test("closeAllSseStreams cleanly closes open streams and unsubscribes on shutdown", async () => {
+  resetSseMetricsForTests();
+  const ac = new AbortController();
+  let unsubCount = 0;
+  const stream = sseStream(ac.signal, () => () => { unsubCount += 1; });
+  const reader = stream.getReader();
+  assert.equal(sseMetrics().activeStreams, 1);
+  const closed = closeAllSseStreams();
+  assert.equal(closed, 1);
+  assert.equal(unsubCount, 1);
+  assert.equal(sseMetrics().activeStreams, 0);
+  const next = await reader.read();
+  assert.equal(next.done, true);
 });

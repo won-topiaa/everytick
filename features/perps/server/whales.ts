@@ -302,6 +302,7 @@ export class WhaleWatch {
     const perAuthority = new Map<string, { collateral: number; positions: WhalePosition[] }>();
     const viaApi = new Set<string>();
     for (let i = 0; i < keys.length; i++) {
+      if ((i & 63) === 63) await new Promise<void>((r) => setImmediate(r));
       const buf = data[i];
       if (!buf) continue;
       let tr: ReturnType<typeof decodeTrader>;

@@ -43,7 +43,21 @@ export interface SseMetrics {
   slowClientDisconnects: number;
 }
 
-const g = globalThis as unknown as { __etSseMetrics?: SseMetrics };
+const g = globalThis as unknown as { __etSseMetrics?: SseMetrics; __etSseClosers?: Set<() => void> };
+function closersStore(): Set<() => void> {
+  if (!g.__etSseClosers) g.__etSseClosers = new Set();
+  return g.__etSseClosers;
+}
+/** Cleanly close every active SSE stream (used during graceful SIGTERM shutdown so clients reconnect via Last-Event-ID). */
+export function closeAllSseStreams(): number {
+  const set = closersStore();
+  const list = [...set];
+  set.clear();
+  for (const fn of list) {
+    try { fn(); } catch { /* ignore */ }
+  }
+  return list.length;
+}
 function metricsStore(): SseMetrics {
   if (!g.__etSseMetrics) {
     g.__etSseMetrics = {
@@ -154,9 +168,11 @@ export function sseStream(
         }
       };
 
+      let registeredCloser: (() => void) | null = null;
       const release = () => {
         if (closed) return;
         closed = true;
+        if (registeredCloser) { closersStore().delete(registeredCloser); registeredCloser = null; }
         clearDrain();
         conflated.clear();
         m.activeStreams = Math.max(0, m.activeStreams - 1);
@@ -170,6 +186,8 @@ export function sseStream(
         release();
         try { controller.close(); } catch { /* already closed */ }
       };
+      registeredCloser = close;
+      closersStore().add(close);
 
       const flushConflated = () => {
         if (closed || !conflated.size) return;
