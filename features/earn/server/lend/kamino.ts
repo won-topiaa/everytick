@@ -116,8 +116,35 @@ export async function lendBuild(r: LendRequest): Promise<LendBuilt> {
   return { tx: got.transaction, summary: `${vault && r.action === "deposit" ? "Deposit" : ACTION_LABEL[r.action]} ${amount} ${reserve ? reserve.symbol : vault!.symbol}${vault ? " in " + what : ""}` };
 }
 
-export function readObligations(wallet: string) {
-  return call<Record<string, unknown>[]>(`/kamino-market/${KAMINO_MAIN}/users/${wallet}/obligations`);
+const marketReserveCache = new Map<string, { at: number; reserves: LendReserve[] }>();
+
+/** Fetches and caches reserves for any Kamino KLend market (Main, Altcoins, xStocks) for 60s. */
+export async function fetchKaminoMarketReserves(market: string, minSuppliedUsd = 25_000): Promise<LendReserve[]> {
+  const hit = marketReserveCache.get(market);
+  if (hit && Date.now() - hit.at < 60_000) return hit.reserves;
+  const res = await call<Record<string, unknown>[]>(`/kamino-market/${market}/reserves/metrics`);
+  const reserves: LendReserve[] = res
+    .map((r) => ({
+      kind: "reserve" as const,
+      id: String(r.reserve),
+      market,
+      symbol: String(r.liquidityToken || "?"),
+      mint: String(r.liquidityTokenMint || ""),
+      supplyApy: num(r.supplyApy),
+      borrowApy: num(r.borrowApy),
+      maxLtv: num(r.maxLtv),
+      unitPriceUsd: num(r.totalSupply) > 0 ? num(r.totalSupplyUsd) / num(r.totalSupply) : undefined,
+      suppliedUsd: num(r.totalSupplyUsd),
+      borrowedUsd: num(r.totalBorrowUsd),
+    }))
+    .filter((r) => r.suppliedUsd >= minSuppliedUsd)
+    .sort((a, b) => b.suppliedUsd - a.suppliedUsd);
+  marketReserveCache.set(market, { at: Date.now(), reserves });
+  return reserves;
+}
+
+export function readObligations(wallet: string, market = KAMINO_MAIN) {
+  return call<Record<string, unknown>[]>(`/kamino-market/${market}/users/${wallet}/obligations`);
 }
 
 /** Direct obligations only. Vault receipts live in the owner's token accounts. */

@@ -3,6 +3,78 @@ import { COMPUTE_BUDGET, KLEND, MAX_UNITS } from "./combo.ts";
 
 export const KAMINO_MAIN_MARKET = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF";
 export const KAMINO_MAIN_LUT = "FGMSBiyVE8TvZcdQnZETAAKw28tkQJ2ccZy6pyp95URb";
+
+/**
+ * Verified Kamino KLend V2 markets with active USDC collateral (maxLtv > 0), enabling 1-TX atomic Long & Short
+ * across our supported 110+ Perp & Tokenized Equities universe (no unverified/long-tail memecoin pools).
+ */
+export interface KaminoAtomicMarketConfig {
+  id: string;
+  name: string;
+  lut: string;
+  usdcReserve: string;
+}
+
+export const KAMINO_ATOMIC_MARKETS: readonly KaminoAtomicMarketConfig[] = [
+  {
+    id: KAMINO_MAIN_MARKET,
+    name: "Main",
+    lut: KAMINO_MAIN_LUT,
+    usdcReserve: "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+  },
+  {
+    id: "ByYiZxp8QrdN9qbdtaAiePN8AAr3qvTPppNJDpf5DVJ5",
+    name: "Altcoins",
+    lut: "x2uEQSaqrZs5UnyXjiNktRhrAy6iNFeSKai9VNYFFuy",
+    usdcReserve: "9TD2TSv4pENb8VwfbVYg25jvym7HN6iuAR6pFNSrKjqQ",
+  },
+  {
+    id: "5wJeMrUYECGq41fxRESKALVcHnNX26TAWy4W98yULsua",
+    name: "xStocks",
+    lut: "8ofreL6hKfEet1DnhHVGvCTnSdz4pg85PpbuCUHnEcKm",
+    usdcReserve: "97zoywd8mPZsGTg8q1wdD2Wgkdrs2tqusp1Qqcxbyj7E",
+  },
+] as const;
+
+export const KAMINO_LUT_BY_MARKET: Record<string, string> = Object.fromEntries(
+  KAMINO_ATOMIC_MARKETS.map((m) => [m.id, m.lut]),
+);
+
+const ATOMIC_PERP_ALIAS: Record<string, string> = {
+  CBBTC: "BTC",
+  WBTC: "BTC",
+  XBTC: "BTC",
+  FBTC: "BTC",
+  WETH: "ETH",
+  ETH: "ETH",
+  SOL: "SOL",
+  JITOSOL: "JITOSOL",
+  JUPSOL: "JUPSOL",
+  MSOL: "MSOL",
+  BONK: "BONK",
+  WIF: "WIF",
+  PENGU: "PENGU",
+  POPCAT: "POPCAT",
+  JUP: "JUP",
+  NVDAX: "NVDA",
+  TSLAX: "TSLA",
+  SPYX: "SPY",
+  QQQX: "QQQ",
+  GOOGLX: "GOOGL",
+  AAPLX: "AAPL",
+  MSTRX: "MSTR",
+  HOODX: "HOOD",
+  CRCLX: "CRCL",
+};
+
+/** Maps a Kamino reserve ticker to its canonical Perp/Stock symbol (strictly verified mappings). */
+export function canonicalAtomicPerpSymbol(symbol: string): string {
+  const up = symbol.trim().toUpperCase();
+  if (ATOMIC_PERP_ALIAS[up]) return ATOMIC_PERP_ALIAS[up];
+  if (up.endsWith("X") && up.length >= 4 && /^[A-Z]+X$/.test(up)) return up.slice(0, -1);
+  return up;
+}
+
 export const KAMINO_FARMS = "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr";
 export const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 export const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
@@ -668,6 +740,12 @@ export function auditAtomicMultiplyTx(opts: {
       const lamports = readU64LE(ix.data, 4);
       if (lamports > 500_000_000n) {
         issues.push(`excessive SOL transfer (${lamports} lamports) at ix ${i}`);
+      }
+    }
+    if (prog === TOKEN_PROGRAM && ix.data.length === 9 && ix.data[0] === 3) {
+      const atoms = readU64LE(ix.data, 1);
+      if (atoms > 250_000_000n) {
+        issues.push(`excessive direct SPL token transfer (${atoms} atoms) at ix ${i}`);
       }
     }
     if (prog === COMPUTE_BUDGET) {

@@ -13,11 +13,15 @@ import { lookupTables, quote, toInstruction, type Quote } from "@/features/spot/
 import { COMPUTE_BUDGET, MAX_UNITS } from "../model/combo";
 import {
   ATA_PROGRAM,
+  KAMINO_ATOMIC_MARKETS,
+  KAMINO_LUT_BY_MARKET,
   KAMINO_MAIN_LUT,
-  KAMINO_MAIN_MARKET,
+  TOKEN_PROGRAM,
   auditAtomicMultiplyTx,
+  canonicalAtomicPerpSymbol,
   computeMultiplyPlan,
   decodeReserveAccount,
+  deriveAta,
   deriveKaminoPdas,
   ixBorrowV2,
   ixCreateAtaIdempotent,
@@ -34,12 +38,67 @@ import {
   maxSafeLeverageFor,
   scaledFeeAtoms,
   type DecodedReserve,
+  type KaminoAtomicMarketConfig,
 } from "../model/flashmultiply";
-import { lendBook, readObligations } from "./lend/kamino";
-import { venueFee, venueFeeIx } from "@/features/perps/server/venuetrade/fee";
+import { fetchKaminoMarketReserves, readObligations } from "./lend/kamino";
+import { VENUE_FEE_BPS, venueFee, venueFeeIx } from "@/features/perps/server/venuetrade/fee";
+import { live } from "@/features/perps/server/live";
+import type { LendReserve } from "../model/lend";
 
 export const KAMINO_USDC_RESERVE = "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59";
 const PROP_AMM_RE = /humidifi|solfi|zerofi|obric|tessera|bisonfi|lifinity|goonfi|alphaq/i;
+const STABLE_RE = /^(USDC|USDT|USDG|PYUSD|USDS|FDUSD|USD1|CASH|EURC|SUSD|UXD)$/i;
+const TREASURY_ADDR = (process.env.SWAP_TREASURY_PUBKEY || process.env.EVERYTICK_BUILDER_PUBKEY || "").trim();
+const VALID_PK = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const TOKEN_PK = new PublicKey(TOKEN_PROGRAM);
+
+// Canonical symbols supported across our 110+ Perp / Tokenized Equities desk (Phoenix + Jupiter + GMX + xStocks).
+// Strictly excludes unverified/long-tail memecoins.
+const SUPPORTED_EXT_PERP_SYMBOLS = new Set([
+  "BTC", "ETH", "SOL", "JUP", "JTO", "BONK", "WIF", "PENGU", "POPCAT",
+  "JITOSOL", "JUPSOL", "MSOL",
+  "NVDA", "TSLA", "SPY", "QQQ", "GOOGL", "AAPL", "MSTR", "HOOD", "CRCL",
+]);
+
+let cachedTreasuryUsdcAta: { checkedAt: number; exists: boolean; ata: PublicKey | null } | null = null;
+async function getTreasuryUsdcAta(): Promise<PublicKey | null> {
+  if (!VALID_PK.test(TREASURY_ADDR)) return null;
+  if (cachedTreasuryUsdcAta && Date.now() - cachedTreasuryUsdcAta.checkedAt < 300_000) {
+    return cachedTreasuryUsdcAta.exists ? cachedTreasuryUsdcAta.ata : null;
+  }
+  const ata = deriveAta(TREASURY_ADDR, USDC, TOKEN_PROGRAM);
+  const info = await rpc<{ value: unknown | null }>("getAccountInfo", [ata.toBase58(), { encoding: "base64", commitment: "confirmed" }], 3000).catch(() => null);
+  const exists = info?.value != null;
+  cachedTreasuryUsdcAta = { checkedAt: Date.now(), exists, ata };
+  return exists ? ata : null;
+}
+
+function splUsdcFeeIx(sourceAta: PublicKey, destAta: PublicKey, owner: PublicKey, atoms: bigint): TransactionInstruction {
+  const data = Buffer.alloc(9);
+  data[0] = 3;
+  data.writeBigUInt64LE(atoms, 1);
+  return new TransactionInstruction({
+    programId: TOKEN_PK,
+    keys: [
+      { pubkey: sourceAta, isSigner: false, isWritable: true },
+      { pubkey: destAta, isSigner: false, isWritable: true },
+      { pubkey: owner, isSigner: true, isWritable: false },
+    ],
+    data,
+  });
+}
+
+async function allAtomicReserves(): Promise<{ cfg: KaminoAtomicMarketConfig; reserves: LendReserve[] }[]> {
+  const settled = await Promise.allSettled(
+    KAMINO_ATOMIC_MARKETS.map(async (cfg) => ({
+      cfg,
+      reserves: await fetchKaminoMarketReserves(cfg.id, 25_000),
+    })),
+  );
+  return settled
+    .filter((s): s is PromiseFulfilledResult<{ cfg: KaminoAtomicMarketConfig; reserves: LendReserve[] }> => s.status === "fulfilled")
+    .map((s) => s.value);
+}
 
 function isJupHost(u: string) { try { const h = new URL(u).hostname; return h === "jup.ag" || h.endsWith(".jup.ag"); } catch { return false; } }
 const SWAP_ROUTERS = (process.env.JUP_SWAP_URLS || process.env.JUP_SWAP_URL || JUP_HOST + "/swap/v1")
@@ -122,6 +181,11 @@ export async function getDecodedReserves(pubkeys: string[]): Promise<Map<string,
 
 export interface AtomicMultiplyMarket {
   symbol: string;
+  perpSymbol: string;
+  market: string;
+  marketName: string;
+  lut: string;
+  usdcReserveId: string;
   reserveId: string;
   mint: string;
   priceUsd: number;
@@ -129,55 +193,102 @@ export interface AtomicMultiplyMarket {
   liqThresholdPct: number;
   maxLongLeverage: number;
   maxShortLeverage: number;
+  canLong: boolean;
+  canShort: boolean;
   supplyApy: number;
   borrowApy: number;
   usdcSupplyApy: number;
   usdcBorrowApy: number;
   suppliedUsd: number;
+  availBorrowUsd: number;
   flashFeeBps: number;
+  feeBps: number;
 }
 
 export async function listAtomicMultiplyMarkets(): Promise<AtomicMultiplyMarket[]> {
-  const book = await lendBook();
-  const usdc = book.reserves.find((r) => r.id === KAMINO_USDC_RESERVE)
-    || book.reserves.find((r) => r.mint === USDC && r.suppliedUsd > 10_000_000);
-  if (!usdc) return [];
+  const groups = await allAtomicReserves();
+  if (!groups.length) return [];
 
-  // Primary volatile & LST collateral assets with deep Kamino liquidity + Prop-AMM spot depth
-  const wanted = book.reserves
-    .filter((r) =>
-      r.mint !== USDC
-      && r.suppliedUsd >= 8_000_000
-      && r.maxLtv >= 0.60
-      && r.unitPriceUsd != null
-      && r.unitPriceUsd > 0
-      && !/USD|PYUSD|USDT|USDS|EUR/i.test(r.symbol),
-    )
-    .slice(0, 8);
+  // Restrict strictly to our supported 110+ Perp / Tokenized Equities universe (never unverified/new memecoins).
+  const supported = new Set<string>(SUPPORTED_EXT_PERP_SYMBOLS);
+  for (const [sym] of live().markets) {
+    if (sym) supported.add(sym.toUpperCase());
+  }
 
-  const decoded = await getDecodedReserves([usdc.id, ...wanted.map((w) => w.id)]);
-  const usdcDec = decoded.get(usdc.id)!;
+  const candidates: { cfg: KaminoAtomicMarketConfig; usdc: LendReserve; r: LendReserve; perpSymbol: string; availBorrowUsd: number }[] = [];
+  const decodeIds: string[] = [];
 
-  return wanted.map((r) => {
-    const dec = decoded.get(r.id)!;
+  for (const { cfg, reserves } of groups) {
+    const usdc = reserves.find((r) => r.id === cfg.usdcReserve)
+      || reserves.find((r) => r.mint === USDC && r.suppliedUsd >= 100_000);
+    if (!usdc) continue;
+    decodeIds.push(usdc.id);
+
+    for (const r of reserves) {
+      if (r.mint === USDC || STABLE_RE.test(r.symbol)) continue;
+      if (!(r.unitPriceUsd && r.unitPriceUsd > 0)) continue;
+      const availBorrowUsd = Math.max(0, r.suppliedUsd - r.borrowedUsd);
+      if (r.suppliedUsd < 40_000 || availBorrowUsd < 25_000) continue;
+      const perpSymbol = canonicalAtomicPerpSymbol(r.symbol);
+      const up = r.symbol.toUpperCase();
+      if (!supported.has(up) && !supported.has(perpSymbol)) continue;
+      candidates.push({ cfg, usdc, r, perpSymbol, availBorrowUsd });
+      decodeIds.push(r.id);
+    }
+  }
+
+  if (!candidates.length) return [];
+  const decoded = await getDecodedReserves(decodeIds);
+  const byMint = new Map<string, AtomicMultiplyMarket>();
+
+  for (const { cfg, usdc, r, perpSymbol, availBorrowUsd } of candidates) {
+    const dec = decoded.get(r.id);
+    const usdcDec = decoded.get(usdc.id);
+    if (!dec || !usdcDec) continue;
+
+    const usdcAvail = Math.max(0, usdc.suppliedUsd - usdc.borrowedUsd);
+    const canLong = dec.loanToValuePct >= 30 && usdcAvail >= 10_000;
+    const canShort = usdcDec.loanToValuePct >= 50 && availBorrowUsd >= 25_000;
+    if (!canLong && !canShort) continue;
+
+    const maxLongLeverage = canLong ? maxSafeLeverageFor(dec.loanToValuePct, "long", usdcDec.borrowFactorPct) : 0;
+    const maxShortLeverage = canShort ? maxSafeLeverageFor(usdcDec.loanToValuePct, "short", dec.borrowFactorPct) : 0;
+    if (maxLongLeverage < 1.2 && maxShortLeverage < 1.2) continue;
+
     const flashFeeBps = Number((dec.flashLoanFeeSf * 100_000n) / (1n << 60n)) / 10;
-    return {
+    const row: AtomicMultiplyMarket = {
       symbol: r.symbol,
+      perpSymbol,
+      market: cfg.id,
+      marketName: cfg.name,
+      lut: cfg.lut,
+      usdcReserveId: usdc.id,
       reserveId: r.id,
       mint: r.mint,
       priceUsd: r.unitPriceUsd!,
       maxLtvPct: dec.loanToValuePct,
       liqThresholdPct: dec.liquidationThresholdPct,
-      maxLongLeverage: maxSafeLeverageFor(dec.loanToValuePct, "long", usdcDec.borrowFactorPct),
-      maxShortLeverage: maxSafeLeverageFor(usdcDec.loanToValuePct, "short", dec.borrowFactorPct),
+      maxLongLeverage,
+      maxShortLeverage,
+      canLong: canLong && maxLongLeverage >= 1.2,
+      canShort: canShort && maxShortLeverage >= 1.2,
       supplyApy: r.supplyApy,
       borrowApy: r.borrowApy,
       usdcSupplyApy: usdc.supplyApy,
       usdcBorrowApy: usdc.borrowApy,
       suppliedUsd: r.suppliedUsd,
+      availBorrowUsd,
       flashFeeBps,
+      feeBps: VENUE_FEE_BPS,
     };
-  });
+
+    const prev = byMint.get(r.mint);
+    if (!prev || row.availBorrowUsd > prev.availBorrowUsd) {
+      byMint.set(r.mint, row);
+    }
+  }
+
+  return [...byMint.values()].sort((a, b) => b.suppliedUsd - a.suppliedUsd);
 }
 
 function routeSummary(q: Quote): { label: string; isPropAmm: boolean } {
@@ -253,23 +364,45 @@ interface CandidateEval {
  */
 export async function buildAtomicMultiply(req: AtomicMultiplyBuildRequest): Promise<AtomicMultiplyBuildResult | { ok: false; code: string; message: string; auditIssues?: string[] }> {
   const slippageBps = Math.max(10, Math.min(250, Math.round(req.slippageBps ?? 50)));
-  const book = await lendBook();
-  const assetMeta = book.reserves.find((r) => r.id === req.reserveId);
-  const usdcMeta = book.reserves.find((r) => r.id === KAMINO_USDC_RESERVE)
-    || book.reserves.find((r) => r.mint === USDC && r.suppliedUsd > 10_000_000);
-  if (!assetMeta || !usdcMeta || !assetMeta.unitPriceUsd) {
-    return { ok: false, code: "unknown-market", message: "Selected Kamino reserve is unavailable." };
+  const groups = await allAtomicReserves();
+  let assetMeta: LendReserve | undefined;
+  let usdcMeta: LendReserve | undefined;
+  let marketCfg: KaminoAtomicMarketConfig | undefined;
+  let solReservePrice: number | null = null;
+
+  for (const g of groups) {
+    if (solReservePrice == null) {
+      const solR = g.reserves.find((r) => r.symbol === "SOL" && (r.unitPriceUsd ?? 0) > 0);
+      if (solR?.unitPriceUsd) solReservePrice = solR.unitPriceUsd;
+    }
+    const hit = g.reserves.find((r) => r.id === req.reserveId);
+    if (hit) {
+      assetMeta = hit;
+      marketCfg = g.cfg;
+      usdcMeta = g.reserves.find((r) => r.id === g.cfg.usdcReserve)
+        || g.reserves.find((r) => r.mint === USDC && r.suppliedUsd >= 100_000);
+    }
+  }
+  if (!assetMeta || !usdcMeta || !marketCfg || !assetMeta.unitPriceUsd) {
+    return { ok: false, code: "unknown-market", message: "Selected margin reserve is unavailable." };
   }
 
   const decodedMap = await getDecodedReserves([assetMeta.id, usdcMeta.id]);
   const assetRes = decodedMap.get(assetMeta.id)!;
   const usdcRes = decodedMap.get(usdcMeta.id)!;
+  if (assetRes.lendingMarket !== usdcRes.lendingMarket || assetRes.lendingMarket !== marketCfg.id) {
+    return { ok: false, code: "market-mismatch", message: "Reserve lending market mismatch." };
+  }
 
   const isLong = req.side === "long";
   const collRes = isLong ? assetRes : usdcRes;
   const debtRes = isLong ? usdcRes : assetRes;
   const collMeta = isLong ? assetMeta : usdcMeta;
   const debtMeta = isLong ? usdcMeta : assetMeta;
+
+  if (!isLong && assetMeta.suppliedUsd - assetMeta.borrowedUsd < req.marginUsd * req.leverage) {
+    return { ok: false, code: "low-liquidity", message: `Insufficient borrowable liquidity for ${assetMeta.symbol} short right now.` };
+  }
 
   const plan = computeMultiplyPlan({
     side: req.side,
@@ -289,9 +422,9 @@ export async function buildAtomicMultiply(req: AtomicMultiplyBuildRequest): Prom
   });
   if (!plan.ok) return { ok: false, code: "unsafe-plan", message: plan.message };
 
-  const pdas = deriveKaminoPdas(req.wallet, KAMINO_MAIN_MARKET, collRes, debtRes);
+  const pdas = deriveKaminoPdas(req.wallet, marketCfg.id, collRes, debtRes);
   const ownerPk = new PublicKey(req.wallet);
-  const marketPk = new PublicKey(KAMINO_MAIN_MARKET);
+  const marketPk = new PublicKey(marketCfg.id);
 
   // Batch-read all account existence + existing obligation reserves in parallel
   const checkKeys = [
@@ -303,14 +436,14 @@ export async function buildAtomicMultiply(req: AtomicMultiplyBuildRequest): Prom
     ...(pdas.debtFarmUser ? [pdas.debtFarmUser.toBase58()] : []),
   ];
 
-  const [acctInfoRes, obligations, bh, solBalRes] = await Promise.all([
+  const [acctInfoRes, obligations, bh, solBalRes, treasuryUsdcAta] = await Promise.all([
     rpc<{ value: (unknown | null)[] }>("getMultipleAccounts", [checkKeys, { encoding: "base64", commitment: "confirmed" }], 5000),
-    readObligations(req.wallet).catch(() => [] as Record<string, unknown>[]),
+    readObligations(req.wallet, marketCfg.id).catch(() => [] as Record<string, unknown>[]),
     rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }], 5000),
     rpc<{ value: number }>("getBalance", [req.wallet, { commitment: "confirmed" }], 4000).catch(() => null),
+    getTreasuryUsdcAta(),
   ]);
 
-  const solReservePrice = book.reserves.find((r) => r.symbol === "SOL" && (r.unitPriceUsd ?? 0) > 0)?.unitPriceUsd ?? null;
   const userSolLamports = Number(solBalRes?.value ?? 0);
   const rawPlatFee = venueFee(plan.notionalUsd, solReservePrice);
   const exists = (idx: number) => acctInfoRes?.value?.[idx] != null;
@@ -321,9 +454,22 @@ export async function buildAtomicMultiply(req: AtomicMultiplyBuildRequest): Prom
   let cursor = 4;
   const hasCollFarm = pdas.collFarmUser ? exists(cursor++) : true;
   const hasDebtFarm = pdas.debtFarmUser ? exists(cursor++) : true;
-  // Collect unified perp platform fee (0.02%) atomically after flashRepay when wallet has sufficient SOL headroom.
+  // Collect unified perp platform fee (0.02% — never 0.70% swap fee) atomically after flashRepay.
+  // Primary: SOL transfer when wallet has SOL headroom; Fallback: USDC SPL transfer from user's USDC ATA.
   const minSolReserve = hasObligation ? 6_000_000 : 32_000_000;
   const platFee = rawPlatFee && userSolLamports >= rawPlatFee.lamports + minSolReserve ? rawPlatFee : null;
+  const usdcFeeUsd = VENUE_FEE_BPS > 0 ? (plan.notionalUsd * VENUE_FEE_BPS) / 10_000 : 0;
+  const usdcFeeAtoms = !platFee && treasuryUsdcAta && usdcFeeUsd >= 0.01
+    ? BigInt(Math.min(250_000_000, Math.floor(usdcFeeUsd * 1e6)))
+    : 0n;
+  const userUsdcAta = isLong ? pdas.debtAta : pdas.collAta;
+  const feeIx: TransactionInstruction | null = platFee
+    ? venueFeeIx(ownerPk, platFee)
+    : usdcFeeAtoms > 0n && treasuryUsdcAta
+      ? splUsdcFeeIx(userUsdcAta, treasuryUsdcAta, ownerPk, usdcFeeAtoms)
+      : null;
+  const appliedFeeUsd = platFee ? platFee.usd : usdcFeeAtoms > 0n ? Number(usdcFeeAtoms) / 1e6 : 0;
+  const appliedFeeBps = feeIx ? VENUE_FEE_BPS : 0;
 
   // Existing obligation deposits/borrows for exact Kamino refreshObligation ordering
   const existingDepReserves: string[] = [];
@@ -439,11 +585,11 @@ export async function buildAtomicMultiply(req: AtomicMultiplyBuildRequest): Prom
           list.push(ixRefreshObligation(marketPk, pdas.obligation, oblAfterDepOrder));
           list.push(ixBorrowV2(ownerPk, pdas.obligation, pdas.lma, debtRes, pdas.debtAta, pdas.debtFarmUser, plan.borrowAtoms));
           list.push(ixFlashRepay(ownerPk, pdas.lma, debtRes, pdas.debtAta, plan.flashBorrowAtoms, borrowIxIndex));
-          if (platFee) list.push(venueFeeIx(ownerPk, platFee));
+          if (feeIx) list.push(feeIx);
           return list;
         };
 
-        const tableAddrs = [...new Set([KAMINO_MAIN_LUT, ...pieces.tables])];
+        const tableAddrs = [...new Set([marketCfg.lut, ...pieces.tables])];
         const alts = await lookupTables(tableAddrs);
         const probeIxs = buildIxs(MAX_UNITS, 25_000);
         const probeMsg = new TransactionMessage({
@@ -553,8 +699,8 @@ export async function buildAtomicMultiply(req: AtomicMultiplyBuildRequest): Prom
       netCarryApy: plan.netCarryApy,
       priceImpactPct: win.priceImpactPct,
       flashFeeUsd,
-      platformFeeUsd: platFee?.usd ?? 0,
-      platformFeeBps: platFee?.bps ?? 0,
+      platformFeeUsd: appliedFeeUsd,
+      platformFeeBps: appliedFeeBps,
     },
     summary: `1-TX Atomic ${plan.leverage.toFixed(1)}× ${plan.side.toUpperCase()} ${assetMeta.symbol} ($${plan.notionalUsd.toFixed(0)}) via ${win.routeLabel} · ${Math.round(win.cuUsed / 1000)}k CU · ${win.bytes}B`,
   };
@@ -570,16 +716,23 @@ export async function buildAtomicUnwind(opts: {
   slippageBps?: number;
 }): Promise<{ ok: true; tx: string; bytes: number; cuUsed: number; cuLimit: number; routeLabel: string; summary: string } | { ok: false; code: string; message: string }> {
   const slippageBps = Math.max(15, Math.min(300, Math.round(opts.slippageBps ?? 75)));
-  const [decodedMap, obligations, bh, book, solBalRes] = await Promise.all([
+  const [decodedMap, bh, groups, solBalRes, treasuryUsdcAta] = await Promise.all([
     getDecodedReserves([opts.collReserveId, opts.debtReserveId]),
-    readObligations(opts.wallet).catch(() => [] as Record<string, unknown>[]),
     rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }], 5000),
-    lendBook().catch(() => null),
+    allAtomicReserves().catch(() => [] as { cfg: KaminoAtomicMarketConfig; reserves: LendReserve[] }[]),
     rpc<{ value: number }>("getBalance", [opts.wallet, { commitment: "confirmed" }], 4000).catch(() => null),
+    getTreasuryUsdcAta(),
   ]);
   const collRes = decodedMap.get(opts.collReserveId);
   const debtRes = decodedMap.get(opts.debtReserveId);
   if (!collRes || !debtRes) return { ok: false, code: "unknown-reserve", message: "Reserve unavailable." };
+  if (collRes.lendingMarket !== debtRes.lendingMarket) {
+    return { ok: false, code: "market-mismatch", message: "Collateral and debt reserves belong to different markets." };
+  }
+  const marketId = collRes.lendingMarket;
+  const marketLut = KAMINO_LUT_BY_MARKET[marketId] || KAMINO_MAIN_LUT;
+  const obligations = await readObligations(opts.wallet, marketId).catch(() => [] as Record<string, unknown>[]);
+  const allReserves = groups.flatMap((g) => g.reserves);
 
   let debtAtoms = 0n;
   let collDepositedAtoms = 0n;
@@ -605,7 +758,7 @@ export async function buildAtomicUnwind(opts: {
     }
   }
   if (debtAtoms <= 0n || collDepositedAtoms <= 0n) {
-    return { ok: false, code: "no-position", message: "No matching leveraged Kamino position found to unwind." };
+    return { ok: false, code: "no-position", message: "No matching leveraged margin position found to unwind." };
   }
 
   // Flash-borrow debt + 0.05% interest buffer (capped by actual debt on repay)
@@ -613,16 +766,16 @@ export async function buildAtomicUnwind(opts: {
   const flashFee = scaledFeeAtoms(flashBorrowAtoms, debtRes.flashLoanFeeSf);
   const needDebtOut = flashBorrowAtoms + flashFee;
 
-  // Estimate ExactIn swap of full collateral -> debt so wallet keeps all net profit in debt token
+  // Estimate ExactIn swap of full collateral -> debt so wallet keeps all net profit in debt token (0% swap fee; unified 0.02% perp fee below)
   const q = await quote(collRes.liquidityMint, debtRes.liquidityMint, collDepositedAtoms.toString(), slippageBps, 20, { noFee: true });
   if (BigInt(q.otherAmountThreshold) < needDebtOut) {
     return { ok: false, code: "underwater", message: "Swap proceeds at max slippage are below debt repayment. Raise slippage slightly or repay manually." };
   }
   const pieces = await jupSwapInstructionsRaw(q, opts.wallet);
 
-  const pdas = deriveKaminoPdas(opts.wallet, KAMINO_MAIN_MARKET, collRes, debtRes);
+  const pdas = deriveKaminoPdas(opts.wallet, marketId, collRes, debtRes);
   const ownerPk = new PublicKey(opts.wallet);
-  const marketPk = new PublicKey(KAMINO_MAIN_MARKET);
+  const marketPk = new PublicKey(marketId);
   const allIds = [...new Set([...depIds, ...borIds])];
   const extraIds = allIds.filter((id) => !decodedMap.has(id));
   if (extraIds.length) {
@@ -632,11 +785,20 @@ export async function buildAtomicUnwind(opts: {
   const refreshIxs = allIds.map((id) => ixRefreshReserve(decodedMap.get(id)!));
   const afterRepayBorrows = borIds.filter((id) => id !== debtRes.pubkey);
   const u64Max = 0xffffffffffffffffn;
-  const solPx = book?.reserves.find((r) => r.symbol === "SOL" && (r.unitPriceUsd ?? 0) > 0)?.unitPriceUsd ?? null;
-  const collPx = book?.reserves.find((r) => r.id === collRes.pubkey)?.unitPriceUsd ?? (collRes.liquidityMint === USDC ? 1 : null);
+  const solPx = allReserves.find((r) => r.symbol === "SOL" && (r.unitPriceUsd ?? 0) > 0)?.unitPriceUsd ?? null;
+  const collPx = allReserves.find((r) => r.id === collRes.pubkey)?.unitPriceUsd ?? (collRes.liquidityMint === USDC ? 1 : null);
   const unwindUsd = collPx ? (Number(collDepositedAtoms) / 10 ** collRes.decimals) * collPx : 0;
   const rawCloseFee = unwindUsd > 0 ? venueFee(unwindUsd, solPx) : null;
   const closeFee = rawCloseFee && Number(solBalRes?.value ?? 0) >= rawCloseFee.lamports + 5_000_000 ? rawCloseFee : null;
+  const closeUsdcFeeUsd = VENUE_FEE_BPS > 0 && unwindUsd > 0 ? (unwindUsd * VENUE_FEE_BPS) / 10_000 : 0;
+  const closeUsdcAtoms = !closeFee && treasuryUsdcAta && debtRes.liquidityMint === USDC && closeUsdcFeeUsd >= 0.01
+    ? BigInt(Math.min(250_000_000, Math.floor(closeUsdcFeeUsd * 1e6)))
+    : 0n;
+  const closeFeeIx = closeFee
+    ? venueFeeIx(ownerPk, closeFee)
+    : closeUsdcAtoms > 0n && treasuryUsdcAta
+      ? splUsdcFeeIx(pdas.debtAta, treasuryUsdcAta, ownerPk, closeUsdcAtoms)
+      : null;
 
   const buildIxs = (cuLimit: number): TransactionInstruction[] => {
     const list: TransactionInstruction[] = [
@@ -653,11 +815,11 @@ export async function buildAtomicUnwind(opts: {
     list.push(ixWithdrawV2(ownerPk, pdas.obligation, pdas.lma, collRes, pdas.collAta, pdas.collFarmUser, u64Max));
     list.push(...pieces.body);
     list.push(ixFlashRepay(ownerPk, pdas.lma, debtRes, pdas.debtAta, flashBorrowAtoms, borrowIxIdx));
-    if (closeFee) list.push(venueFeeIx(ownerPk, closeFee));
+    if (closeFeeIx) list.push(closeFeeIx);
     return list;
   };
 
-  const alts = await lookupTables([...new Set([KAMINO_MAIN_LUT, ...pieces.tables])]);
+  const alts = await lookupTables([...new Set([marketLut, ...pieces.tables])]);
   const probeIxs = buildIxs(MAX_UNITS);
   const probeWire = new VersionedTransaction(new TransactionMessage({ payerKey: ownerPk, recentBlockhash: bh.value.blockhash, instructions: probeIxs }).compileToV0Message(alts)).serialize();
   if (probeWire.length > 1232) return { ok: false, code: "tx-too-large", message: "Atomic unwind route exceeded 1232 bytes. Try again." };
