@@ -1,52 +1,65 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`; base: `1ca2229`.
-- Implementation commit: `869b49e0cc1cd3ea64b8742fffd66b6c2ea59213`.
-- Current branch tip: run `git rev-parse HEAD` (handoff-only commits may follow the implementation).
-- Status: channel/rectangle fill-drag fix is complete and deployed as `e0d558a`.
-- Current task (base `e0d558a`): place sell trade markers above candle highs and buy markers below
-  candle lows, with sell labels above their circles and buy labels below. Keep amount-based sizing,
-  same-side aggregation, opposite-side separation, compact-chart scaling, accessible details,
-  collision avoidance, and exact execution prices in details unchanged.
-- Implemented: candle wick projection, 6px ring clearance, outward-only labels, and same-side merge
-  clearance after radius growth. Execution prices and sizing rules are unchanged.
-- Implementation commit: `1a824eb` (verification/handoff commits follow).
-- Complete: 1,188 tests, `npx tsc --noEmit`, production build, and nine desktop compact/large/mobile
-  panel/fullscreen/restored browser checks passed without browser errors.
-- Measured ring overlaps: desktop compact panel 3 -> 0; mobile panel 6 -> 0; all nine final views
-  have zero ring or label overlaps and at least 6px measured wick clearance.
-- Keyboard focus, arrow navigation, pointer/touch details, execution prices, compact scaling and
-  fullscreen restoration passed. No implementation work remains.
-- Deployment (user-requested): merged internal main `9b35d11` (backend ops, no chart overlap) into the
-  branch, then canonical push + guarded Frankfurt/Tokyo deploy of this branch tip. Verify the live
-  commit with the deploy status check; 1,189 tests, tsc and build passed after the merge.
-- Evidence: session files `marker-candle-baseline/` and `marker-candle-fixed/` contain screenshots and
-  `metrics.json`. Reproduce using the command below; its fixtures never contact trading services.
-- Backup policy for this task: update this handoff and normally push meaningful commits to the
-  existing GitHub feature branch. No GitHub main/force push/PR. Internal canonical push and deployment
-  only on an explicit user request (granted for this marker change).
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (everytick.xyz/os, Frankfurt + Tokyo) is `83ddbb4`,
+  release 20261127144804. Current branch tip: run `git rev-parse HEAD`.
+- Current task (base `83ddbb4`): the owner asked for a gentler price-axis (right axis) drag again: the same drag
+  distance must change the price range less. No amount was given; it was measured before and after (below).
+- Status: implemented and verified locally, pushed to this GitHub branch only. **Not deployed**: no internal canonical
+  push and no Frankfurt/Tokyo deploy yet; do that only on an explicit owner request (guarded wrapper, see below).
+- Earlier tasks on this branch (trade markers outside candle wicks `1a824eb`, channel/rectangle fill drag `869b49e`)
+  are complete and live; their notes and checks are in this file at `83ddbb4`.
 
-```sh
-node --experimental-strip-types scripts/check-trade-markers.mjs http://127.0.0.1:3100 OUTPUT_DIR
-```
+## Price-axis drag (`lib/chart/engine.js` `priceAxisScale`)
 
-The renderer now picks parallel-channel lines, including the dashed middle line, and rectangle borders or
-anchors, rather than their filled interiors. Dragging the fill pans the chart without changing saved drawing
-coordinates. Ellipse and Fibonacci picking are unchanged. Existing drawing and axis cursors are retained.
+- History: `exp(dy/150)` -> `/250` -> `/500` -> Lightweight Charts' rule (`c8a23fb`/`bc41e95`), each still "too
+  sensitive". Measured cause: the Lightweight Charts rule scales inversely with pane height, and Everytick's panes are
+  short (first Trade board chart at 1280x900 = 472 px price pane), so it was about twice as touchy as the `/500` era.
+- Now: the same Lightweight Charts shape (range factor `(start + k) / (now + k)`, a press lower on the axis still
+  scales faster), but the pointer moves `now` through a gear: `now = start - gear * dy`,
+  `gear = H / max(2H, 1200)`. A pane acts like a Lightweight Charts pane twice as tall and at least 1200 px tall, so
+  a short panel is no touchier than fullscreen. Constants `PRICE_AXIS_GEAR = .5`, `PRICE_AXIS_PANE = 1200`; to tune,
+  change these and the recorded table in `lib/chart/price-axis-scale.test.ts`.
+- Unchanged: centre-anchored scaling, return to the original range when the drag returns to the press, double-click /
+  double-tap auto-fit, price-axis wheel (10% a step), time-axis drag (`exp(dx/200)`), chart wheel/trackpad zoom,
+  pinch, chart pan (only `priceAxisScale` changed).
 
-Run `npm test`, `npx tsc --noEmit`, and `npm run build`. The change was also checked in Chrome on desktop
-1280x900 and mobile 390x844, in normal and fullscreen charts, with real mouse or touch gestures.
+Measured in the app (`scripts/check-price-axis-drag.mjs`, real mouse on desktop, CDP touch on mobile), range change
+before -> after for a press at half (`.5`) or three quarters (`.75`) down the price pane:
 
-If `npm run dev` fails on the Yellowstone native browser import, serve the production build instead:
+| layout / stage | pane px | .5, 40 down | .5, 40 up | .75, 100 down | .75, 100 up | log change cut (12 drags) |
+|---|---|---|---|---|---|---|
+| 1280x900 small panel (8x14) | 370 | +18.3% -> +5.0% | -13.4% -> -4.5% | +125.3% -> +22.8% | -37.6% -> -15.6% | 64-75% |
+| 1280x900 Trade board chart (13x17) | 472 | +13.8% -> +5.0% | -10.8% -> -4.5% | +89.1% -> +22.8% | -32.0% -> -15.6% | 56-68% |
+| 1280x900 large panel (24x32) | 899 | +6.8% -> +3.3% | -6.0% -> -3.1% | +32.9% -> +14.1% | -19.8% -> -11.0% | 47-54% |
+| 1280x900 fullscreen | 832 | +7.4% -> +3.6% | -6.4% -> -3.3% | +36.5% -> +15.4% | -21.1% -> -11.8% | 47-54% |
+| 390x844 phone panel | 658 | +9.5% -> +4.5% | -8.0% -> -4.2% | +51.0% -> +20.3% | -25.3% -> -14.5% | 46-55% |
+| 390x844 phone fullscreen | 776 | +8.0% -> +3.8% | -6.9% -> -3.6% | +40.2% -> +16.7% | -22.3% -> -12.5% | 47-54% |
+
+Restored (after fullscreen) measured identical to the panel in every layout. Price-axis wheel 1.1 and time-axis
+drag 1.34986 identical before and after. No page errors.
+
+## Verification
+
+- `npm test` 1,193 pass (was 1,189; 4 new price-axis tests), `npx tsc --noEmit` clean, `npm run build` OK (the
+  existing `features/workspace/drawer` "Attempted import error" warnings are unrelated and pre-existing).
+- Browser: production build served with the command below, then
+  `CDP_URL=http://127.0.0.1:PORT node --experimental-strip-types scripts/check-price-axis-drag.mjs http://127.0.0.1:3100 OUT`
+  (without `CDP_URL` it launches Playwright's own Chromium). Fixtures never contact trading services; `/api/*`
+  (including `/api/points/alpha/me`) is answered locally, so the alpha gate does not redirect.
 
 ```sh
 ET_ROLE=web ET_STANDBY=1 POINTS_SYNC_MIN=0 DATA_DIR=/tmp/everytick-chart-preview \
   npx next start -p 3100 --hostname 127.0.0.1
 ```
 
-In another shell, `node --experimental-strip-types scripts/check-drawing-toolbar.mjs http://127.0.0.1:3100 /tmp/everytick-toolbar-check`
-checks drawing-toolbar behavior. To check this fix manually, drag from inside a channel away from its lines
-and confirm that candles move while its saved points do not; then drag each line and an anchor. Repeat with a
-rectangle, on desktop and mobile, in normal and fullscreen views.
+`next dev` fails on the Yellowstone native import; use the production build.
 
-Do not push GitHub `main`, force-push, create a PR, or deploy unless explicitly requested.
+## Deployment (only on explicit owner request)
+
+Internal canonical push through `et-git.sh` (pre-receive runs test + tsc), then the guarded wrapper (per-region flock,
+canonical/live checks, re-check right before the switch). If canonical is ahead, merge it (do not rebase) to keep live
+commits. Afterwards check both regions' `current/.git-commit`, the three services active, and public `/`, `/os`,
+`/api/health`, `/api/ping` 200. Known unrelated alerts: Tokyo standby `everytick-maker` restarts; occasional Phoenix
+API 429 in health.
+
+Do not push GitHub `main`, force-push, create a PR, change watchdog/AUTO_ROLLBACK, or deploy unless explicitly requested.
