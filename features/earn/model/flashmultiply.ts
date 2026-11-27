@@ -664,6 +664,12 @@ export function auditAtomicMultiplyTx(opts: {
     if (!ALLOWED_MULTIPLY_PROGRAMS.has(prog)) {
       issues.push(`untrusted program ${prog} at ix ${i}`);
     }
+    if (prog === SYS_PK.toBase58() && ix.data.length === 12 && ix.data[0] === 2 && ix.data[1] === 0 && ix.data[2] === 0 && ix.data[3] === 0) {
+      const lamports = readU64LE(ix.data, 4);
+      if (lamports > 500_000_000n) {
+        issues.push(`excessive SOL transfer (${lamports} lamports) at ix ${i}`);
+      }
+    }
     if (prog === COMPUTE_BUDGET) {
       if (ix.data[0] === 2) cuLimits++;
       if (ix.data[0] === 3) cuPrices++;

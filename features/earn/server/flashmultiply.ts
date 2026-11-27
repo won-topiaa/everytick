@@ -36,6 +36,7 @@ import {
   type DecodedReserve,
 } from "../model/flashmultiply";
 import { lendBook, readObligations } from "./lend/kamino";
+import { venueFee, venueFeeIx } from "@/features/perps/server/venuetrade/fee";
 
 export const KAMINO_USDC_RESERVE = "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59";
 const PROP_AMM_RE = /humidifi|solfi|zerofi|obric|tessera|bisonfi|lifinity|goonfi|alphaq/i;
@@ -220,6 +221,8 @@ export interface AtomicMultiplyBuildResult {
     netCarryApy: number;
     priceImpactPct: number;
     flashFeeUsd: number;
+    platformFeeUsd: number;
+    platformFeeBps: number;
   };
   summary: string;
 }
@@ -300,12 +303,16 @@ export async function buildAtomicMultiply(req: AtomicMultiplyBuildRequest): Prom
     ...(pdas.debtFarmUser ? [pdas.debtFarmUser.toBase58()] : []),
   ];
 
-  const [acctInfoRes, obligations, bh] = await Promise.all([
+  const [acctInfoRes, obligations, bh, solBalRes] = await Promise.all([
     rpc<{ value: (unknown | null)[] }>("getMultipleAccounts", [checkKeys, { encoding: "base64", commitment: "confirmed" }], 5000),
     readObligations(req.wallet).catch(() => [] as Record<string, unknown>[]),
     rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }], 5000),
+    rpc<{ value: number }>("getBalance", [req.wallet, { commitment: "confirmed" }], 4000).catch(() => null),
   ]);
 
+  const solReservePrice = book.reserves.find((r) => r.symbol === "SOL" && (r.unitPriceUsd ?? 0) > 0)?.unitPriceUsd ?? null;
+  const userSolLamports = Number(solBalRes?.value ?? 0);
+  const rawPlatFee = venueFee(plan.notionalUsd, solReservePrice);
   const exists = (idx: number) => acctInfoRes?.value?.[idx] != null;
   const hasUserMeta = exists(0);
   const hasObligation = exists(1);
@@ -314,6 +321,9 @@ export async function buildAtomicMultiply(req: AtomicMultiplyBuildRequest): Prom
   let cursor = 4;
   const hasCollFarm = pdas.collFarmUser ? exists(cursor++) : true;
   const hasDebtFarm = pdas.debtFarmUser ? exists(cursor++) : true;
+  // Collect unified perp platform fee (0.02%) atomically after flashRepay when wallet has sufficient SOL headroom.
+  const minSolReserve = hasObligation ? 6_000_000 : 32_000_000;
+  const platFee = rawPlatFee && userSolLamports >= rawPlatFee.lamports + minSolReserve ? rawPlatFee : null;
 
   // Existing obligation deposits/borrows for exact Kamino refreshObligation ordering
   const existingDepReserves: string[] = [];
@@ -429,6 +439,7 @@ export async function buildAtomicMultiply(req: AtomicMultiplyBuildRequest): Prom
           list.push(ixRefreshObligation(marketPk, pdas.obligation, oblAfterDepOrder));
           list.push(ixBorrowV2(ownerPk, pdas.obligation, pdas.lma, debtRes, pdas.debtAta, pdas.debtFarmUser, plan.borrowAtoms));
           list.push(ixFlashRepay(ownerPk, pdas.lma, debtRes, pdas.debtAta, plan.flashBorrowAtoms, borrowIxIndex));
+          if (platFee) list.push(venueFeeIx(ownerPk, platFee));
           return list;
         };
 
@@ -542,6 +553,8 @@ export async function buildAtomicMultiply(req: AtomicMultiplyBuildRequest): Prom
       netCarryApy: plan.netCarryApy,
       priceImpactPct: win.priceImpactPct,
       flashFeeUsd,
+      platformFeeUsd: platFee?.usd ?? 0,
+      platformFeeBps: platFee?.bps ?? 0,
     },
     summary: `1-TX Atomic ${plan.leverage.toFixed(1)}× ${plan.side.toUpperCase()} ${assetMeta.symbol} ($${plan.notionalUsd.toFixed(0)}) via ${win.routeLabel} · ${Math.round(win.cuUsed / 1000)}k CU · ${win.bytes}B`,
   };
@@ -557,10 +570,12 @@ export async function buildAtomicUnwind(opts: {
   slippageBps?: number;
 }): Promise<{ ok: true; tx: string; bytes: number; cuUsed: number; cuLimit: number; routeLabel: string; summary: string } | { ok: false; code: string; message: string }> {
   const slippageBps = Math.max(15, Math.min(300, Math.round(opts.slippageBps ?? 75)));
-  const [decodedMap, obligations, bh] = await Promise.all([
+  const [decodedMap, obligations, bh, book, solBalRes] = await Promise.all([
     getDecodedReserves([opts.collReserveId, opts.debtReserveId]),
     readObligations(opts.wallet).catch(() => [] as Record<string, unknown>[]),
     rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }], 5000),
+    lendBook().catch(() => null),
+    rpc<{ value: number }>("getBalance", [opts.wallet, { commitment: "confirmed" }], 4000).catch(() => null),
   ]);
   const collRes = decodedMap.get(opts.collReserveId);
   const debtRes = decodedMap.get(opts.debtReserveId);
@@ -617,6 +632,11 @@ export async function buildAtomicUnwind(opts: {
   const refreshIxs = allIds.map((id) => ixRefreshReserve(decodedMap.get(id)!));
   const afterRepayBorrows = borIds.filter((id) => id !== debtRes.pubkey);
   const u64Max = 0xffffffffffffffffn;
+  const solPx = book?.reserves.find((r) => r.symbol === "SOL" && (r.unitPriceUsd ?? 0) > 0)?.unitPriceUsd ?? null;
+  const collPx = book?.reserves.find((r) => r.id === collRes.pubkey)?.unitPriceUsd ?? (collRes.liquidityMint === USDC ? 1 : null);
+  const unwindUsd = collPx ? (Number(collDepositedAtoms) / 10 ** collRes.decimals) * collPx : 0;
+  const rawCloseFee = unwindUsd > 0 ? venueFee(unwindUsd, solPx) : null;
+  const closeFee = rawCloseFee && Number(solBalRes?.value ?? 0) >= rawCloseFee.lamports + 5_000_000 ? rawCloseFee : null;
 
   const buildIxs = (cuLimit: number): TransactionInstruction[] => {
     const list: TransactionInstruction[] = [
@@ -633,6 +653,7 @@ export async function buildAtomicUnwind(opts: {
     list.push(ixWithdrawV2(ownerPk, pdas.obligation, pdas.lma, collRes, pdas.collAta, pdas.collFarmUser, u64Max));
     list.push(...pieces.body);
     list.push(ixFlashRepay(ownerPk, pdas.lma, debtRes, pdas.debtAta, flashBorrowAtoms, borrowIxIdx));
+    if (closeFee) list.push(venueFeeIx(ownerPk, closeFee));
     return list;
   };
 

@@ -208,4 +208,11 @@ test("auditAtomicMultiplyTx catches untrusted programs, wrong flash index, dupli
   const drain = SystemProgram.transfer({ fromPubkey: sponsor, toPubkey: wallet, lamports: 1000 });
   const withDrain = [validIxs[0], validIxs[1], validIxs[2], drain, ixFlashRepay(wallet, lma, res, ata, 1_000_000n, 2)];
   assert.equal(auditAtomicMultiplyTx({ wallet: wallet.toBase58(), payer: sponsor.toBase58(), sponsor: sponsor.toBase58(), instructions: withDrain, serializedBytes: 900, cuLimit: 380_000 }).ok, false);
+
+  // Bounded platform fee transfer passes; excessive SOL transfer (>0.5 SOL) fails
+  const treasury = Keypair.generate().publicKey;
+  const goodFee = SystemProgram.transfer({ fromPubkey: wallet, toPubkey: treasury, lamports: 200_000 });
+  assert.equal(auditAtomicMultiplyTx({ wallet: wallet.toBase58(), payer: wallet.toBase58(), instructions: [...validIxs, goodFee], serializedBytes: 920, cuLimit: 380_000 }).ok, true);
+  const badFee = SystemProgram.transfer({ fromPubkey: wallet, toPubkey: treasury, lamports: 600_000_000 });
+  assert.equal(auditAtomicMultiplyTx({ wallet: wallet.toBase58(), payer: wallet.toBase58(), instructions: [...validIxs, badFee], serializedBytes: 920, cuLimit: 380_000 }).ok, false);
 });

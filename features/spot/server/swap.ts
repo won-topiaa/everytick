@@ -72,9 +72,48 @@ export async function swapVenues(): Promise<Catalogue> {
   return loadingCatalogue;
 }
 export const SOL = "So11111111111111111111111111111111111111112";
+export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+const TOKEN_PK = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+const ATA_PK = new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
 export const FEE_BPS = Math.max(0, Math.min(300, Number(process.env.SWAP_FEE_BPS ?? SWAP_FEE_BPS)));
 export const TREASURY = process.env.SWAP_TREASURY_PUBKEY || process.env.EVERYTICK_BUILDER_PUBKEY || "";
 const MIN_FEE_LAMPORTS = 10_000; // below this the transfer costs more than it earns
+const MIN_FEE_USDC_ATOMS = 10_000n; // $0.01 minimum USDC swap fee
+
+function splAta(owner: string, mint: string): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [new PublicKey(owner).toBuffer(), TOKEN_PK.toBuffer(), new PublicKey(mint).toBuffer()],
+    ATA_PK,
+  )[0];
+}
+function splTransferIx(source: PublicKey, dest: PublicKey, owner: PublicKey, amount: bigint): TransactionInstruction {
+  const data = Buffer.alloc(9);
+  data[0] = 3;
+  data.writeBigUInt64LE(amount, 1);
+  return new TransactionInstruction({
+    programId: TOKEN_PK,
+    keys: [
+      { pubkey: source, isSigner: false, isWritable: true },
+      { pubkey: dest, isSigner: false, isWritable: true },
+      { pubkey: owner, isSigner: true, isWritable: false },
+    ],
+    data,
+  });
+}
+let treasuryUsdcOk: { at: number; ok: boolean } | null = null;
+async function hasTreasuryUsdcAta(): Promise<boolean> {
+  if (!TREASURY) return false;
+  if (treasuryUsdcOk && Date.now() - treasuryUsdcOk.at < 60_000) return treasuryUsdcOk.ok;
+  try {
+    const ata = splAta(TREASURY, USDC_MINT).toBase58();
+    const res = await rpc<{ value: unknown | null }>("getAccountInfo", [ata, { encoding: "base64", commitment: "confirmed" }], 2500);
+    const ok = res?.value != null;
+    treasuryUsdcOk = { at: Date.now(), ok };
+    return ok;
+  } catch {
+    return false;
+  }
+}
 
 export interface Quote {
   inputMint: string; outputMint: string; inAmount: string; outAmount: string; otherAmountThreshold: string;
@@ -82,7 +121,7 @@ export interface Quote {
   routePlan: RouteLeg[];
   contextSlot?: number; timeTaken?: number;
   /** ours */
-  fee?: { bps: number; lamports: number; side: "buy" | "sell"; treasury: string } | null;
+  fee?: { bps: number; lamports: number; side: "buy" | "sell"; treasury: string; mint?: "SOL" | "USDC"; atoms?: number } | null;
   auto?: { bps: number; volBps: number | null } | null;
   requested?: string;
 }
@@ -126,11 +165,16 @@ export async function quote(inputMint: string, outputMint: string, amount: strin
   const feeOn = () => !opts?.noFee && feeEnabled();
   if (auto) slippageBps = 50;
   const buy = inputMint === SOL, sell = outputMint === SOL;
+  const usdcBuy = !buy && !sell && inputMint === USDC_MINT;
+  const usdcSell = !buy && !sell && outputMint === USDC_MINT;
   let swapAmount = BigInt(amount);
   let fee: Quote["fee"] = null;
   if (feeOn() && buy) {
     const f = (swapAmount * BigInt(FEE_BPS)) / 10_000n;
-    if (f >= BigInt(MIN_FEE_LAMPORTS)) { fee = { bps: FEE_BPS, lamports: Number(f), side: "buy", treasury: TREASURY }; swapAmount -= f; }
+    if (f >= BigInt(MIN_FEE_LAMPORTS)) { fee = { bps: FEE_BPS, lamports: Number(f), side: "buy", treasury: TREASURY, mint: "SOL" }; swapAmount -= f; }
+  } else if (feeOn() && usdcBuy && await hasTreasuryUsdcAta()) {
+    const f = (swapAmount * BigInt(FEE_BPS)) / 10_000n;
+    if (f >= MIN_FEE_USDC_ATOMS) { fee = { bps: FEE_BPS, lamports: 0, side: "buy", treasury: TREASURY, mint: "USDC", atoms: Number(f) }; swapAmount -= f; }
   }
   const q = new URLSearchParams({ inputMint, outputMint, amount: swapAmount.toString(), slippageBps: String(slippageBps), swapMode: "ExactIn", restrictIntermediateTokens: "true" });
   // a route with fewer accounts leaves room in the transaction for instructions other than the swap
@@ -156,7 +200,10 @@ export async function quote(inputMint: string, outputMint: string, amount: strin
   if (opts?.venue && !matchesVenue(j.routePlan, opts.venue)) throw new Error("No route on the selected venue");
   if (feeOn() && sell) {
     const f = (BigInt(j.outAmount) * BigInt(FEE_BPS)) / 10_000n;
-    if (f >= BigInt(MIN_FEE_LAMPORTS)) fee = { bps: FEE_BPS, lamports: Number(f), side: "sell", treasury: TREASURY };
+    if (f >= BigInt(MIN_FEE_LAMPORTS)) fee = { bps: FEE_BPS, lamports: Number(f), side: "sell", treasury: TREASURY, mint: "SOL" };
+  } else if (feeOn() && usdcSell && await hasTreasuryUsdcAta()) {
+    const f = (BigInt(j.outAmount) * BigInt(FEE_BPS)) / 10_000n;
+    if (f >= MIN_FEE_USDC_ATOMS) fee = { bps: FEE_BPS, lamports: 0, side: "sell", treasury: TREASURY, mint: "USDC", atoms: Number(f) };
   }
   j.fee = fee;
   j.requested = amount;
@@ -221,18 +268,25 @@ export async function buildSwap(q: Quote, user: string, priority: "normal" | "fa
   if (phoenix && (!phoenix.instructions.length || [...phoenix.instructions, ...[...(ins.setupInstructions || []), ins.swapInstruction, ...(ins.cleanupInstruction ? [ins.cleanupInstruction] : []), ...(ins.otherInstructions || [])].map(toIx)].some(ix => ix.keys.some(k => k.isSigner && !k.pubkey.equals(payer)))))
     throw new Error("Unexpected signer in the swap deposit.");
 
-  const hasFee = !!(fee && fee.lamports > 0 && fee.treasury);
-  // referral: part of our fee goes straight to the referrer's wallet in this transaction
+  const hasSolFee = !!(fee && fee.lamports > 0 && fee.treasury && fee.mint !== "USDC");
+  const hasUsdcFee = !!(fee && fee.mint === "USDC" && fee.atoms && fee.atoms > 0 && fee.treasury);
+  // referral: part of our SOL swap fee goes straight to the referrer's wallet in this transaction
   let referrer: string | null = null, refLamports = 0;
-  if (hasFee && REF_SHARE_BPS > 0) {
+  if (hasSolFee && REF_SHARE_BPS > 0) {
     try { referrer = referrerFor(user, refCode.replace(/[^a-z0-9]/gi, "").slice(0, 16)); } catch { referrer = null; }
     refLamports = referrer ? Math.floor((fee!.lamports * REF_SHARE_BPS) / 10_000) : 0;
     if (referrer && !(refLamports > 0 && await canReceive(referrer, refLamports))) { referrer = null; refLamports = 0; }
   }
-  const treasuryKey = hasFee ? new PublicKey(fee!.treasury) : null;
-  const feeIxs = (split: boolean): TransactionInstruction[] => !hasFee ? [] : split && referrer
-    ? [SystemProgram.transfer({ fromPubkey: payer, toPubkey: treasuryKey!, lamports: fee!.lamports - refLamports }), SystemProgram.transfer({ fromPubkey: payer, toPubkey: new PublicKey(referrer), lamports: refLamports })]
-    : [SystemProgram.transfer({ fromPubkey: payer, toPubkey: treasuryKey!, lamports: fee!.lamports })];
+  const treasuryKey = (hasSolFee || hasUsdcFee) ? new PublicKey(fee!.treasury) : null;
+  const feeIxs = (split: boolean): TransactionInstruction[] => {
+    if (hasUsdcFee) {
+      return [splTransferIx(splAta(user, USDC_MINT), splAta(fee!.treasury, USDC_MINT), payer, BigInt(fee!.atoms!))];
+    }
+    if (!hasSolFee) return [];
+    return split && referrer
+      ? [SystemProgram.transfer({ fromPubkey: payer, toPubkey: treasuryKey!, lamports: fee!.lamports - refLamports }), SystemProgram.transfer({ fromPubkey: payer, toPubkey: new PublicKey(referrer), lamports: refLamports })]
+      : [SystemProgram.transfer({ fromPubkey: payer, toPubkey: treasuryKey!, lamports: fee!.lamports })];
+  };
   const tipIx = SystemProgram.transfer({ fromPubkey: payer, toPubkey: new PublicKey(pickTip()), lamports: priority === "turbo" ? TIP_DUAL : TIP_SWQOS });
   const assemble = (split: boolean, tip: boolean): TransactionInstruction[] => [
     ...(phoenix ? [ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 200_000 })] : ins.computeBudgetInstructions.map(toIx)),

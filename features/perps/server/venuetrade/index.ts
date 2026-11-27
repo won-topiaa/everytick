@@ -10,6 +10,100 @@ import { live } from "../live";
 import { ROLE, WEB_URL } from "../../../../lib/server/role";
 import { gmxClose, gmxMarkets, gmxOpen, gmxPositions } from "./gmx";
 import { jupClose, jupMarkets, jupOpen, jupPositions } from "./jupiter";
+import { lendBook, obligationPositions, readObligations } from "@/features/earn/server/lend/kamino";
+import { USDC } from "@/features/wallet/model/pnl";
+
+const ATOMIC_SYMBOL_MAP: Record<string, string> = {
+  CBBTC: "BTC",
+  WBTC: "BTC",
+  SOL: "SOL",
+  JITOSOL: "JITOSOL",
+  JUPSOL: "JUPSOL",
+};
+
+/** Detects active 1-TX low-leverage spot-backed positions (Kamino leveraged obligations) and presents them as seamless perpetual positions. */
+async function atomicSpotPositions(wallet: string): Promise<VenuePosition[]> {
+  const [book, obligations] = await Promise.all([lendBook(), readObligations(wallet)]);
+  if (!obligations.length) return [];
+  const acct = obligationPositions(obligations, book.reserves);
+  if (!(acct.suppliedUsd >= 10 && acct.borrowedUsd >= 5)) return [];
+  const supplied = acct.positions.filter((p) => p.side === "supplied" && p.usd >= 5);
+  const borrowed = acct.positions.filter((p) => p.side === "borrowed" && p.usd >= 5);
+  if (!supplied.length || !borrowed.length) return [];
+
+  const usdcSup = supplied.find((p) => p.symbol === "USDC");
+  const usdcBor = borrowed.find((p) => p.symbol === "USDC");
+  const resById = new Map(book.reserves.map((r) => [r.id, r]));
+  const out: VenuePosition[] = [];
+
+  // Long: volatile collateral (SOL / cbBTC / LST) + USDC debt
+  if (usdcBor) {
+    for (const sup of supplied) {
+      if (sup.symbol === "USDC") continue;
+      const res = resById.get(sup.id);
+      if (!res || res.mint === USDC || !(res.unitPriceUsd && res.unitPriceUsd > 0)) continue;
+      const sym = ATOMIC_SYMBOL_MAP[sup.symbol.toUpperCase()] || canon(sup.symbol);
+      const equity = Math.max(0.01, sup.usd - usdcBor.usd);
+      const lev = Math.max(1, sup.usd / equity);
+      if (lev < 1.05) continue;
+      const liqLtv = Math.min(0.92, Math.max(0.65, (res.maxLtv || 0.74) + 0.06));
+      const liq = res.unitPriceUsd * (usdcBor.usd / (sup.usd * liqLtv));
+      const carryYear = (sup.apy ?? 0) * (sup.usd / equity) - (usdcBor.apy ?? 0) * (usdcBor.usd / equity);
+      out.push({
+        venue: "jupiter",
+        id: `atomic:${sup.id}:${usdcBor.id}`,
+        market: sup.id,
+        symbol: sym,
+        side: "long",
+        sizeUsd: sup.usd,
+        collateralUsd: equity,
+        collateralToken: "USDC",
+        entry: null,
+        mark: res.unitPriceUsd,
+        liq,
+        pnlUsd: null,
+        leverage: lev,
+        carryYear,
+        atomic: { collReserveId: sup.id, debtReserveId: usdcBor.id },
+      });
+    }
+  }
+
+  // Short: USDC collateral + volatile debt (SOL / cbBTC)
+  if (usdcSup) {
+    for (const bor of borrowed) {
+      if (bor.symbol === "USDC") continue;
+      const res = resById.get(bor.id);
+      if (!res || res.mint === USDC || !(res.unitPriceUsd && res.unitPriceUsd > 0)) continue;
+      const sym = ATOMIC_SYMBOL_MAP[bor.symbol.toUpperCase()] || canon(bor.symbol);
+      const equity = Math.max(0.01, usdcSup.usd - bor.usd);
+      const lev = Math.max(1, bor.usd / equity);
+      if (lev < 1.05) continue;
+      const usdcRes = resById.get(usdcSup.id);
+      const liqLtv = Math.min(0.92, Math.max(0.75, (usdcRes?.maxLtv || 0.80) + 0.08));
+      const liq = res.unitPriceUsd * ((usdcSup.usd * liqLtv) / bor.usd);
+      const carryYear = (usdcSup.apy ?? 0) * (usdcSup.usd / equity) - (bor.apy ?? 0) * (bor.usd / equity);
+      out.push({
+        venue: "jupiter",
+        id: `atomic:${usdcSup.id}:${bor.id}`,
+        market: bor.id,
+        symbol: sym,
+        side: "short",
+        sizeUsd: bor.usd,
+        collateralUsd: equity,
+        collateralToken: "USDC",
+        entry: null,
+        mark: res.unitPriceUsd,
+        liq,
+        pnlUsd: null,
+        leverage: lev,
+        carryYear,
+        atomic: { collReserveId: usdcSup.id, debtReserveId: bor.id },
+      });
+    }
+  }
+  return out;
+}
 
 const said = new Map<string, number>();
 /** A venue that fails is left out of the answer and named in the log, at most once a minute. */
@@ -67,10 +161,11 @@ export function positionsOf(wallet: string, fresh = false): Promise<{ positions:
 }
 async function readPositions(wallet: string): Promise<{ positions: VenuePosition[]; failed: TradeVenue[] }> {
   const failed: TradeVenue[] = [];
-  const [jup, gmx] = await Promise.all([
+  const [jup, gmx, atomic] = await Promise.all([
     jupPositions(wallet).catch((e) => { note("jupiter positions", e); failed.push("jupiter"); return [] as VenuePosition[]; }),
     gmxPositions(wallet).catch((e) => { note("gmx positions", e); failed.push("gmx"); return [] as VenuePosition[]; }),
+    atomicSpotPositions(wallet).catch(() => [] as VenuePosition[]),
   ]);
   // the same names the market list uses, so a position finds its market
-  return { positions: [...jup, ...gmx].map((p) => ({ ...p, symbol: canon(p.symbol) })).sort((a, b) => b.sizeUsd - a.sizeUsd), failed };
+  return { positions: [...jup, ...gmx, ...atomic].map((p) => ({ ...p, symbol: canon(p.symbol) })).sort((a, b) => b.sizeUsd - a.sizeUsd), failed };
 }
