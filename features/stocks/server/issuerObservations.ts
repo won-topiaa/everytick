@@ -1,6 +1,7 @@
 import path from "node:path";
 import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { tuneSqlite } from "@/lib/server/sqlite-tuning";
 import { ROLE } from "@/lib/server/role";
 import { shared } from "@/lib/server/shared";
 import { observedIssuerDay, type DayReference } from "../model/references";
@@ -15,7 +16,8 @@ function database(s:State) {
   const readOnly=ROLE==="web";
   if(!readOnly) mkdirSync(dir,{recursive:true});
   const db=new DatabaseSync(file,{readOnly});
-  if(!readOnly) db.exec("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS quotes (mint TEXT, symbol TEXT, bucket INTEGER, at INTEGER, price REAL, PRIMARY KEY(mint,bucket)) WITHOUT ROWID");
+  tuneSqlite(db,{readOnly,cacheKb:8000});
+  if(!readOnly) db.exec("CREATE TABLE IF NOT EXISTS quotes (mint TEXT, symbol TEXT, bucket INTEGER, at INTEGER, price REAL, PRIMARY KEY(mint,bucket)) WITHOUT ROWID");
   s.db=db;
   return db;
 }

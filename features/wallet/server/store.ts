@@ -36,7 +36,7 @@ function open(now: number): DatabaseSync | null {
   try {
     mkdirSync(dirname(path), { recursive: true });
     const database = new DatabaseSync(path);
-    database.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 2000;");
+    database.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA busy_timeout = 2000; PRAGMA cache_size = -16000;");
     const version = Number((database.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined)?.user_version) || 0;
     if (version !== VERSION) database.exec(`DROP TABLE IF EXISTS wallet_tx; DROP TABLE IF EXISTS wallet_seen; PRAGMA user_version = ${VERSION};`);
     database.exec(`
