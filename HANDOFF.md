@@ -8,8 +8,12 @@
   candle lows, with sell labels above their circles and buy labels below. Keep amount-based sizing,
   same-side aggregation, opposite-side separation, compact-chart scaling, accessible details,
   collision avoidance, and exact execution prices in details unchanged.
-- Pending: implement placement, add focused regressions, run tests/typecheck/build, and capture
-  desktop/mobile normal/fullscreen screenshots with overlap measurements.
+- Implemented: candle wick projection, 6px ring clearance, outward-only labels, and same-side merge
+  clearance after radius growth. Execution prices and sizing rules are unchanged.
+- Focused layout/aggregation tests (24) and typecheck passed. Baseline screenshots captured.
+- Pending: full tests/build and desktop/mobile normal/fullscreen browser verification, including ring,
+  label and candle-wick overlap measurements. Run `scripts/check-trade-markers.mjs` against the local
+  production preview with an output directory; its fixture covers opposing fills and details.
 - Backup policy for this task: update this handoff and normally push meaningful commits to the
   existing GitHub feature branch. No GitHub main/force push/PR, internal canonical push, or deployment.
 

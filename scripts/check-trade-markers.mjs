@@ -4,6 +4,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { chromium } from "playwright-core";
 import { encodeCandles } from "../features/charts/model/columns.ts";
+import { tradeMarks } from "../features/charts/model/trademarks.ts";
+import { largeThreshold } from "../features/asset/model/largetrades.ts";
 
 const [origin, out, mode] = process.argv.slice(2);
 if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin) || !out) throw Error("Usage: node --experimental-strip-types scripts/check-trade-markers.mjs http://127.0.0.1:PORT OUTPUT_DIR [--baseline]");
@@ -22,6 +24,8 @@ const trades = [
   ...Array.from({ length: 16 }, (_, i) => ({ id: "dense-" + i, time: now - (2 + Math.floor(i / 2)) * sec,
     price: bars[317].close + (i % 4 - 1.5) * 12, quote: i < 2 ? 5000 : [1500, 500, 500, 1100][i % 4], side: i % 2 ? "sell" : "buy" })),
 ];
+const executionPrices = tradeMarks(trades.map(t => ({ ...t, usd: t.quote })),
+  { interval: sec, threshold: largeThreshold(trades.map(t => t.quote)) }).map(m => m.price);
 const browser = await chromium.launch({ channel: "chrome" });
 const results = [];
 try {
@@ -62,11 +66,31 @@ try {
       await page.waitForTimeout(600);
       const metrics = await chart.locator(".bubbles").evaluate(el => {
         const rect = node => { const r = node.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; };
-        const rings = [...el.querySelectorAll(".tmark i")].map(rect);
-        const labels = [...el.querySelectorAll(".tmark b")].map(node => ({ ...rect(node), text: node.textContent, font: getComputedStyle(node).fontSize }));
+        const rings = [...el.querySelectorAll(".tmark i")].map(node => ({ ...rect(node), side: node.parentElement.classList.contains("sell") ? "sell" : "buy" }));
+        const labels = [...el.querySelectorAll(".tmark b")].map(node => ({ ...rect(node), text: node.textContent, font: getComputedStyle(node).fontSize,
+          outward: node.classList.contains(node.parentElement.classList.contains("sell") ? "above" : "below") }));
+        const canvas = el.parentElement.querySelector(".sdk-base"), canvasRect = rect(canvas);
+        const pixels = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+        const sx = canvas.width / canvasRect.width, sy = canvas.height / canvasRect.height;
+        const wickGaps = rings.flatMap(ring => {
+          const x = Math.round((ring.x + ring.width / 2 - canvasRect.x) * sx);
+          let top = Infinity, bottom = -1;
+          for (let y = 0; y < canvas.height; y++) for (let dx = -1; dx <= 1; dx++) {
+            const offset = (y * canvas.width + Math.max(0, Math.min(canvas.width - 1, x + dx))) * 4;
+            const [r, g, b] = pixels.subarray(offset, offset + 3);
+            if (Math.abs(r - 31) < 4 && Math.abs(g - 201) < 4 && Math.abs(b - 138) < 4 ||
+                Math.abs(r - 255) < 4 && Math.abs(g - 77) < 4 && Math.abs(b - 94) < 4) {
+              top = Math.min(top, y); bottom = Math.max(bottom, y);
+            }
+          }
+          if (bottom < 0) return [];
+          return [{ side: ring.side, gap: ring.side === "sell"
+            ? canvasRect.y + top / sy - ring.y - ring.height
+            : ring.y - canvasRect.y - bottom / sy }];
+        });
         const hit = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
         const overlapArea = (a, b) => Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
-        return { plot: rect(el), scale: Number(getComputedStyle(el).getPropertyValue("--mark-scale") || 1), rings, labels,
+        return { plot: rect(el), scale: Number(getComputedStyle(el).getPropertyValue("--mark-scale") || 1), rings, labels, wickGaps,
           ringOverlaps: rings.reduce((sum, a, i) => sum + rings.slice(i + 1).filter(b => hit(a, b)).length, 0),
           ringOverlapArea: rings.reduce((sum, a, i) => sum + rings.slice(i + 1).reduce((s, b) => s + overlapArea(a, b), 0), 0),
           labelOverlaps: labels.reduce((sum, a, i) => sum + labels.slice(i + 1).filter(b => hit(a, b)).length + rings.filter(b => hit(a, b)).length, 0) };
@@ -87,7 +111,11 @@ try {
       assert.ok(metrics.rings.length >= 2, "fixture must contain dense opposing marks");
       assert.ok(metrics.labels.length > 0, "amounts remain visible");
       if (mode !== "--baseline") {
+        assert.equal(metrics.ringOverlaps, 0, "opposing markers must not overlap");
         assert.equal(metrics.labelOverlaps, 0, "labels must clear other labels and rings");
+        assert.ok(metrics.labels.every(l => l.outward), "labels must remain outside their candle-side markers");
+        assert.equal(metrics.wickGaps.length, metrics.rings.length, "each marker must have a visible candle wick");
+        assert.ok(metrics.wickGaps.every(w => w.gap >= 4), "marker edges must clear candle wicks by at least 4px");
         assert.equal(metrics.scale, mobile || kind === "compact" && stage !== "fullscreen" ? .75 : 1);
         assert.equal(Math.max(...metrics.rings.map(r => r.width)), 16 * metrics.scale);
         assert.ok(metrics.labels.every(l => l.font === "10px"), "amount text must remain readable");
@@ -103,6 +131,8 @@ try {
       assert.match(label, /^(Buy|Sell) \$/);
       assert.equal(await chart.locator(".trade-inspect-head span").textContent(), label.split(" ")[0]);
       assert.equal(await chart.locator(".trade-inspect-head strong").textContent(), label.slice(label.indexOf("$"), label.indexOf(" ·")));
+      const detailPrice = Number((await chart.locator(".trade-inspect-row b").textContent()).replace(/[^0-9.]/g, ""));
+      assert.ok(executionPrices.some(price => Math.abs(price - detailPrice) < 1), "details must retain execution price rather than the candle wick price");
       assert.match(await chart.locator(".trade-inspect time").textContent(), /^Candle ·/);
       await first.press("ArrowRight");
       assert.ok(await buttons.evaluateAll(nodes => nodes.some(n => n === document.activeElement)));
@@ -143,6 +173,7 @@ try {
     assert.deepEqual(restored.labels.map(l => l.text), panel.labels.map(l => l.text));
   }
   await writeFile(path.join(out, "metrics.json"), JSON.stringify(results, null, 2));
-  console.log(JSON.stringify(results.map(({ kind, stage, plot, scale, rings, labels, ringOverlaps, ringOverlapArea, labelOverlaps }) => ({ kind, stage, plot: [Math.round(plot.width), Math.round(plot.height)], scale,
-    diameters: [...new Set(rings.map(r => r.width))], rings: rings.length, amounts: labels.map(l => l.text), ringOverlaps, ringOverlapArea: Math.round(ringOverlapArea), labelOverlaps })), null, 2));
+  console.log(JSON.stringify(results.map(({ kind, stage, plot, scale, rings, labels, wickGaps, ringOverlaps, ringOverlapArea, labelOverlaps }) => ({ kind, stage, plot: [Math.round(plot.width), Math.round(plot.height)], scale,
+    diameters: [...new Set(rings.map(r => r.width))], rings: rings.length, amounts: labels.map(l => l.text), ringOverlaps, ringOverlapArea: Math.round(ringOverlapArea),
+    minWickGap: Math.min(...wickGaps.map(w => w.gap)), labelOverlaps })), null, 2));
 } finally { await browser.close(); }

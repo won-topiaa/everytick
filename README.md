@@ -45,6 +45,11 @@ Source-available Trade + Vault frontend for **everytick**, the fully on-chain pe
 | `GET /api/ticking-fills-token`, `GET /api/v1/display/trades/{history,stream}` | Ticking integration (off unless `TICKING_ENABLED=1`) |
 
 ### Trading
+Large-trade circles sit 6px clear of candle wicks: sells above the high and buys below the low.
+Amount labels stay outward (sell above, buy below) and are omitted when space is unavailable;
+the tooltip retains the execution price and amount. Size tiers, same-side aggregation and compact-plot
+scaling are unchanged.
+
 #### Chart indicators
 
 The Indicators menu contains 123 studies. Search by name, abbreviation or description, filter by
