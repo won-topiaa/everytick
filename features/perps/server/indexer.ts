@@ -336,18 +336,29 @@ class Indexer {
     }
     try { this.vaultHist = JSON.parse(fs.readFileSync(this.file("vault.json"), "utf8")); } catch {}
   }
-  save() {
-    const w = (name: string, v: unknown) => { const p = this.file(name); fs.writeFileSync(p + ".tmp", JSON.stringify(v)); fs.renameSync(p + ".tmp", p); };
+  private saving = false;
+  async save() {
+    if (this.saving) return;
+    this.saving = true;
+    const w = async (name: string, v: unknown) => {
+      const p = this.file(name);
+      await fs.promises.writeFile(p + ".tmp", JSON.stringify(v));
+      await fs.promises.rename(p + ".tmp", p);
+    };
     try {
-      const tr: Record<string, Trade[]> = {}; for (const s of this.markets) tr[s.cfg.symbol] = s.trades.slice(0, 500); w("trades.json", tr);
+      const tr: Record<string, Trade[]> = {};
+      for (const s of this.markets) tr[s.cfg.symbol] = s.trades.slice(0, 500);
+      await w("trades.json", tr);
       for (const s of this.markets) {
         if (!s.dirty) continue; s.dirty = false;
         const o: any = { mark: {}, trade: {} };
         for (const ser of ["mark", "trade"] as const) for (const iv of INTERVALS) o[ser][iv] = [...s.candles[ser][iv].values()];
-        w(`candles-${s.cfg.idx}.json`, o);
+        await w(`candles-${s.cfg.idx}.json`, o);
+        await new Promise<void>((r) => setImmediate(r));
       }
-      if (this.vaultHist.length) w("vault.json", this.vaultHist);
+      if (this.vaultHist.length) await w("vault.json", this.vaultHist);
     } catch (e: any) { console.error("[indexer] save:", e?.message); }
+    finally { this.saving = false; }
   }
 }
 

@@ -18,7 +18,7 @@
 export const SOL_MINT = "So11111111111111111111111111111111111111112";
 export const MIN_USD = 10;
 /** SOL kept back for the deposit's own fee and the accounts it opens */
-export const SOL_RESERVE = 0.01;
+export const SOL_RESERVE = 0.006;
 export const EXPIRIES = [
   { key: "1d", label: "1 day", ms: 86_400_000 },
   { key: "7d", label: "7 days", ms: 7 * 86_400_000 },

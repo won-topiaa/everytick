@@ -110,7 +110,11 @@ export class JupLiq {
     // eight calls of a hundred at a time: the whole set in under a second on our own node, and no burst
     const data: (Buffer | null)[] = [];
     for (let i = 0; i < keys.length; i += 800) data.push(...(await readAccounts(keys.slice(i, i + 800))));
-    const read = keys.map((key, i) => ({ key, p: data[i] ? readJupPosition(new Uint8Array(data[i]!)) : null }));
+    const read: { key: string; p: ReturnType<typeof readJupPosition> | null }[] = new Array(keys.length);
+    for (let i = 0; i < keys.length; i++) {
+      if ((i & 127) === 127) await new Promise<void>((r) => setImmediate(r));
+      read[i] = { key: keys[i], p: data[i] ? readJupPosition(new Uint8Array(data[i]!)) : null };
+    }
     const b58 = (b: Uint8Array) => bs58.encode(b);
     const custodies = [...new Set(read.filter((r) => r.p && r.p.sizeUsd > 0).map((r) => b58(r.p!.collateralCustody)))];
     const rates = new Map<string, bigint | null>();
