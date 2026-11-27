@@ -39,6 +39,7 @@ import { jupDepths, jupOpen, jupClose, type JupDepthRow } from "./venuetrade/jup
 import { gmxDepths, gmxOpen, gmxClose, type GmxRow } from "./venuetrade/gmx";
 import { VENUE_FEE_BPS } from "./venuetrade/fee";
 import { PHOENIX_BUILDER_BPS } from "./phoenixbuilder";
+import { listMultiPoolAtomicMarkets } from "@/features/earn/server/multipool";
 
 const RELAY_URL = (process.env.RELAY_URL || "http://127.0.0.1:3112").replace(/\/$/, "");
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -61,6 +62,39 @@ interface PhxBookSnap {
 }
 
 const depthCache = new Map<string, { at: number; venues: VenueDepthInput[]; solUsd: number; phxSymbol: string | null }>();
+const MAJOR_SPOT_CAP_SYMBOLS = new Set(["SOL", "BTC", "ETH", "CBBTC", "WBTC", "JITOSOL", "JUPSOL"]);
+let atomicMarketsCache: { at: number; rows: Awaited<ReturnType<typeof listMultiPoolAtomicMarkets>> } | null = null;
+let atomicMarketsInflight: Promise<Awaited<ReturnType<typeof listMultiPoolAtomicMarkets>>> | null = null;
+async function readAtomicSpotCaps(sym: string): Promise<{ longUsd: number; shortUsd: number } | null> {
+  const now = Date.now();
+  let rows = atomicMarketsCache && now - atomicMarketsCache.at < 60_000 ? atomicMarketsCache.rows : null;
+  if (!rows) {
+    if (!atomicMarketsInflight) {
+      atomicMarketsInflight = listMultiPoolAtomicMarkets()
+        .then((r) => { atomicMarketsCache = { at: Date.now(), rows: r }; return r; })
+        .catch(() => atomicMarketsCache?.rows ?? [])
+        .finally(() => { atomicMarketsInflight = null; });
+    }
+    // Never stall live book depth on slow upstream lending APIs; return cached/empty within 250ms and warm in background.
+    rows = await Promise.race([
+      atomicMarketsInflight,
+      new Promise<Awaited<ReturnType<typeof listMultiPoolAtomicMarkets>>>((resolve) => setTimeout(() => resolve(atomicMarketsCache?.rows ?? []), 250)),
+    ]);
+  }
+  const matched = rows.filter((m) => canon(m.perpSymbol) === sym || canon(m.symbol) === sym);
+  if (!matched.length) return null;
+  const spotCap = MAJOR_SPOT_CAP_SYMBOLS.has(sym) ? 2_500_000 : 400_000;
+  let rawLong = 0, rawShort = 0;
+  for (const m of matched) {
+    for (const pool of m.pools) {
+      if (pool.canLong) rawLong += Math.max(0, pool.availUsdcUsd || 0);
+      if (pool.canShort) rawShort += Math.max(0, pool.availBorrowUsd || 0);
+    }
+  }
+  const longUsd = Math.min(rawLong * 0.5, spotCap);
+  const shortUsd = Math.min(rawShort * 0.5, spotCap);
+  return longUsd > 1000 || shortUsd > 1000 ? { longUsd, shortUsd } : null;
+}
 let phxListCache: { at: number; list: PhxMarketMeta[] } | null = null;
 
 async function readPhoenixMarkets(): Promise<PhxMarketMeta[]> {
@@ -225,6 +259,13 @@ export async function loadVenueDepths(rawSymbol: string): Promise<{
   return { symbol: sym, venues, solUsd, phxSymbol: phxMeta?.symbol ?? null };
 }
 
+export interface PoolDepthCurve {
+  longAvailableUsd: number;
+  shortAvailableUsd: number;
+  impactScaleBps: number;
+  minOffsetBps: number;
+}
+
 export interface UnifiedDepthResponse {
   symbol: string;
   at: number;
@@ -232,24 +273,54 @@ export interface UnifiedDepthResponse {
   venues: TradeVenue[];
   perVenueAvailableLongUsd: Partial<Record<TradeVenue, number>>;
   perVenueAvailableShortUsd: Partial<Record<TradeVenue, number>>;
+  poolOverlay?: {
+    longUsd: number;
+    shortUsd: number;
+    sources: number;
+    curves: PoolDepthCurve[];
+  };
   bids: UnifiedDepthBucket[];
   asks: UnifiedDepthBucket[];
 }
 
 export async function getUnifiedDepth(rawSymbol: string): Promise<UnifiedDepthResponse> {
-  const { symbol, venues } = await loadVenueDepths(rawSymbol);
+  const [{ symbol, venues }, atomicSpot] = await Promise.all([
+    loadVenueDepths(rawSymbol),
+    readAtomicSpotCaps(canon(rawSymbol)),
+  ]);
   const ladder = buildUnifiedDepthLadder(venues);
   const perVenueAvailableLongUsd: Partial<Record<TradeVenue, number>> = {};
   const perVenueAvailableShortUsd: Partial<Record<TradeVenue, number>> = {};
+  const curves: PoolDepthCurve[] = [];
   for (const v of venues) {
     if (v.venue === "phoenix") {
       perVenueAvailableLongUsd.phoenix = v.asks.reduce((s, [p, q]) => s + p * q, 0);
       perVenueAvailableShortUsd.phoenix = v.bids.reduce((s, [p, q]) => s + p * q, 0);
     } else {
-      perVenueAvailableLongUsd[v.venue] = v.longAvailableUsd * 0.92;
-      perVenueAvailableShortUsd[v.venue] = v.shortAvailableUsd * 0.92;
+      const longCap = Math.max(0, v.longAvailableUsd * 0.92);
+      const shortCap = Math.max(0, v.shortAvailableUsd * 0.92);
+      perVenueAvailableLongUsd[v.venue] = longCap;
+      perVenueAvailableShortUsd[v.venue] = shortCap;
+      if (longCap > 1000 || shortCap > 1000) {
+        curves.push({
+          longAvailableUsd: longCap,
+          shortAvailableUsd: shortCap,
+          impactScaleBps: v.venue === "jupiter" ? Math.max(25, v.maxPriceImpactBps || 65) : 85,
+          minOffsetBps: v.venue === "jupiter" ? 1.5 : 2.0,
+        });
+      }
     }
   }
+  if (atomicSpot && (atomicSpot.longUsd > 1000 || atomicSpot.shortUsd > 1000)) {
+    curves.push({
+      longAvailableUsd: atomicSpot.longUsd,
+      shortAvailableUsd: atomicSpot.shortUsd,
+      impactScaleBps: 55,
+      minOffsetBps: 2.5,
+    });
+  }
+  const poolLongUsd = curves.reduce((s, c) => s + c.longAvailableUsd, 0);
+  const poolShortUsd = curves.reduce((s, c) => s + c.shortAvailableUsd, 0);
   return {
     symbol,
     at: Date.now(),
@@ -257,6 +328,12 @@ export async function getUnifiedDepth(rawSymbol: string): Promise<UnifiedDepthRe
     venues: venues.map((v) => v.venue),
     perVenueAvailableLongUsd,
     perVenueAvailableShortUsd,
+    poolOverlay: {
+      longUsd: poolLongUsd,
+      shortUsd: poolShortUsd,
+      sources: curves.length,
+      curves,
+    },
     bids: ladder.bids,
     asks: ladder.asks,
   };
