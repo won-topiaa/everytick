@@ -19,7 +19,12 @@ export { INTERVALS } from "./livemarket";
 export type { Category, MarketRow } from "./livemarket";
 
 interface Book { bids: [number, number][]; asks: [number, number][]; mid: number | null }
-type Listener = (frame: Uint8Array) => void;
+export interface StreamFrameMeta { type: string; conflateKey?: string; droppable?: boolean; seq?: number }
+type Listener = (frame: Uint8Array, meta?: StreamFrameMeta) => void;
+interface ReplayEntry { seq: number; type: string; sec?: number; frame: Uint8Array }
+interface SymbolReplay { droppedSeq: number; events: ReplayEntry[]; latestBook?: { seq: number; bookSeq: number; frame: Uint8Array } }
+const REPLAY_GLOBAL_MAX = 64;
+const REPLAY_SYMBOL_MAX = 96;
 const streamEncoder = new TextEncoder();
 
 const g = globalThis as unknown as { __etLive?: LiveHub };
@@ -38,6 +43,11 @@ const g = globalThis as unknown as { __etLive?: LiveHub };
 export class LiveHub {
   markets = new Map<string, MarketRow>();
   books = new Map<string, Book>();
+  bookSeq = new Map<string, number>();
+  eventSeq = 0;
+  globalReplay: ReplayEntry[] = [];
+  globalDroppedSeq = 0;
+  symbolReplay = new Map<string, SymbolReplay>();
   /** when the order-book channel last spoke for each market (its book wins over the stats message's coarser copy) */
   fineBookAt = new Map<string, number>();
   trades = new Map<string, Print[]>();
@@ -447,8 +457,9 @@ export class LiveHub {
         const levels = (side: any[]) => side.map((l: any) => [Number(l[0]), Number(l[1])] as [number, number]).filter((l) => l[0] > 0 && l[1] > 0).slice(0, BOOK_LEVELS);
         const bids = levels(book.bids).sort((a, b) => b[0] - a[0]);
         const asks = levels(book.asks).sort((a, b) => a[0] - b[0]);
-        this.books.set(symbol, { bids, asks, mid: num(book.mid) });
-        this.emit(symbol, { type: "book", symbol, book: this.books.get(symbol) });
+        const nextBook = { bids, asks, mid: num(book.mid) };
+        const bSeq = this.setBook(symbol, nextBook);
+        this.emit(symbol, { type: "book", symbol, book: nextBook, bookSeq: bSeq });
       }
       this.emit(symbol, { type: "stats", symbol, market: row });
     } catch { /* the socket fills the same fields */ }
@@ -509,8 +520,8 @@ export class LiveHub {
       asks.sort((a, b) => a[0] - b[0]);
       const book = { bids: bids.slice(0, BOOK_LEVELS), asks: asks.slice(0, BOOK_LEVELS), mid: num(m.orderbook.mid) };
       this.fineBookAt.set(m.symbol, Date.now());
-      this.books.set(m.symbol, book);
-      this.emit(m.symbol, { type: "book", symbol: m.symbol, book });
+      const bSeq = this.setBook(m.symbol, book);
+      this.emit(m.symbol, { type: "book", symbol: m.symbol, book, bookSeq: bSeq });
       return;
     }
     if (m.channel === "trades" && Array.isArray(m.trades) && this.markets.has(m.symbol)) {
@@ -669,19 +680,63 @@ export class LiveHub {
 
 
 
-  snapshot(symbol: string, interval: number) {
+  setBook(symbol: string, book: Book): number {
+    const next = (this.bookSeq.get(symbol) || 0) + 1;
+    this.books.set(symbol, book);
+    this.bookSeq.set(symbol, next);
+    return next;
+  }
+
+  snapshot(symbol: string, interval: number, opts?: { bookLevels?: number }) {
     const focus = this.markets.get(symbol) || this.list()[0] || null;
+    const fullBook = focus ? this.books.get(focus.symbol) || null : null;
+    const lim = opts?.bookLevels && opts.bookLevels > 0 ? opts.bookLevels : 0;
+    const book = fullBook && lim ? { bids: fullBook.bids.slice(0, lim), asks: fullBook.asks.slice(0, lim), mid: fullBook.mid } : fullBook;
+    const bookPartial = !!(fullBook && lim && (fullBook.bids.length > lim || fullBook.asks.length > lim));
     return {
       type: "hello",
+      seq: this.eventSeq,
+      bookSeq: focus ? (this.bookSeq.get(focus.symbol) || 0) : 0,
+      bookPartial,
       now: Date.now(),
       ready: this.ready,
       error: this.error,
       markets: this.list(),
       focus: focus?.symbol || null,
       market: focus,
-      book: focus ? this.books.get(focus.symbol) || null : null,
+      book,
       trades: focus ? (this.trades.get(focus.symbol) || []).slice(0, 80) : [],
       interval,
+    };
+  }
+
+  replaySince(symbol: string, interval: number, sinceSeq: number): { ok: true; seq: number; bookSeq: number; frames: Uint8Array[] } | { ok: false } {
+    if (!Number.isSafeInteger(sinceSeq) || sinceSeq <= 0 || sinceSeq > this.eventSeq) return { ok: false };
+    if (sinceSeq <= this.globalDroppedSeq) return { ok: false };
+    const symBuf = this.symbolReplay.get(symbol);
+    if (symBuf && sinceSeq <= symBuf.droppedSeq) return { ok: false };
+    if (!symBuf && sinceSeq < this.eventSeq) return { ok: false };
+
+    const out: { seq: number; frame: Uint8Array }[] = [];
+    for (const e of this.globalReplay) {
+      if (e.seq > sinceSeq) out.push({ seq: e.seq, frame: e.frame });
+    }
+    if (symBuf) {
+      for (const e of symBuf.events) {
+        if (e.seq <= sinceSeq) continue;
+        if (e.sec !== undefined && e.sec !== interval) continue;
+        out.push({ seq: e.seq, frame: e.frame });
+      }
+      if (symBuf.latestBook && symBuf.latestBook.seq > sinceSeq) {
+        out.push({ seq: symBuf.latestBook.seq, frame: symBuf.latestBook.frame });
+      }
+    }
+    out.sort((a, b) => a.seq - b.seq);
+    return {
+      ok: true,
+      seq: this.eventSeq,
+      bookSeq: this.bookSeq.get(symbol) || 0,
+      frames: out.map((x) => x.frame),
     };
   }
 
@@ -689,27 +744,95 @@ export class LiveHub {
     const slot = { symbol, interval, send };
     this.listeners.add(slot);
     this.watched.add(symbol);
+    if (!this.symbolReplay.has(symbol)) this.symbolReplay.set(symbol, { droppedSeq: 0, events: [] });
     this.watchSymbol(symbol);
     this.hydrateSoon(symbol).catch(() => undefined);
     return () => this.listeners.delete(slot);
   }
 
+  private recordSymbolReplay(symbol: string, msg: any, seq: number, frame: Uint8Array) {
+    let buf = this.symbolReplay.get(symbol);
+    if (!buf) {
+      buf = { droppedSeq: 0, events: [] };
+      this.symbolReplay.set(symbol, buf);
+    }
+    if (msg.type === "book") {
+      buf.latestBook = { seq, bookSeq: Number(msg.bookSeq) || (this.bookSeq.get(symbol) || 0), frame };
+      return;
+    }
+    const sec = typeof msg.sec === "number" ? msg.sec : undefined;
+    // Conflate latest stats/forming-bar per key inside replay buffer so bursts do not evict trades.
+    if (msg.type === "stats") {
+      const idx = buf.events.findIndex((e) => e.type === "stats");
+      if (idx >= 0) buf.events.splice(idx, 1);
+    } else if (msg.type === "bar" && sec !== undefined) {
+      const idx = buf.events.findIndex((e) => e.type === "bar" && e.sec === sec);
+      if (idx >= 0) buf.events.splice(idx, 1);
+    }
+    buf.events.push({ seq, type: String(msg.type || ""), sec, frame });
+    while (buf.events.length > REPLAY_SYMBOL_MAX) {
+      const evicted = buf.events.shift();
+      if (evicted && evicted.seq > buf.droppedSeq) buf.droppedSeq = evicted.seq;
+    }
+  }
+
+  private metaFor(msg: any, seq: number): StreamFrameMeta {
+    const type = String(msg?.type || "");
+    if (type === "book" || type === "stats" || type === "mids" || type === "markets") {
+      return { type, conflateKey: type, droppable: true, seq };
+    }
+    if ((type === "bar" || type === "bars") && typeof msg?.sec === "number") {
+      return { type, conflateKey: `${type}:${msg.sec}`, droppable: true, seq };
+    }
+    return { type, droppable: true, seq };
+  }
+
   emit(symbol: string, msg: any) {
-    let frame: Uint8Array | undefined;
+    const hasWatched = this.watched.has(symbol);
+    let hasListener = false;
     for (const l of this.listeners) {
       if (msg.type === "bar" || msg.type === "bars" || msg.type === "barsPatch" || msg.type === "trade" || msg.type === "book" || msg.type === "stats") {
         if (l.symbol !== symbol) continue;
         if ((msg.type === "bar" || msg.type === "bars" || msg.type === "barsPatch") && l.interval !== msg.sec) continue;
       }
-      frame ??= streamEncoder.encode(`data: ${JSON.stringify(msg)}\n\n`);
-      l.send(frame);
+      hasListener = true;
+      break;
+    }
+    if (!hasListener && !hasWatched) return;
+
+    const seq = ++this.eventSeq;
+    const frame = streamEncoder.encode(`id: ${seq}\ndata: ${JSON.stringify(msg)}\n\n`);
+    this.recordSymbolReplay(symbol, msg, seq, frame);
+    if (!hasListener) return;
+
+    const meta = this.metaFor(msg, seq);
+    for (const l of this.listeners) {
+      if (msg.type === "bar" || msg.type === "bars" || msg.type === "barsPatch" || msg.type === "trade" || msg.type === "book" || msg.type === "stats") {
+        if (l.symbol !== symbol) continue;
+        if ((msg.type === "bar" || msg.type === "bars" || msg.type === "barsPatch") && l.interval !== msg.sec) continue;
+      }
+      l.send(frame, meta);
     }
   }
 
   emitAll(msg: unknown) {
+    if (!this.listeners.size && !this.watched.size) return;
+    const seq = ++this.eventSeq;
+    const frame = streamEncoder.encode(`id: ${seq}\ndata: ${JSON.stringify(msg)}\n\n`);
+    const type = String((msg as { type?: string })?.type || "");
+    // Conflate latest mids so high-frequency mid ticks never evict marketsPatch frames from replay.
+    if (type === "mids") {
+      const idx = this.globalReplay.findIndex((e) => e.type === "mids");
+      if (idx >= 0) this.globalReplay.splice(idx, 1);
+    }
+    this.globalReplay.push({ seq, type, frame });
+    while (this.globalReplay.length > REPLAY_GLOBAL_MAX) {
+      const evicted = this.globalReplay.shift();
+      if (evicted && evicted.seq > this.globalDroppedSeq) this.globalDroppedSeq = evicted.seq;
+    }
     if (!this.listeners.size) return;
-    const frame = streamEncoder.encode(`data: ${JSON.stringify(msg)}\n\n`);
-    for (const l of this.listeners) l.send(frame);
+    const meta = this.metaFor(msg, seq);
+    for (const l of this.listeners) l.send(frame, meta);
   }
 }
 

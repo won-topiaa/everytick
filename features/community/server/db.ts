@@ -6,6 +6,7 @@ import "server-only";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { tuneSqlite } from "@/lib/server/sqlite-tuning";
 import { DAY_LIMIT, GAP_MS, HIDE_AT, type Post } from "../model/talk";
 
 let cached: DatabaseSync | null = null;
@@ -14,8 +15,8 @@ function db(): DatabaseSync {
   const path = process.env.TALK_DB || join(dirname(process.env.POINTS_DB || "/opt/everytick-terminal/data/points.sqlite"), "talk.sqlite");
   mkdirSync(dirname(path), { recursive: true });
   const d = new DatabaseSync(path);
+  tuneSqlite(d, { cacheKb: 8000 });
   d.exec(`
-    PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY AUTOINCREMENT, room TEXT NOT NULL, wallet TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, held REAL, held_usd REAL, hidden INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS posts_room ON posts (room, id DESC);
     CREATE INDEX IF NOT EXISTS posts_wallet ON posts (wallet, at DESC);

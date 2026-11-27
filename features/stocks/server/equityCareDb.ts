@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { tuneSqlite } from "../../../lib/server/sqlite-tuning.ts";
 import { finer, mergeArchive, type EquityPage, type Row } from "../model/archiveGap.ts";
 
 export type Job = { symbol: string; sec: number; lane: string; cursor: number; attempts: number };
@@ -15,9 +16,9 @@ export class EquityCareDb {
   private registered = new Set<string>();
   constructor(file: string, readOnly = false) {
     this.db = new DatabaseSync(file, { readOnly });
-    this.db.exec("PRAGMA busy_timeout=100");
+    tuneSqlite(this.db, { readOnly, busyTimeoutMs: readOnly ? 100 : 5000, cacheKb: readOnly ? 16000 : 32000, mmapMb: 64 });
     if (readOnly) return;
-    this.db.exec(`PRAGMA journal_mode=WAL;
+    this.db.exec(`
       CREATE TABLE IF NOT EXISTS repairs (
         series TEXT,source TEXT,sec INTEGER,t INTEGER,o REAL,h REAL,l REAL,c REAL,v REAL,n INTEGER,
         PRIMARY KEY(series,source,sec,t)) WITHOUT ROWID;

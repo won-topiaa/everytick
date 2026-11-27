@@ -6,6 +6,7 @@ import { jupStats } from "@/features/spot/server/jupbudget";
 import { routeStats } from "@/features/perps/server/sender";
 import { ROLE, WORKER_URL } from "@/lib/server/role";
 import { loopLag } from "@/lib/server/looplag";
+import { sseMetrics } from "@/lib/server/subscription-stream";
 export const dynamic = "force-dynamic";
 
 /** Everything an order needs: market data, the order service (relay), the Solana RPC and Phoenix's API. */
@@ -38,6 +39,6 @@ export async function GET() {
   return Response.json({
     ok, markets, checks, time: Date.now(),
     node: { rpc: node, local: node.find((n) => n.local) || null, geyser: geyserStatus(), tape: tapeStatus() },
-    send: routeStats, jupiter: jupStats(), role: ROLE, lag: loopLag(), worker,
+    send: routeStats, jupiter: jupStats(), sse: sseMetrics(), role: ROLE, lag: loopLag(), worker,
   }, { status: ok ? 200 : 503, headers: { "cache-control": "no-store" } });
 }

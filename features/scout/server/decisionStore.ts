@@ -11,7 +11,7 @@ function db() {
   const dir=process.env.DATA_DIR || "/opt/everytick-terminal/data";
   mkdirSync(dir,{recursive:true});
   const store=new DatabaseSync(path.join(dir,"scout-observations.sqlite"));
-  store.exec(`PRAGMA busy_timeout=1500; PRAGMA journal_mode=WAL;
+  store.exec(`PRAGMA busy_timeout=1500; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;
     CREATE TABLE IF NOT EXISTS rate(scope TEXT,id TEXT,day INTEGER,t INTEGER,value REAL,PRIMARY KEY(scope,id,day));
     CREATE TABLE IF NOT EXISTS migration(mint TEXT PRIMARY KEY,symbol TEXT,pool TEXT,occurred INTEGER,seen INTEGER,amount TEXT,done INTEGER DEFAULT 0,prior REAL,support INTEGER);
     CREATE TABLE IF NOT EXISTS probe(mint TEXT,minute INTEGER,at INTEGER,state TEXT,impact REAL,outAmount TEXT,minOut TEXT,venues TEXT,PRIMARY KEY(mint,minute));

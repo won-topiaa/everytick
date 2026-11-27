@@ -31,6 +31,17 @@ export async function register() {
       setTimeout(() => { import("./features/scout/server/collect").then(({ startCollector }) => startCollector()).catch(() => undefined); }, 15_000).unref?.();
     }
   }
+  // points: every registered wallet is re-scored on a schedule in worker (or dev all), never stalling web event loop
+  if (ROLE !== "web" && process.env.POINTS_SYNC_MIN !== "0") {
+    const { syncAll } = await import("./features/points/server/db");
+    const every = Math.max(5, Number(process.env.POINTS_SYNC_MIN || 15)) * 60_000;
+    let running = false;
+    setInterval(() => {
+      if (running) return;
+      running = true;
+      syncAll().catch(() => undefined).finally(() => { running = false; });
+    }, every).unref?.();
+  }
   if (ROLE === "worker") { warmTokens(); return; } // the worker never touches the trading path
   const { live } = await import("./features/perps/server/live");
   if (ROLE === "web") { const { startPulseMirror, startWhalesMirror } = await import("./features/markets/server/initial"); startPulseMirror(); startWhalesMirror(); }
@@ -62,15 +73,5 @@ export async function register() {
   }, 4000).unref?.();
   // the markets' own history is written from the first minutes, not from the first visitor
   setTimeout(() => { Promise.all([import("./features/perps/server/markethistory"), import("./features/perps/server/live")]).then(([h, l]) => h.startTickLog(() => l.live().list())).catch(() => undefined); }, 9000).unref?.();
-  // points: every registered wallet is re-scored on a schedule (wash checks must not wait for a visit)
-  if (process.env.POINTS_SYNC_MIN !== "0") {
-    const { syncAll } = await import("./features/points/server/db");
-    const every = Math.max(5, Number(process.env.POINTS_SYNC_MIN || 15)) * 60_000;
-    let running = false;
-    setInterval(() => {
-      if (running) return;
-      running = true;
-      syncAll().catch(() => undefined).finally(() => { running = false; });
-    }, every);
-  }
+  // points background sync runs in worker (or dev ROLE=all) below, never on the web trading hot path
 }
