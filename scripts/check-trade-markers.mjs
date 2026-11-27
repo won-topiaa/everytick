@@ -69,7 +69,7 @@ try {
         const rings = [...el.querySelectorAll(".tmark i")].map(node => ({ ...rect(node), side: node.parentElement.classList.contains("sell") ? "sell" : "buy" }));
         const labels = [...el.querySelectorAll(".tmark b")].map(node => ({ ...rect(node), text: node.textContent, font: getComputedStyle(node).fontSize,
           outward: node.classList.contains(node.parentElement.classList.contains("sell") ? "above" : "below") }));
-        const canvas = el.parentElement.querySelector(".sdk-base"), canvasRect = rect(canvas);
+        const canvas = el.closest(".chart-host").querySelector(".sdk-base"), canvasRect = rect(canvas);
         const pixels = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
         const sx = canvas.width / canvasRect.width, sy = canvas.height / canvasRect.height;
         const wickGaps = rings.flatMap(ring => {

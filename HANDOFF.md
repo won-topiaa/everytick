@@ -10,12 +10,21 @@
   collision avoidance, and exact execution prices in details unchanged.
 - Implemented: candle wick projection, 6px ring clearance, outward-only labels, and same-side merge
   clearance after radius growth. Execution prices and sizing rules are unchanged.
-- Focused layout/aggregation tests (24) and typecheck passed. Baseline screenshots captured.
-- Pending: full tests/build and desktop/mobile normal/fullscreen browser verification, including ring,
-  label and candle-wick overlap measurements. Run `scripts/check-trade-markers.mjs` against the local
-  production preview with an output directory; its fixture covers opposing fills and details.
+- Implementation commit: `1a824eb` (verification/handoff commits follow).
+- Complete: 1,188 tests, `npx tsc --noEmit`, production build, and nine desktop compact/large/mobile
+  panel/fullscreen/restored browser checks passed without browser errors.
+- Measured ring overlaps: desktop compact panel 3 -> 0; mobile panel 6 -> 0; all nine final views
+  have zero ring or label overlaps and at least 6px measured wick clearance.
+- Keyboard focus, arrow navigation, pointer/touch details, execution prices, compact scaling and
+  fullscreen restoration passed. No implementation work remains; this change is not deployed.
+- Evidence: session files `marker-candle-baseline/` and `marker-candle-fixed/` contain screenshots and
+  `metrics.json`. Reproduce using the command below; its fixtures never contact trading services.
 - Backup policy for this task: update this handoff and normally push meaningful commits to the
   existing GitHub feature branch. No GitHub main/force push/PR, internal canonical push, or deployment.
+
+```sh
+node --experimental-strip-types scripts/check-trade-markers.mjs http://127.0.0.1:3100 OUTPUT_DIR
+```
 
 The renderer now picks parallel-channel lines, including the dashed middle line, and rectangle borders or
 anchors, rather than their filled interiors. Dragging the fill pans the chart without changing saved drawing
