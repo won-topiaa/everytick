@@ -1,5 +1,7 @@
 import type { CollateralAsset } from "../server/collateral-assets";
-import { SOL_KEEP } from "../../wallet/model/send.ts";
+
+/** Small SOL fee cushion kept in wallet (0.002 SOL ≈ 25+ Solana transactions). */
+export const ORDER_SOL_KEEP = 0.002;
 
 export interface FundingWallet {
   owner: string; phoenixUsdc: number; sol: number; solUsd: number | null;
@@ -12,7 +14,7 @@ export function walletCollateral(asset: CollateralAsset, wallet: FundingWallet |
     units = wallet?.phoenixUsdc ?? 0;
     price = 1;
   } else if (asset.id === "SOL" && wallet && wallet.sol > 0) {
-    units = Math.max(0, wallet.sol - Number(SOL_KEEP) / 1e9);
+    units = Math.max(0, wallet.sol - ORDER_SOL_KEEP);
     price = (wallet.solUsd ?? 0) / wallet.sol;
   } else {
     const token = wallet?.rows.find(row => row.mint === asset.id);

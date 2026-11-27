@@ -96,7 +96,8 @@ test("a SOL deposit is refused past Phoenix's caps or the wallet's balance, neve
   const S = 1_000_000_000n;
   const base = { walletLamports: 10n * S, perTraderMax: 1000n * S, mine: 0n, globalMax: 50_000n * S, globalNow: 6_819n * S };
   assert.equal(solDepositPlan({ ...base, lamports: 2n * S }).ok, true);
-  assert.match(solDepositPlan({ ...base, lamports: 10n * S }).message, /0\.01 SOL/);           // nothing left for fees
+  assert.match(solDepositPlan({ ...base, lamports: 10n * S }).message, /0\.002 SOL/);          // nothing left for fees
+  assert.equal(solDepositPlan({ ...base, walletLamports: 8_000_000n, lamports: 5_000_000n }).ok, true); // small SOL wallet allowed
   assert.match(solDepositPlan({ ...base, lamports: 2n * S, mine: 999n * S }).message, /at most 1\.0000 SOL/);
   assert.match(solDepositPlan({ ...base, lamports: 2n * S, globalNow: 50_000n * S }).message, /cap is full/);
   assert.match(solDepositPlan({ ...base, lamports: 0n }).message, /Enter an amount/);

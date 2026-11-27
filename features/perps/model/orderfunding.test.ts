@@ -6,7 +6,7 @@ const asset = (id: string, discount = 0) => ({ id, maxDiscountBps: discount }) a
 const wallet = { owner: "wallet", sol: 2, solUsd: 140, phoenixUsdc: 12, rows: [{ mint: "btc", amount: 0.01, usd: 800 }] };
 
 test("ticket funding values spendable SOL at the discounted unit price and keeps network fees", () => {
-  assert.deepEqual(walletCollateral(asset("SOL", 2000), wallet), { asset:asset("SOL", 2000), credit:56, value:1.99*56 });
+  assert.deepEqual(walletCollateral(asset("SOL", 2000), wallet), { asset:asset("SOL", 2000), credit:56, value:1.998*56 });
   assert.equal(walletCollateral(asset("USDC"), wallet).value, 12);
   assert.equal(walletCollateral(asset("btc", 2000), wallet).value, 640);
 });

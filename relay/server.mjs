@@ -10,9 +10,9 @@ import { AccountRole } from "@solana/kit";
 import * as venue from "@ellipsis-labs/rise";
 
 // ---- Isolated Gasless Sponsor Fee-Payer (zero-drain: sponsor pubkey is NEVER passed to any instruction) ----
-const SPONSORABLE_KINDS = new Set(["market", "limit", "stop", "cancel", "replace", "scale", "withdraw", "fund", "close-all"]);
+const SPONSORABLE_KINDS = new Set(["market", "limit", "stop", "cancel", "replace", "scale", "withdraw", "withdraw-sol", "deposit", "deposit-sol", "bracket", "fund", "close-all"]);
 const SPONSOR_MIN_BAL = 50_000_000; // 0.05 SOL safety floor
-const SPONSOR_WALLET_LOW_SOL = 4_000_000; // auto-sponsor when trader has < 0.004 SOL
+const SPONSOR_WALLET_LOW_SOL = 5_000_000; // auto-sponsor when trader has < 0.005 SOL
 const SPONSOR_DAILY_CAP = Math.max(10_000_000, Math.floor(Number(process.env.GAS_SPONSOR_DAILY_SOL || 0.5) * 1e9));
 const SPONSOR_PER_WALLET_CAP = 5_000_000; // 0.005 SOL/wallet/day
 const SPONSOR_PER_WALLET_TXS = 40;
@@ -831,7 +831,7 @@ async function fundingInstructions(authority, funding) {
   const balance = BigInt(row?.balance ?? 0);
   let delta;
   if (native) {
-    if (BigInt(accounts[1]?.lamports ?? 0) < amount + SOL_FEE_RESERVE) throw new Error("Keep 0.01 SOL in your wallet for fees.");
+    if (BigInt(accounts[1]?.lamports ?? 0) < amount + SOL_FEE_RESERVE) throw new Error("Keep 0.002 SOL in your wallet for fees.");
     const rent = await rpcCall("getMinimumBalanceForRentExemption", [data.length]);
     delta = BigInt(accounts[0].lamports) - BigInt(rent) - balance;
   } else {
@@ -1392,7 +1392,13 @@ async function buildWith(body, active) {
       const plan = solDepositPlan({ lamports, walletLamports: wallet, perTraderMax: mine.max ?? meta.maxPerTraderBalance, mine: mine.lamports, globalMax: meta.maxGlobalBalance, globalNow: meta.currGlobalBalance });
       if (!plan.ok) return plan;
       const flow = await venue.buildNativeSolDepositFlow({ authority, lamports }, ixc);
-      return { ok: true, tx: await pack(authority, flow.instructions) };
+      const sponsor = await pickSponsor(authority, kind, authority, flow.instructions, body.gasless);
+      const tx = await pack(sponsor ? sponsor.publicKey.toBase58() : authority, flow.instructions, [], {
+        speed: body.speed,
+        sponsorKp: sponsor,
+        sponsorFor: sponsor ? authority : null,
+      });
+      return { ok: true, tx, ...(sponsor ? { sponsored: true, sponsor: sponsor.publicKey.toBase58() } : {}) };
     }
     const mine = await nativeSolOf(authority);
     const all = body.all === true;
@@ -1406,7 +1412,13 @@ async function buildWith(body, active) {
       action: all ? { kind: "withExcess", lamports: mine.lamports } : { kind: "withExcess", lamports },
       globalTraderIndex: req.globalTraderIndexAddresses, activeTraderBuffer: req.arenaAddresses,
     });
-    return { ok: true, tx: await pack(authority, [ix]) };
+    const sponsor = await pickSponsor(authority, kind, authority, [ix], body.gasless);
+    const tx = await pack(sponsor ? sponsor.publicKey.toBase58() : authority, [ix], [], {
+      speed: body.speed,
+      sponsorKp: sponsor,
+      sponsorFor: sponsor ? authority : null,
+    });
+    return { ok: true, tx, ...(sponsor ? { sponsored: true, sponsor: sponsor.publicKey.toBase58() } : {}) };
   } else if (kind === "withdraw") {
     if (positionAuthority) return { ok: false, message: "Withdrawals need your wallet, not one-click." };
     const usd = Number(body.amount);
@@ -1437,37 +1449,102 @@ async function buildWith(body, active) {
     } catch (e) {
       if (e?.simulated && e?.flightFee) throw e;
       const msg = String(e.message || "");
-      return { ok: false, message: /^(Invalid collateral|Collateral amount|Phoenix (is not|cannot credit)|Open your Phoenix|Keep 0.01)/.test(msg) ? msg : "Could not verify the deposit and order with Phoenix. Refresh and try again." };
+      return { ok: false, message: /^(Invalid collateral|Collateral amount|Phoenix (is not|cannot credit)|Open your Phoenix|Keep 0\.00?2)/.test(msg) ? msg : "Could not verify the deposit and order with Phoenix. Refresh and try again." };
     }
   }
-  const sponsor = await pickSponsor(authority, kind, feePayer, ixs, body.gasless);
+  const refillIx = await autoPhoenixSolGasRefillIx(authority, feePayer, kind);
+  const candidateIxs = refillIx ? [refillIx, ...ixs] : ixs;
+  const sponsor = await pickSponsor(authority, kind, feePayer, candidateIxs, body.gasless);
   const effectivePayer = sponsor ? sponsor.publicKey.toBase58() : feePayer;
-  const tx = await pack(effectivePayer, ixs, [], {
-    speed: body.speed,
-    sessionPayer: feePayer !== authority,
-    sponsorKp: sponsor,
-    sponsorFor: sponsor ? authority : null,
-  });
+  let tx;
+  let gasRefilled = false;
+  if (refillIx) {
+    try {
+      tx = await pack(effectivePayer, candidateIxs, [], {
+        speed: body.speed,
+        sessionPayer: feePayer !== authority,
+        sponsorKp: sponsor,
+        sponsorFor: sponsor ? authority : null,
+      });
+      gasRefilled = true;
+    } catch {
+      // If all Phoenix SOL is locked as active margin, transparently fall back to the plain order.
+      tx = await pack(effectivePayer, ixs, [], {
+        speed: body.speed,
+        sessionPayer: feePayer !== authority,
+        sponsorKp: sponsor,
+        sponsorFor: sponsor ? authority : null,
+      });
+    }
+  } else {
+    tx = await pack(effectivePayer, ixs, [], {
+      speed: body.speed,
+      sessionPayer: feePayer !== authority,
+      sponsorKp: sponsor,
+      sponsorFor: sponsor ? authority : null,
+    });
+  }
   return {
     ok: true,
     tx,
+    ...(gasRefilled ? { gasRefilled: true } : {}),
     ...(sponsor ? { sponsored: true, sponsor: sponsor.publicKey.toBase58() } : {}),
   };
+}
+
+const GAS_REFILL_KINDS = new Set(["market", "limit", "stop", "cancel", "replace", "bracket", "close-all"]);
+const GAS_REFILL_TRIGGER_LAMPORTS = 5_000_000; // < 0.005 SOL in native wallet triggers automatic top-up from Phoenix SOL collateral
+const GAS_REFILL_TARGET_LAMPORTS = 10_000_000n; // withdraw up to 0.01 SOL into wallet inside the same order TX
+
+/**
+ * When a trader's native wallet SOL is low (< 0.005 SOL) but they have SOL posted inside Phoenix,
+ * atomically withdraw up to 0.01 SOL back to their wallet inside the same order transaction so
+ * gas seamlessly comes out of their Phoenix SOL balance.
+ */
+async function autoPhoenixSolGasRefillIx(authority, feePayer, kind) {
+  if (feePayer !== authority || !GAS_REFILL_KINDS.has(kind)) return null;
+  try {
+    const wBal = await walletLamportsCached(authority);
+    if (wBal >= GAS_REFILL_TRIGGER_LAMPORTS) return null;
+    const mine = await nativeSolOf(authority);
+    if (!mine.known || mine.lamports < 5_000_000n) return null;
+    const withdrawLamports = mine.lamports > GAS_REFILL_TARGET_LAMPORTS + 1_000_000n
+      ? GAS_REFILL_TARGET_LAMPORTS
+      : mine.lamports - 1_000_000n;
+    if (withdrawLamports < 3_000_000n) return null;
+    const ixc = ixClient();
+    const [req, traderAccount] = await Promise.all([
+      venue.fetchRequiredAccounts(ixc),
+      client.pda.getTraderAddress({ authority, traderPdaIndex: 0, subaccountIndex: 0 }),
+    ]);
+    return venue.buildWithdrawNativeSolIx({
+      trader: authority,
+      traderAccount,
+      perpAssetMap: req.perpAssetMapKey,
+      destination: authority,
+      withdrawQueue: req.withdrawQueueKey,
+      action: { kind: "withExcess", lamports: withdrawLamports },
+      globalTraderIndex: req.globalTraderIndexAddresses,
+      activeTraderBuffer: req.arenaAddresses,
+    });
+  } catch {
+    return null;
+  }
 }
 
 /**
  * How much of a SOL deposit Phoenix will count as collateral, and whether the wallet can pay it. SyncNative clamps a
  * deposit to the per-trader and exchange-wide caps instead of refusing it, so lamports past the cap would sit in the
  * trader account uncounted: the deposit is refused before it is signed instead, with the room that is left. The
- * wallet keeps 0.01 SOL for fees and the account resize.
+ * wallet keeps 0.002 SOL (~25x tx fee) for network fees.
  */
-const SOL_FEE_RESERVE = 10_000_000n;
+const SOL_FEE_RESERVE = 2_000_000n;
 function solDepositPlan({ lamports, walletLamports, perTraderMax, mine, globalMax, globalNow }) {
   if (!(lamports > 0n)) return { ok: false, message: "Enter an amount." };
   const room = [perTraderMax - mine, globalMax - globalNow].reduce((a, b) => (b < a ? b : a));
   if (room <= 0n) return { ok: false, message: "Phoenix is not taking more SOL as collateral right now (its cap is full)." };
   if (lamports > room) return { ok: false, message: "Phoenix takes at most " + (Number(room) / 1e9).toFixed(4) + " SOL more as collateral right now." };
-  if (walletLamports < lamports + SOL_FEE_RESERVE) return { ok: false, message: "Not enough SOL in your wallet: keep about 0.01 SOL for fees." };
+  if (walletLamports < lamports + SOL_FEE_RESERVE) return { ok: false, message: "Not enough SOL in your wallet: keep about 0.002 SOL for fees." };
   return { ok: true };
 }
 /** The client the SDK's flows ask for (an instruction client): Phoenix's addresses, the exchange, and account reads on our lanes. */
