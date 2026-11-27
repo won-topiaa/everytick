@@ -24,7 +24,10 @@ export async function POST(req: Request) {
       signal: AbortSignal.timeout(20000),
     });
     const text = await r.text();
-    return new Response(text, { status: r.status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+    const headers: Record<string, string> = { "content-type": "application/json", "cache-control": "no-store" };
+    const rms = r.headers.get("x-relay-ms");
+    if (rms) headers["x-relay-ms"] = rms;
+    return new Response(text, { status: r.status, headers });
   } catch {
     return Response.json({ ok: false, code: "relay", message: "The order service is restarting. Try again in a few seconds." }, { status: 503 });
   }

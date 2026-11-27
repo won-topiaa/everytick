@@ -22,7 +22,8 @@ export async function POST(req: Request) {
   try {
     const hub = sender();
     const r = hub.submit(b.tx);
-    const wait = Math.min(3000, Math.max(0, Number(b.wait) || 0));
+    const accepted = b.until === "accepted";
+    const wait = accepted ? 0 : Math.min(3000, Math.max(0, Number(b.wait) || 0));
     const until: Until = b.until === "landed" ? "landed" : "confirmed";
     return json(publicRec(wait ? (await hub.wait(r.sig, wait, until)) || r : r));
   } catch (e: any) { return json({ error: String(e?.message ?? e) }, 400); }

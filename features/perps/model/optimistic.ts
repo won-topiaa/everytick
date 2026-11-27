@@ -1,0 +1,133 @@
+import type { Pos, Resting } from "./account.ts";
+
+export interface OptimisticAction {
+  id: string;
+  owner: string;
+  sig?: string;
+  kind: "market" | "limit" | "stop" | "close" | "cancel";
+  symbol: string;
+  side?: "long" | "short";
+  size?: number;
+  price?: number;
+  leverage?: number;
+  sub: number;
+  isolated?: boolean;
+  reduceOnly?: boolean;
+  fraction?: number;
+  orderId?: string;
+  createdAt: number;
+  state: "submitting" | "sent" | "landed" | "failed";
+  landedAt?: number;
+}
+
+export interface MarkLookup {
+  symbol: string;
+  mark: number | null;
+  maxLeverage?: number;
+}
+
+/**
+ * Pure optimistic overlay for positions and resting orders.
+ * Keeps the terminal feeling instant (<16ms on click) while real Solana settlement completes in ~350ms:
+ *  - Cancel: immediately hides the order row being cancelled.
+ *  - Limit / Stop: immediately prepends a pending resting order row.
+ *  - Market open: immediately previews the new/updated position using live mark price.
+ *  - Close: immediately hides (100%) or scales down (<100%) the position being closed.
+ */
+export function applyOptimistic(
+  base: { positions: Pos[]; orders: Resting[] },
+  actions: readonly OptimisticAction[],
+  markets: readonly MarkLookup[],
+  now = Date.now(),
+): { positions: Pos[]; orders: Resting[] } {
+  const active = actions.filter((a) => {
+    if (a.state === "failed") return false;
+    if (now - a.createdAt > 10_000) return false;
+    if (a.state === "landed" && a.landedAt && now - a.landedAt > 2500) return false;
+    return true;
+  });
+  if (!active.length) return base;
+
+  const cancelledIds = new Set(active.filter((a) => a.kind === "cancel" && a.orderId).map((a) => a.orderId!));
+  let orders: Resting[] = base.orders.filter((o) => !cancelledIds.has(o.id));
+  let positions: Pos[] = base.positions.map((p) => ({ ...p }));
+
+  for (const a of active) {
+    if ((a.kind === "limit" || a.kind === "stop") && a.size && a.size > 0 && a.price && a.price > 0 && a.side) {
+      const optId = "opt:" + a.id;
+      if (!orders.some((o) => o.id === optId)) {
+        orders = [
+          {
+            id: optId,
+            sequence: "pending",
+            symbol: a.symbol,
+            side: a.side === "long" ? "buy" : "sell",
+            price: a.price,
+            size: a.size,
+            filled: 0,
+            sub: a.sub,
+          },
+          ...orders,
+        ];
+      }
+    } else if (a.kind === "close") {
+      const frac = Math.max(0, Math.min(1, a.fraction ?? 1));
+      if (frac >= 0.999) {
+        positions = positions.filter((p) => !(p.symbol === a.symbol && p.sub === a.sub));
+      } else if (frac > 0) {
+        positions = positions.map((p) => {
+          if (p.symbol !== a.symbol || p.sub !== a.sub) return p;
+          const keep = 1 - frac;
+          const nextSize = p.size * keep;
+          const nextValue = p.value != null ? p.value * keep : null;
+          return { ...p, size: nextSize, value: nextValue, pnl: p.pnl != null ? p.pnl * keep : null };
+        });
+      }
+    } else if (a.kind === "market" && !a.reduceOnly && a.size && a.size > 0 && a.side) {
+      const mkt = markets.find((m) => m.symbol === a.symbol);
+      const mark = mkt?.mark ?? a.price ?? null;
+      const entry = a.price && a.price > 0 ? a.price : (mark ?? 0);
+      const signed = a.side === "long" ? a.size : -a.size;
+      const existing = !a.isolated ? positions.find((p) => p.symbol === a.symbol && p.sub === a.sub) : undefined;
+      if (existing) {
+        const nextSigned = (existing.side === "long" ? existing.size : -existing.size) + signed;
+        if (Math.abs(nextSigned) < 1e-12) {
+          positions = positions.filter((p) => p !== existing);
+        } else {
+          const nextSide: "long" | "short" = nextSigned > 0 ? "long" : "short";
+          const nextAbs = Math.abs(nextSigned);
+          existing.side = nextSide;
+          existing.size = nextAbs;
+          existing.value = mark != null ? nextAbs * mark : existing.value;
+        }
+      } else if (entry > 0) {
+        const value = mark != null ? a.size * mark : a.size * entry;
+        const lev = Math.max(1, a.leverage || mkt?.maxLeverage || 1);
+        const margin = value / lev;
+        positions = [
+          {
+            symbol: a.symbol,
+            side: a.side,
+            size: a.size,
+            entry,
+            mark,
+            liq: null,
+            margin,
+            pnl: 0,
+            tp: null,
+            sl: null,
+            sub: a.sub,
+            isolated: !!a.isolated,
+            value,
+            held: margin,
+            pnlPct: 0,
+            lev,
+          },
+          ...positions,
+        ];
+      }
+    }
+  }
+
+  return { positions, orders };
+}

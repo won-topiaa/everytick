@@ -333,43 +333,98 @@ async function rpcCall(method, params) {
   throw e;
 }
 
-const hashCache = { at: 0, hash: "" };
+const HELIUS_TIP_ACCOUNTS = [
+  "4ACfpUFoaSD9bfPdeu6DBt89gB6ENTeHBXCAi87NhDEE", "D2L6yPZ2FmmmTKPgzaMKdhu6EWZcTpLy1Vhx8uvZe7NZ", "9bnz4RShgq1hAnLnZbP8kbgBg1kEmcJBYQq3gQbmnSta",
+  "5VY91ws6B2hMmBFRsXkoAAdsPHBJwRfBht4DXox3xkwn", "2nyhqdwKcJZR2vcqCyrYsaPVdAnFoJjiksCXJ7hfEYgD", "2q5pghRs6arqVjRvT5gfgWfWcHWmw1ZuCzphgd5KfWGJ",
+  "wyvPkWjVZz1M8fHQnMMCDTQDbkManefNNhweYk5WkcF", "3KCKozbAaF75qEU33jtzozcJ29yJuaLJTy2jFdzUY8bT", "4vieeGHPYPG2MmyPRcYjdiDmmhN3ww7hsFNap8pVN3Ey",
+  "4TQLFNWK8AovT1gFvda5jfw2oJeRMKEmw7aH6MGBJ3or",
+];
+const SWQOS_TIP_LAMPORTS = 5_000;
+const SWQOS_MIN_WALLET_LAMPORTS = 10_000_000; // only add 0.000005 SOL tip when feePayer holds >= 0.01 SOL
+const PHOENIX_PROGRAM = process.env.PHOENIX_PROGRAM_ID || "EMBERpYNE6ehWmXymZZS2skiFmCa9V5dp14e1iduM5qy";
+const FAST_CU_BUDGET = { market: 280_000, limit: 260_000, cancel: 180_000, "cancel-all": 260_000, replace: 320_000, bracket: 340_000, scale: 450_000 };
+
+const hashCache = { at: 0, hash: "", inflight: null };
+async function refreshBlockhash() {
+  if (hashCache.inflight) return hashCache.inflight;
+  hashCache.inflight = rpcCall("getLatestBlockhash", [{ commitment: "confirmed" }])
+    .then((res) => {
+      const hash = res?.value?.blockhash;
+      if (hash) { hashCache.at = Date.now(); hashCache.hash = hash; }
+      return hash || hashCache.hash;
+    })
+    .finally(() => { hashCache.inflight = null; });
+  return hashCache.inflight;
+}
 async function blockhash() {
-  if (hashCache.hash && Date.now() - hashCache.at < 2000) return hashCache.hash;
-  const res = await rpcCall("getLatestBlockhash", [{ commitment: "confirmed" }]);
-  const hash = res?.value?.blockhash;
+  const age = Date.now() - hashCache.at;
+  if (hashCache.hash && age < 2500) {
+    if (age > 900) void refreshBlockhash().catch(() => undefined);
+    return hashCache.hash;
+  }
+  const hash = await refreshBlockhash();
   if (!hash) throw Object.assign(new Error("network"), { network: true });
-  hashCache.at = Date.now();
-  hashCache.hash = hash;
   return hash;
 }
 
-
-
 /**
- * Priority fee in micro-lamports per CU: the 75th percentile of recent fees paid on the accounts this
- * transaction writes, clamped. Cached for 5 s per account set.
+ * Priority fee in micro-lamports per CU: background-refreshed baseline + stale-while-revalidate per (speed, scope),
+ * so order preparation reads memory in 0 ms instead of stalling on getRecentPrioritizationFees.
  */
 const feeCache = new Map();
-async function priorityFee(writable, speed = "standard") {
+const feeRefreshing = new Set();
+async function computePriorityFee(writable, speed) {
   const min = Number(process.env.CU_PRICE_MIN || 20_000);
   const max = Number(process.env.CU_PRICE_MAX || 2_000_000);
-  const key = speed + ":" + writable.slice(0, 8).sort().join(",");
-  const hit = feeCache.get(key);
-  if (hit && Date.now() - hit.at < 5000) return hit.fee;
   let fee = Number(process.env.CU_PRICE || 50_000);
   try {
-    const rows = await rpcCall("getRecentPrioritizationFees", [writable.slice(0, 128)]);
+    const rows = await rpcCall("getRecentPrioritizationFees", [writable.slice(0, 64)]);
     const paid = (rows || []).map((r) => r.prioritizationFee).filter((x) => x > 0).sort((a, b) => a - b);
-    // standard: 75th percentile of what others paid; fast: 95th, and at least double
     const q = speed === "fast" ? 0.95 : 0.75;
     if (paid.length) fee = paid[Math.min(paid.length - 1, Math.floor(paid.length * q))];
     if (speed === "fast") fee = Math.max(fee * 2, Number(process.env.CU_PRICE_FAST_MIN || 200_000));
   } catch { if (speed === "fast") fee = Math.max(fee * 4, 200_000); }
-  fee = Math.max(min, Math.min(max, Math.round(fee)));
+  return Math.max(min, Math.min(max, Math.round(fee)));
+}
+async function priorityFee(writable, speed = "standard", scope = "") {
+  const key = speed + ":" + (scope || writable.slice(0, 3).sort().join(","));
+  const hit = feeCache.get(key);
+  const now = Date.now();
+  if (hit && now - hit.at < 30_000) {
+    if (now - hit.at > 5000 && !feeRefreshing.has(key)) {
+      feeRefreshing.add(key);
+      void computePriorityFee(writable, speed).then((fee) => { feeCache.set(key, { at: Date.now(), fee }); }).catch(() => undefined).finally(() => feeRefreshing.delete(key));
+    }
+    return hit.fee;
+  }
+  const baseHit = feeCache.get(speed + ":global");
+  if (baseHit && now - baseHit.at < 30_000) {
+    if (!feeRefreshing.has(key)) {
+      feeRefreshing.add(key);
+      void computePriorityFee(writable, speed).then((fee) => { feeCache.set(key, { at: Date.now(), fee }); }).catch(() => undefined).finally(() => feeRefreshing.delete(key));
+    }
+    return baseHit.fee;
+  }
+  const fee = await computePriorityFee(writable, speed);
   feeCache.set(key, { at: Date.now(), fee });
   if (feeCache.size > 200) feeCache.delete(feeCache.keys().next().value);
   return fee;
+}
+
+const altCache = { at: 0, alts: null, inflight: null };
+async function cachedPhoenixAlts() {
+  if (altCache.alts && Date.now() - altCache.at < 300_000) return altCache.alts;
+  if (altCache.inflight) return altCache.inflight;
+  altCache.inflight = rpcCall("getAccountInfo", [phoenixTable.toBase58(), { encoding: "base64", commitment: "confirmed" }])
+    .then((table) => {
+      const alts = table?.value?.owner === "AddressLookupTab1e1111111111111111111111111"
+        ? [new AddressLookupTableAccount({ key: phoenixTable, state: AddressLookupTableAccount.deserialize(Buffer.from(table.value.data[0], "base64")) })]
+        : [];
+      if (alts.length) { altCache.alts = alts; altCache.at = Date.now(); }
+      return alts;
+    })
+    .finally(() => { altCache.inflight = null; });
+  return altCache.inflight;
 }
 
 /** Readable reason from a failed simulation (program logs). */
@@ -416,20 +471,39 @@ function reasonOf(err, logs = []) {
  */
 async function pack(feePayer, ixs, extra = [], opts = {}) {
   const speed = opts.speed === "fast" ? "fast" : "standard";
-  const hash = await blockhash();
+  const wantTip = !opts.sponsorKp && process.env.PERP_SWQOS_TIP !== "0" && (speed === "fast" || !!opts.sessionPayer);
+  const [hash, payerLamports] = await Promise.all([
+    blockhash(),
+    (wantTip || opts.skipSimulation) ? walletLamportsCached(feePayer).catch(() => Infinity) : Promise.resolve(Infinity),
+  ]);
+  if (opts.skipSimulation && opts.sessionPayer && Number.isFinite(payerLamports) && payerLamports < 200_000) {
+    const e = new Error("Your one-click order key is out of SOL for network fees. Turn one-click off to trade with your wallet, or re-enable it.");
+    e.simulated = true;
+    e.code = "session-low-sol";
+    throw e;
+  }
+  const tipIx = wantTip && Number.isFinite(payerLamports) && payerLamports >= SWQOS_MIN_WALLET_LAMPORTS
+    ? SystemProgram.transfer({
+      fromPubkey: new PublicKey(feePayer),
+      toPubkey: new PublicKey(HELIUS_TIP_ACCOUNTS[Math.floor(Math.random() * HELIUS_TIP_ACCOUNTS.length)]),
+      lamports: SWQOS_TIP_LAMPORTS,
+    })
+    : null;
   const build = (units, price) => {
     const tx = new Transaction({ feePayer: new PublicKey(feePayer), recentBlockhash: hash });
     tx.add(ComputeBudgetProgram.setComputeUnitLimit({ units }));
     tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: price }));
     for (const ix of ixs) tx.add(toIx(ix));
     for (const ix of extra) tx.add(ix);
+    if (tipIx) tx.add(tipIx);
     return tx;
   };
-  const probe = build(1_400_000, 1);
-  const writable = [...new Set(probe.instructions.flatMap((ix) => ix.keys.filter((k) => k.isWritable).map((k) => k.pubkey.toBase58())))];
-  const feeP = priorityFee(writable, speed);
-  let units = 400_000;
-  if (process.env.SIMULATE !== "0" && !opts.skipSimulation) {
+  const scope = opts.symbol ? String(opts.symbol).toUpperCase() : "";
+  const probe = opts.skipSimulation ? null : build(1_400_000, 1);
+  const writable = probe ? [...new Set(probe.instructions.flatMap((ix) => ix.keys.filter((k) => k.isWritable).map((k) => k.pubkey.toBase58())))] : [PHOENIX_PROGRAM];
+  const feeP = priorityFee(writable, speed, scope);
+  let units = opts.cuBudget || 400_000;
+  if (process.env.SIMULATE !== "0" && !opts.skipSimulation && probe) {
     const wire = probe.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64");
     let v = null;
     try {
@@ -768,11 +842,10 @@ async function packFunded(authority, delegate, instructions, speed, sponsor = nu
     throw new Error("Unexpected signer in Phoenix instructions");
   const useSponsor = sponsor && isRelaySponsorSafe(ixs, sponsor.publicKey) ? sponsor : null;
   const payerKey = useSponsor ? useSponsor.publicKey : new PublicKey(authority);
-  const [hash, table, price] = await Promise.all([
-    blockhash(), rpcCall("getAccountInfo", [phoenixTable.toBase58(), { encoding: "base64", commitment: "confirmed" }]),
+  const [hash, alts, price] = await Promise.all([
+    blockhash(), cachedPhoenixAlts(),
     priorityFee([...new Set(ixs.flatMap(ix => ix.keys.filter(k => k.isWritable).map(k => k.pubkey.toBase58())))], speed),
   ]);
-  const alts = table?.value?.owner === "AddressLookupTab1e1111111111111111111111111" ? [new AddressLookupTableAccount({ key: phoenixTable, state: AddressLookupTableAccount.deserialize(Buffer.from(table.value.data[0], "base64")) })] : [];
   const message = new TransactionMessage({ payerKey, recentBlockhash: hash, instructions: [
     ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }),
     ComputeBudgetProgram.setComputeUnitPrice({ microLamports: Math.min(price, 280_000) }), ...ixs,
@@ -782,7 +855,7 @@ async function packFunded(authority, delegate, instructions, speed, sponsor = nu
   try { wire = vtx.serialize(); } catch { /* oversized */ }
   if (!wire || wire.length > 1232) return { ok: false, message: "This deposit and order exceed the transaction size limit. Use a separate deposit." };
   const simTx = Buffer.from(wire).toString("base64");
-  const sim = await rpcCall("simulateTransaction", [simTx, { encoding: "base64", commitment: "confirmed", sigVerify: false, replaceRecentBlockhash: true }]);
+  const sim = await rpcCall("simulateTransaction", [simTx, { encoding: "base64", commitment: "processed", sigVerify: false, replaceRecentBlockhash: true }]);
   if (!sim?.value || sim.value.err !== null) {
     const logs = sim?.value?.logs || [];
     if (isFlightFeeFailure(logs)) {
@@ -1478,9 +1551,13 @@ async function buildWith(body, active) {
       });
     }
   } else {
+    const fastSkipSim = body.fast === true && feePayer !== authority && !sponsor && Object.prototype.hasOwnProperty.call(FAST_CU_BUDGET, kind);
     tx = await pack(effectivePayer, ixs, [], {
       speed: body.speed,
+      symbol,
       sessionPayer: feePayer !== authority,
+      skipSimulation: fastSkipSim,
+      cuBudget: fastSkipSim ? FAST_CU_BUDGET[kind] : undefined,
       sponsorKp: sponsor,
       sponsorFor: sponsor ? authority : null,
     });
@@ -1655,9 +1732,10 @@ const server = http.createServer(async (req, res) => {
   }
   let body = {};
   try { body = JSON.parse(Buffer.concat(chunks).toString() || "{}"); } catch { body = {}; }
+  const t0 = Date.now();
   try {
     const out = await build(body);
-    res.writeHead(out.ok ? 200 : 400, { "content-type": "application/json", "cache-control": "no-store" });
+    res.writeHead(out.ok ? 200 : 400, { "content-type": "application/json", "cache-control": "no-store", "x-relay-ms": String(Date.now() - t0) });
     res.end(JSON.stringify(out));
   } catch (error) {
     if (error?.network) {
@@ -1701,5 +1779,20 @@ if (process.env.RELAY_NO_LISTEN !== "1") {
   server.listen(port, "127.0.0.1", () => {
     console.log("order service on 127.0.0.1:" + port);
     void venueReady().catch(() => console.warn("[relay] Phoenix metadata pending; readiness will retry"));
+    // Proactive zero-wait background keepers: blockhash, mark prices, baseline priority fees, and Phoenix ALT.
+    const warmBaseline = () => {
+      void refreshBlockhash().catch(() => undefined);
+      void serverMark("SOL").catch(() => undefined);
+      void cachedPhoenixAlts().catch(() => undefined);
+      void computePriorityFee([PHOENIX_PROGRAM], "standard").then((fee) => feeCache.set("standard:global", { at: Date.now(), fee })).catch(() => undefined);
+      void computePriorityFee([PHOENIX_PROGRAM], "fast").then((fee) => feeCache.set("fast:global", { at: Date.now(), fee })).catch(() => undefined);
+    };
+    warmBaseline();
+    setInterval(() => { void refreshBlockhash().catch(() => undefined); }, 800).unref?.();
+    setInterval(() => { void serverMark("SOL").catch(() => undefined); }, 1500).unref?.();
+    setInterval(() => {
+      void computePriorityFee([PHOENIX_PROGRAM], "standard").then((fee) => feeCache.set("standard:global", { at: Date.now(), fee })).catch(() => undefined);
+      void computePriorityFee([PHOENIX_PROGRAM], "fast").then((fee) => feeCache.set("fast:global", { at: Date.now(), fee })).catch(() => undefined);
+    }, 3000).unref?.();
   });
 }

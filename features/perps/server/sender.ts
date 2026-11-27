@@ -54,10 +54,10 @@ import { reasonOf } from "./txreason";
 import { applyStatus, reached, type SendRec, type Until } from "../model/sendstate";
 export type { SendRec };
 
-const REBROADCAST_MS = Number(process.env.SEND_REBROADCAST_MS || 250);
+const REBROADCAST_MS = Number(process.env.SEND_REBROADCAST_MS || 200);
 const TIMEOUT_MS = Number(process.env.SEND_TIMEOUT_MS || 20_000);
-/** how often the chain is asked about a transaction just sent, and for how long before the 250 ms pace takes over */
-const WATCH_MS = Number(process.env.SEND_WATCH_MS || 100), WATCH_FOR_MS = 6000;
+/** how often the local 1ms node is asked about a freshly broadcast tx, and for how long before the 200 ms pace takes over */
+const WATCH_MS = Number(process.env.SEND_WATCH_MS || 45), WATCH_FOR_MS = 4000;
 
 class Sender {
   recs = new Map<string, SendRec>();
@@ -136,11 +136,17 @@ class Sender {
         this.tell(sig);
       } catch { /* the next look */ } finally { looking = false; }
     };
-    // the first seconds decide how fast a trade feels: look often, then fall back to the rebroadcast pace
-    const watch = setInterval(() => {
-      if (rec.status !== "pending" || Date.now() - rec.receivedAt > WATCH_FOR_MS) return clearInterval(watch);
+    // the first seconds decide how fast a trade feels: first check right as the earliest leader slot can replay (~110ms), then every 45ms on local 1ms RPC
+    let watch: ReturnType<typeof setInterval> | null = null;
+    const startWatch = setTimeout(() => {
+      if (rec.status !== "pending") return;
       void look();
-    }, WATCH_MS);
+      watch = setInterval(() => {
+        if (rec.status !== "pending" || Date.now() - rec.receivedAt > WATCH_FOR_MS) { if (watch) clearInterval(watch); return; }
+        void look();
+      }, WATCH_MS);
+    }, 110);
+    startWatch.unref?.();
     const tick = setInterval(() => {
       if (rec.status !== "pending") return clearInterval(tick);
       if (Date.now() - rec.receivedAt > TIMEOUT_MS) {
