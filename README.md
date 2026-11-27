@@ -180,6 +180,12 @@ On a fullscreen `/os` chart, click or tap the ticker at the top left to switch m
 Search, filter by category, or pick a favourite. A linked chart changes the board's market; a chart set to
 **Its own** changes only itself. The local browser check is `node --experimental-strip-types scripts/check-fullscreen-market.mjs http://127.0.0.1:PORT OUTPUT_DIR`.
 
+Drag the selected drawing toolbar by its dotted grip or drawing name to uncover the chart or compare chips
+(mouse or touch). Focus the grip and use arrow keys for keyboard movement, or Shift+arrow for larger steps.
+Its position is kept for the mounted chart, including reselection and fullscreen re-entry, and stays within
+the chart area on resize or rotation. Outside fullscreen the toolbar keeps its original fixed position.
+The local browser check is `node --experimental-strip-types scripts/check-drawing-toolbar.mjs http://127.0.0.1:PORT OUTPUT_DIR`.
+
 The chart's **Fibonacci** button opens four drawing tools. Tap anchors on mobile or click on desktop
 (dragging can also place the first two anchors); select the cursor to move a drawing or drag its handles.
 
