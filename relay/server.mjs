@@ -878,8 +878,9 @@ async function buildWith(body, active) {
     })) };
   }
   if (body.funding !== undefined) {
-    if (!["market", "limit", "fund"].includes(kind) || body.reduceOnly || body.margin === "isolated" || Number(body.subaccount || 0) !== 0 || feePayer !== authority)
-      return { ok: false, message: "Wallet funding is available for cross market and limit orders." };
+    const isoUsdcOk = body.margin === "isolated" && body.funding?.asset === "USDC";
+    if (!["market", "limit", "fund"].includes(kind) || body.reduceOnly || (body.margin === "isolated" && !isoUsdcOk) || Number(body.subaccount || 0) !== 0 || feePayer !== authority)
+      return { ok: false, message: "Wallet funding is available for cross orders or USDC-funded isolated orders." };
     if (kind === "fund" && positionAuthority) return { ok: false, message: "A deposit needs your wallet." };
   }
   // what SOL posted as collateral counts for (features/perps/model/solcollateral.ts): the discount line, read from
