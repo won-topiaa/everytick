@@ -8,6 +8,7 @@ import { ANY_TX_VERSION, rpc } from "../../../lib/server/rpc";
 import { ROLE, WORKER_URL } from "../../../lib/server/role";
 import { shared } from "../../../lib/server/shared";
 import { liquidationEstimate, maintenanceFraction } from "../model/liq";
+import { isSaneWhalePos, sanitizeWhale } from "../model/whales";
 import { decodeTrader } from "@ellipsis-labs/rise";
 import { getMultiple, getProgramAccounts } from "../../../lib/server/rpc";
 import bs58 from "bs58";
@@ -313,25 +314,26 @@ export class WhaleWatch {
       const rows: { p: { symbol: string }; m: (typeof markets)[number]; size: number; entry: number; mark: number | null; maintenance: number }[] = [];
       for (const e of (tr.positions?.entries || []) as { key: unknown; value: { baseLotPosition: unknown; virtualQuoteLotPosition: unknown } }[]) {
         const m = byAsset.get(Number(e.key));
-        if (!m) continue;
+        if (!m || !Number.isInteger(m.baseLotsDecimals) || m.mark == null || !(m.mark > 0)) continue;
         const lots = Number(e.value.baseLotPosition);
         if (!lots) continue;
-        const size = lots / Math.pow(10, m.baseLotsDecimals || 0);
+        const size = lots / Math.pow(10, m.baseLotsDecimals);
         const quote = Number(e.value.virtualQuoteLotPosition) / QUOTE_LOTS_PER_USD;
         const entry = Math.abs(quote) / Math.abs(size);
         if (!Number.isFinite(entry) || !(entry > 0)) continue;
-        rows.push({ p: { symbol: m.symbol }, m, size, entry, mark: m.mark ?? null, maintenance: maintenanceFraction(m) });
+        rows.push({ p: { symbol: m.symbol }, m, size, entry, mark: m.mark, maintenance: maintenanceFraction(m) });
       }
       const acc = perAuthority.get(authority) || { collateral: 0, positions: [] };
       acc.collateral += subUsd;
       for (const r of rows) {
         const notional = Math.abs(r.size) * (r.mark ?? r.entry);
-        acc.positions.push({
+        const pos: WhalePosition = {
           symbol: r.p.symbol, side: r.size > 0 ? "long" : "short", size: r.size, notional, entry: r.entry, mark: r.mark,
           pnl: r.mark != null ? (r.mark - r.entry) * r.size : null,
           liq: sane(liquidationEstimate(r, subUsd, rows.filter((o) => o !== r)), r.size, r.mark ?? r.entry),
           sub, isolated: sub !== 0,
-        });
+        };
+        if (isSaneWhalePos(pos, subUsd > 0 ? subUsd : acc.collateral, r.m.maxLeverage)) acc.positions.push(pos);
       }
       perAuthority.set(authority, acc);
     }
@@ -378,6 +380,8 @@ export class WhaleWatch {
   /** Positions by account (`only`: just these, from the chain pass; otherwise the largest, when the chain scan is down). */
   async refreshPositions(only?: Whale[]) {
     const markets = new Map((await ensureLiveMarkets()).map((m) => [m.symbol, m]));
+    // Never decode basePositionLots against an empty market map (prevents baseLotsDecimals=0 10,000x inflation).
+    if (!markets.size) return;
     const order = only ?? [...this.whales.values()]
       .filter((w) => w.misses < 3)
       .sort((a, b) => (b.notional - a.notional) || (b.lastSeen - a.lastSeen))
@@ -398,20 +402,24 @@ export class WhaleWatch {
         for (const sub of subs) {
           const index = Number(sub.subaccountIndex) || 0;
           const subUsd = (Number(sub.collateral) || 0) / 1e6;
-          if (index === 0) collateral = subUsd;
+          collateral += subUsd;
           const rows = (sub.positions || []).map((p: any) => {
             const m = markets.get(p.symbol);
-            const size = Number(p.basePositionLots) / Math.pow(10, m?.baseLotsDecimals ?? 0);
-            return { p, m, size, entry: Number(p.entryPriceUsd), mark: m?.mark ?? null, maintenance: maintenanceFraction(m) };
-          }).filter((r: any) => r.size && Number.isFinite(r.size));
+            if (!m || !Number.isInteger(m.baseLotsDecimals) || m.mark == null || !(m.mark > 0)) return null;
+            const size = Number(p.basePositionLots) / Math.pow(10, m.baseLotsDecimals);
+            const entry = Number(p.entryPriceUsd);
+            if (!size || !Number.isFinite(size) || !Number.isFinite(entry) || !(entry > 0)) return null;
+            return { p, m, size, entry, mark: m.mark, maintenance: maintenanceFraction(m) };
+          }).filter((r: any): r is NonNullable<typeof r> => r != null);
           for (const r of rows) {
             const notional = Math.abs(r.size) * (r.mark ?? r.entry);
-            positions.push({
+            const pos: WhalePosition = {
               symbol: r.p.symbol, side: r.size > 0 ? "long" : "short", size: r.size, notional, entry: r.entry, mark: r.mark,
               pnl: r.mark != null ? (r.mark - r.entry) * r.size : null,
               liq: sane(liquidationEstimate(r, subUsd, rows.filter((o: any) => o !== r)), r.size, r.mark ?? r.entry),
               sub: index, isolated: index !== 0,
-            });
+            };
+            if (isSaneWhalePos(pos, subUsd > 0 ? subUsd : collateral, r.m.maxLeverage)) positions.push(pos);
           }
         }
         if (this.warm) this.diff(w, positions);
@@ -497,7 +505,7 @@ export class WhaleWatch {
 
   /** what the terminal shows for one market, plus the overall leaderboard */
   view(symbol: string | null) {
-    const all = [...this.whales.values()].filter((w) => w.notional >= WHALE_POSITION_USD);
+    const all = [...this.whales.values()].map((w) => sanitizeWhale(w)).filter((w) => w.notional >= WHALE_POSITION_USD);
     const positions = all.flatMap((w) => w.positions.filter((p) => (!symbol || p.symbol === symbol) && p.notional >= WHALE_POSITION_USD).map((p) => ({ ...p, trader: w.authority, short: w.short, collateral: w.collateral, lastTrade: w.lastTrade })))
       .sort((a, b) => b.notional - a.notional);
     const longUsd = positions.filter((p) => p.side === "long").reduce((a, p) => a + p.notional, 0);
@@ -515,7 +523,7 @@ export class WhaleWatch {
   load() {
     try {
       const j = JSON.parse(fs.readFileSync(FILE, "utf8"));
-      for (const w of j.whales || []) this.whales.set(w.authority, { ...w, misses: 0 });
+      for (const w of j.whales || []) this.whales.set(w.authority, sanitizeWhale({ ...w, misses: 0 }));
       this.prints = (j.prints || []).slice(0, 400);
       for (const p of this.prints) this.seenPrint.add(p.id);
       this.events = (j.events || []).slice(0, 400);

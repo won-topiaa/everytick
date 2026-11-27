@@ -143,3 +143,18 @@ test("collateralBreakdown names SOL-only, USDC-only, and mixed Phoenix collatera
   assert.equal(collateralBreakdown(usdcOnly), "50.00 USDC");
   assert.equal(collateralShort(usdcOnly), "50.00 USDC");
 });
+
+test("parseAccount skips unscaled positions when neither markets nor payload.decimals provide baseLotsDecimals", () => {
+  const unscaled = parseAccount({
+    open: true,
+    state: { snapshot: { subaccounts: [{ subaccountIndex: 0, collateral: "375525023030", positions: [{ symbol: "BTC", basePositionLots: "-52821", entryPriceUsd: "73437" }], orders: [] }] } },
+  }, []);
+  assert.equal(unscaled.positions.length, 0);
+  const withDec = parseAccount({
+    open: true,
+    decimals: { BTC: 4 },
+    state: { snapshot: { subaccounts: [{ subaccountIndex: 0, collateral: "375525023030", positions: [{ symbol: "BTC", basePositionLots: "-52821", entryPriceUsd: "73437" }], orders: [] }] } },
+  }, []);
+  assert.equal(withDec.positions.length, 1);
+  assert.equal(withDec.positions[0].size, -5.2821);
+});

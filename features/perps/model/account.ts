@@ -59,8 +59,10 @@ export function parseAccount(payload: any, markets: MarketRow[]) {
     // rows first, so each position's liquidation estimate can count the others in the same account
     const rowsHere = (sub.positions || []).map((p: any) => {
       const market = markets.find((m) => m.symbol === p.symbol);
-      const dec = market?.baseLotsDecimals ?? Number(payload?.decimals?.[p.symbol] || 0);
-      const size = lotsToSize(p.basePositionLots, dec);
+      const rawDec = market?.baseLotsDecimals ?? payload?.decimals?.[p.symbol];
+      // Never fall back to dec=0 when both markets and payload.decimals lack baseLotsDecimals (prevents 10,000x inflated sizes).
+      if (typeof rawDec !== "number" || !Number.isInteger(rawDec)) return null;
+      const size = lotsToSize(p.basePositionLots, rawDec);
       const entry = Number(p.entryPriceUsd);
       const mark = market?.mark ?? null;
       // ticks to USD from the position's own entry (exact for this market), else the market's tick size
@@ -76,7 +78,7 @@ export function parseAccount(payload: any, markets: MarketRow[]) {
         sl: trig([...(p.conditionalStopLossTriggers || []), ...(p.stopLossTriggers || [])]),
         mm: maintenanceFraction(market),
       };
-    }).filter((r: any) => r.size != null && r.size !== 0);
+    }).filter((r: any) => r != null && r.size != null && r.size !== 0);
     for (const r of rowsHere) {
       const s = r.size as number;
       const est = liquidationEstimate({ size: s, entry: r.entry, mark: r.mark, maintenance: r.mm }, subCollateral,
@@ -112,9 +114,10 @@ export function parseAccount(payload: any, markets: MarketRow[]) {
     for (const group of sub.orders || []) {
       for (const o of group.orders || []) {
         const market = markets.find((m) => m.symbol === group.symbol);
-        const dec = market?.baseLotsDecimals ?? 0;
-        const size = lotsToSize(o.sizeRemainingLots, dec) || 0;
-        const initial = lotsToSize(o.initialSizeLots, dec) || size;
+        const rawDec = market?.baseLotsDecimals ?? payload?.decimals?.[group.symbol];
+        if (typeof rawDec !== "number" || !Number.isInteger(rawDec)) continue;
+        const size = lotsToSize(o.sizeRemainingLots, rawDec) || 0;
+        const initial = lotsToSize(o.initialSizeLots, rawDec) || size;
         orders.push({
           symbol: group.symbol,
           side: String(o.side || ""),
