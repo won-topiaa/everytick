@@ -66,6 +66,15 @@ export async function register() {
     });
   };
   start();
+  // StockMesh keep-warm: keeps 127.0.0.1:19193 coherent liquidity lanes 10/10 ready 24/7 (<0.8% of 1M/12h budget)
+  if (process.env.ET_STANDBY !== "1" && process.env.SKEW_STOCKLANA_ENGINE_URL && process.env.SKEW_STOCKLANA_ENGINE_TOKEN) {
+    setTimeout(() => {
+      import("./features/stocks/server/stockmesh/stocklana-execution").then(({ stocklanaStatus }) => {
+        void stocklanaStatus().catch(() => undefined);
+        setInterval(() => { void stocklanaStatus().catch(() => undefined); }, 6_000).unref?.();
+      }).catch(() => undefined);
+    }, 2000).unref?.();
+  }
   // options: the default tabs (BTC options, the board) answer from memory on the first visit
   setTimeout(() => {
     import("./features/asset/server/options").then(async ({ snapshot, board }) => {
