@@ -8,6 +8,8 @@ export async function register() {
   const warmTokens = () => setTimeout(() => { fetch(`http://127.0.0.1:${process.env.PORT || 3000}/api/tokens/pulse`).then((r) => r.arrayBuffer()).catch(() => undefined); }, 1500).unref?.();
   // the Telegram bot: one reader per token, so the primary's worker only (features/telegram/server/bot.ts)
   if (ROLE !== "web" && process.env.ET_STANDBY !== "1" && process.env.TG_BOT_TOKEN) import("./features/telegram/server/bot").then((m) => m.startBot()).catch(() => undefined);
+  // chart alerts (drawings, indicators) are watched beside the bot, said through it when it runs (features/alerts/server/monitor.ts)
+  if (ROLE !== "web" && process.env.ET_STANDBY !== "1") import("./features/alerts/server/monitor").then((m) => m.startChartAlerts()).catch(() => undefined);
   // the news engine lives in the route's module (like the token state): one request to this process starts it
   // Jupiter Perps' open positions are found and followed in the worker (a 330 MB scan each quarter hour); the web
   // process asks it for them (features/perps/server/jupliq.ts)
