@@ -248,16 +248,30 @@ const referralCode = (process.env.EVERYTICK_PHOENIX_REFERRAL_CODE || "").trim();
 // SOLANA_RPC in turn: with only the first endpoint, a public RPC answering 429 stopped every order (found on the
 // standby, 2026-11-16, where all lanes are public).
 const lane = rpcs.length > 1 && process.env.RELAY_NO_LISTEN !== "1" ? "http://127.0.0.1:" + port + "/rpc" : rpcs[0];
+// When Phoenix REST API returns 429, rise's exchange cache falls back to RPC and by default polls all 110+ giant
+// market accounts (~220 MB of base64 JSON) every few seconds, saturating CPU and stalling /tx for 2-7 seconds!
+// Disabling background RPC poll (pollIntervalMs: 0, ttlMs: 30 min) and using direct local Agave RPC eliminates
+// the 80% CPU storm completely while preserving full RPC fallback resilience.
+const isLocalRpc = /^http:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(rpcs[0] || "");
+const exchangeMetadata = {
+  rpc: {
+    url: isLocalRpc ? rpcs[0] : lane,
+    enabled: true,
+    pollIntervalMs: 0,
+    ttlMs: 30 * 60_000,
+  },
+};
 const client = venue.createPhoenixClient({
   apiUrl: api,
   rpcUrl: lane,
   ws: false,
+  exchangeMetadata,
   flight: KEY.test(builder) ? { builderAuthority: builder } : undefined,
 });
 /** Direct Phoenix client without the Flight builder-fee proxy: used ONLY as fallback when an order itself succeeds
  * in simulation and Flight's USDC fee transfer fails (e.g. SOL-only collateral accounts with $0 withdrawable USDC). */
 const directClient = KEY.test(builder)
-  ? venue.createPhoenixClient({ apiUrl: api, rpcUrl: lane, ws: false })
+  ? venue.createPhoenixClient({ apiUrl: api, rpcUrl: lane, ws: false, exchangeMetadata })
   : client;
 let ready = null;
 let directReady = null;
