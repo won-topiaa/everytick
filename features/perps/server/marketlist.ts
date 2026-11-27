@@ -1,7 +1,7 @@
 import "server-only";
 import { live, matchSymbol, type MarketRow } from "./live";
-import { ROLE, WEB_URL } from "@/lib/server/role";
-import { shared } from "@/lib/server/shared";
+import { ROLE, WEB_URL } from "../../../lib/server/role";
+import { shared } from "../../../lib/server/shared";
 
 const CACHE_MS = 2000;
 const state = shared("workerMarkets", () => ({

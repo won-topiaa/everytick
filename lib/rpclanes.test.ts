@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Horizons, PUBLIC_RPC, Pacer, sourceAddresses, historyIsApart, historyLanes, isOurs, listAcross, txAcross, type Ask, type SigInfo } from "./rpclanes.ts";
+import { Horizons, PUBLIC_RPC, Pacer, pickRpcPrimary, sourceAddresses, historyIsApart, historyLanes, isOurs, listAcross, txAcross, type Ask, type SigInfo } from "./rpclanes.ts";
 
 test("our node is the one on this machine or on our private network; a provider's is not", () => {
   for (const u of ["http://127.0.0.1:8899", "http://localhost:8899/", "http://10.0.3.7:8899", "http://172.31.4.2:8899", "http://192.168.1.5", "http://[::1]:8899", "http://node.internal:8899"]) assert.equal(isOurs(u), true, u);
@@ -152,4 +152,12 @@ test("the addresses to call from are read strictly", () => {
 test("Solana 1.0's new public name and the old one are the same archive lane, never asked twice", () => {
   assert.deepEqual(historyLanes([], ["https://api.mainnet-beta.solana.com"]), ["https://api.mainnet-beta.solana.com"]);
   assert.deepEqual(historyLanes([], ["http://127.0.0.1:8899"]), ["https://api.mainnet.solana.com"]);
+});
+
+test("pickRpcPrimary reclaims local primary RPC immediately once probed healthy", () => {
+  const urls = ["http://127.0.0.1:8899", "https://fallback.example/rpc"];
+  assert.equal(pickRpcPrimary(urls, 1, () => undefined), 1);
+  assert.equal(pickRpcPrimary(urls, 1, () => false), 1);
+  assert.equal(pickRpcPrimary(urls, 1, (u) => u === urls[0]), 0);
+  assert.equal(pickRpcPrimary(urls, 0, () => true), 0);
 });

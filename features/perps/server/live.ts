@@ -9,6 +9,8 @@ import { ChartRefresh } from "../model/chart-refresh";
 import { chartMethods } from "./livecharts";
 import { careMethods } from "./livecare";
 import { venueMethods } from "./livevenue";
+import { ROLE } from "../../../lib/server/role";
+import { egressFetch } from "../../../lib/server/egress";
 /** Levels kept a side. 80 covered about 2% of NEAR's book at its own tick, so any coarser grouping (0.02) drew three
  *  rows and the book looked empty (owner, 17 Nov). Phoenix sends more; the ladder groups them. */
 const BOOK_LEVELS = 400;
@@ -102,14 +104,19 @@ export class LiveHub {
   applied = new Set<string>();
   connectedOnce = false;
   generation = 0;
+  statsNextAt = 0;
 
   start() {
     if (this.started) return;
     this.started = true;
+    if (ROLE === "worker") {
+      this.fromDisk();
+      return;
+    }
     this.boot();
     this.connect();
-    setInterval(() => this.refreshCharts(), 2000);
-    setInterval(() => { this.refreshStats().then((ok) => { if (ok) this.broadcastMarkets(); }).catch(() => undefined); }, 2000);
+    setInterval(() => this.refreshCharts(), 2000).unref?.();
+    setInterval(() => { if (Date.now() < this.statsNextAt) return; this.refreshStats().then((ok) => { if (ok) this.broadcastMarkets(); }).catch(() => undefined); }, 2000).unref?.();
     // Charts look after themselves: every 20 s the charts in use are checked and mended, and one market after
     // another is opened the way a visitor would, so a chart that would come out wrong is found before one does.
     this.audit.startedAt = Date.now();
@@ -145,11 +152,17 @@ export class LiveHub {
   }
 
   async readMarkets() {
-    const r = await fetch(api() + "/v1/view/exchange/markets", { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+    const r = await egressFetch(api() + "/v1/view/exchange/markets", { lane: "trade", timeoutMs: 10_000 });
     if (!r.ok) throw new Error("markets " + r.status);
     const rows = (await r.json()) as any[];
     this.applyMarkets(rows);
-    if (this.markets.size) { try { fs.mkdirSync(path.dirname(MARKETS_FILE), { recursive: true }); fs.writeFileSync(MARKETS_FILE + ".tmp", JSON.stringify(rows)); fs.renameSync(MARKETS_FILE + ".tmp", MARKETS_FILE); } catch { /* a read-only disk keeps working from the API */ } }
+    if (this.markets.size) {
+      const payload = JSON.stringify(rows);
+      void fs.promises.mkdir(path.dirname(MARKETS_FILE), { recursive: true })
+        .then(() => fs.promises.writeFile(MARKETS_FILE + ".tmp", payload))
+        .then(() => fs.promises.rename(MARKETS_FILE + ".tmp", MARKETS_FILE))
+        .catch(() => { /* a read-only disk keeps working from the API */ });
+    }
   }
 
   applyMarkets(rows: any[]) {
@@ -164,9 +177,10 @@ export class LiveHub {
     for (const s of [...this.markets.keys()]) if (!next.has(s)) this.markets.delete(s);
     this.ready = this.markets.size > 0;
     this.error = null;
+    if (ROLE === "worker") return;
     this.subscribeAll();
     this.broadcastMarkets(true);
-    if (this.ready && !this.warmed) { this.warmed = true; setTimeout(() => this.warmCharts().catch(() => undefined), 8000); }
+    if (this.ready && !this.warmed) { this.warmed = true; setTimeout(() => this.warmCharts().catch(() => undefined), 8000).unref?.(); }
   }
 
   warmed = false;
@@ -237,7 +251,7 @@ export class LiveHub {
 
   async warmStats() {
     if (!this.ready) await this.refreshMarkets();
-    const ok = await this.refreshStats();
+    const ok = await this.refreshStats(true);
     if (!ok) {
       this.subscribeStats();
       const deadline = Date.now() + 4000;
@@ -356,10 +370,17 @@ export class LiveHub {
 
 
   /** 24h volume and change come from Phoenix market stats, never from chart candles. */
-  async refreshStats() {
+  async refreshStats(force = false) {
+    if (!force && Date.now() < this.statsNextAt) return false;
     try {
-      const r = await fetch(api() + "/v1/markets/stats/latest", { cache: "no-store" });
-      if (!r.ok) return false;
+      const wsLive = this.socket?.readyState === WebSocket.OPEN && this.statsOn.size > 0;
+      const r = await egressFetch(api() + "/v1/markets/stats/latest", { lane: force ? "trade" : "bg", timeoutMs: 8000 });
+      if (!r.ok) {
+        const retrySec = Number(r.headers.get("retry-after")) || 0;
+        this.statsNextAt = Date.now() + (r.status === 429 ? Math.max(10_000, retrySec * 1000) : 5000);
+        return false;
+      }
+      this.statsNextAt = Date.now() + (wsLive ? 10_000 : 2000);
       const body = await r.json();
       const rows = Array.isArray(body?.markets) ? body.markets : [];
       if (!rows.length) return false;
@@ -377,6 +398,7 @@ export class LiveHub {
       }
       return true;
     } catch {
+      this.statsNextAt = Date.now() + 5000;
       return false;
     }
   }
@@ -432,7 +454,7 @@ export class LiveHub {
   async hydrate(symbol: string) {
     if (!symbol) return;
     try {
-      const r = await fetch(api() + "/v1/view/market/" + encodeURIComponent(symbol), { cache: "no-store", signal: AbortSignal.timeout(8_000) });
+      const r = await egressFetch(api() + "/v1/view/market/" + encodeURIComponent(symbol), { lane: "trade", timeoutMs: 8_000 });
       if (!r.ok) return;
       const body = await r.json();
       const m = body?.market;

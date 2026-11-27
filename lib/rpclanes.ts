@@ -135,6 +135,19 @@ export class Pacer {
   rest(way: string, nowMs: number, ms: number) { this.nextAt.set(way, Math.max(this.nextAt.get(way) || 0, nowMs + ms)); }
 }
 
+/**
+ * Reclaim the primary (index 0, typically local ~1 ms Agave RPC) as soon as its health probe confirms `ok === true`,
+ * while staying on a healthy fallback endpoint during unprobed boot blips or active primary outages.
+ */
+export function pickRpcPrimary(
+  configured: readonly string[],
+  preferred: number,
+  isHealthy: (url: string) => boolean | null | undefined,
+): number {
+  if (configured.length > 0 && preferred > 0 && isHealthy(configured[0]) === true) return 0;
+  return preferred;
+}
+
 /** The machine's own addresses to call from, as set in RPC_SOURCE_IPS: IPv4 addresses, each once; anything else is left out. */
 export function sourceAddresses(raw: string | undefined): string[] {
   const out: string[] = [];

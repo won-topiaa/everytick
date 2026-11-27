@@ -42,7 +42,7 @@ import {
 } from "../model/flashmultiply";
 import { fetchKaminoMarketReserves, readObligations } from "./lend/kamino";
 import { VENUE_FEE_BPS, venueFee, venueFeeIx } from "@/features/perps/server/venuetrade/fee";
-import { live } from "@/features/perps/server/live";
+import { ensureLiveMarkets, liveMarkets } from "../../perps/server/marketlist";
 import type { LendReserve } from "../model/lend";
 
 export const KAMINO_USDC_RESERVE = "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59";
@@ -90,8 +90,8 @@ export function splUsdcFeeIx(sourceAta: PublicKey, destAta: PublicKey, owner: Pu
 
 export function getSupportedPerpSymbols(): Set<string> {
   const supported = new Set<string>(SUPPORTED_EXT_PERP_SYMBOLS);
-  for (const [sym] of live().markets) {
-    if (sym) supported.add(sym.toUpperCase());
+  for (const m of liveMarkets()) {
+    if (m.symbol) supported.add(m.symbol.toUpperCase());
   }
   return supported;
 }
@@ -222,8 +222,8 @@ export async function listAtomicMultiplyMarkets(): Promise<AtomicMultiplyMarket[
 
   // Restrict strictly to our supported 110+ Perp / Tokenized Equities universe (never unverified/new memecoins).
   const supported = new Set<string>(SUPPORTED_EXT_PERP_SYMBOLS);
-  for (const [sym] of live().markets) {
-    if (sym) supported.add(sym.toUpperCase());
+  for (const m of await ensureLiveMarkets()) {
+    if (m.symbol) supported.add(m.symbol.toUpperCase());
   }
 
   const candidates: { cfg: KaminoAtomicMarketConfig; usdc: LendReserve; r: LendReserve; perpSymbol: string; availBorrowUsd: number }[] = [];

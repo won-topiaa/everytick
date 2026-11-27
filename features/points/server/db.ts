@@ -204,8 +204,9 @@ export async function fetchFills(authority: string, maxPages = 50, known: (id: s
   const out: Fill[] = [];
   let cursor = "";
   for (let page = 0; page < maxPages; page++) {
+    const { egressFetch } = await import("../../../lib/server/egress");
     const url = api() + "/v1/trader/" + encodeURIComponent(authority) + "/trades-history?limit=100" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
-    const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+    const response = await egressFetch(url, { lane: "bg", timeoutMs: 10_000 });
     if (response.status === 404) return out;
     if (!response.ok) throw new Error("Could not read trade history.");
     const body = await response.json();

@@ -3,7 +3,9 @@
  * and Hylo's xSOL from Earn's book, our swap fee. Runs where Earn's book and the venues are kept warm (the worker).
  */
 import { venuesBoard } from "@/features/perps/server/venues";
-import { live } from "@/features/perps/server/live";
+import { peekLive } from "../../perps/server/live";
+import { ensureLiveMarkets } from "../../perps/server/marketlist";
+import { ROLE } from "../../../lib/server/role";
 import { earnBook } from "@/features/earn/server/lend/all";
 import { FEE_BPS } from "@/features/spot/server/swap";
 import type { Inputs, PerpIn, YieldIn } from "@/features/intent/model/solve";
@@ -23,13 +25,12 @@ const SPOT: Record<string, string> = {
 };
 
 export async function intentInputs(): Promise<Inputs & { solUsd: number | null }> {
-  const hub = live();
-  await hub.ensureStats().catch(() => undefined);
-  const phoenix = hub.list();
+  const phoenix = await ensureLiveMarkets();
+  const localHub = ROLE !== "worker" ? peekLive() : null;
   const [board, book] = await Promise.all([venuesBoard().catch(() => null), earnBook().catch(() => null)]);
   const perps: PerpIn[] = phoenix.map((m) => ({ venue: "Phoenix", symbol: m.symbol, mark: m.mark ?? null, // Phoenix's funding is a percent per interval (features/perps/model/venues.ts fromPhoenix)
     fundingYear: m.funding != null ? (m.funding / 100) * (3600 / (m.fundingInterval || 3600)) * 24 * 365 : null,
-    maxLeverage: m.maxLeverage ?? null, takerFee: m.takerFee ?? 0.0005, executable: true, costKnown: true, book: hub.books.get(m.symbol) || null }));
+    maxLeverage: m.maxLeverage ?? null, takerFee: m.takerFee ?? 0.0005, executable: true, costKnown: true, book: localHub?.books.get(m.symbol) || null }));
   for (const row of board?.rows || []) for (const q of row.quotes) {
     if (q.venue === "phoenix") continue;
     perps.push({ venue: NAME[q.venue] || q.venue, symbol: row.symbol.toUpperCase(), mark: q.mark, fundingYear: q.fundingYear, borrowYear: q.borrowYear ?? null, maxLeverage: q.maxLeverage,

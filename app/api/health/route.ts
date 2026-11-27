@@ -7,6 +7,7 @@ import { routeStats } from "@/features/perps/server/sender";
 import { ROLE, WORKER_URL } from "@/lib/server/role";
 import { loopLag } from "@/lib/server/looplag";
 import { sseMetrics } from "@/lib/server/subscription-stream";
+import { egressFetch, egressStats } from "@/lib/server/egress";
 export const dynamic = "force-dynamic";
 
 let phoenixProbeCache: { at: number; ok: boolean; ms: number; note?: string } | null = null;
@@ -35,7 +36,7 @@ export async function GET() {
         return;
       }
       await time("phoenix", async () => {
-        const r = await fetch((process.env.DATA_API_URL || "https://perp-api.phoenix.trade").replace(/\/$/, "") + "/v1/markets/stats/latest", { cache: "no-store", signal: AbortSignal.timeout(4000) });
+        const r = await egressFetch((process.env.DATA_API_URL || "https://perp-api.phoenix.trade").replace(/\/$/, "") + "/v1/markets/stats/latest", { lane: "trade", timeoutMs: 4000 });
         if (!r.ok) throw new Error("api " + r.status);
       });
       phoenixProbeCache = { at: Date.now(), ok: !!checks.phoenix?.ok, ms: checks.phoenix?.ms ?? 0, note: checks.phoenix?.note };
@@ -50,6 +51,6 @@ export async function GET() {
   return Response.json({
     ok, markets, checks, time: Date.now(),
     node: { rpc: node, local: node.find((n) => n.local) || null, geyser: geyserStatus(), tape: tapeStatus() },
-    send: routeStats, jupiter: jupStats(), sse: sseMetrics(), role: ROLE, lag: loopLag(), worker,
+    send: routeStats, jupiter: jupStats(), sse: sseMetrics(), egress: egressStats(), role: ROLE, lag: loopLag(), worker,
   }, { status: ok ? 200 : 503, headers: { "cache-control": "no-store" } });
 }
