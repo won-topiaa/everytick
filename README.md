@@ -176,6 +176,10 @@ For a local production build, `node --experimental-strip-types scripts/check-cha
 http://127.0.0.1:PORT OUTPUT_DIR` exercises the real `/os` menu and worker with deterministic
 candles at desktop and phone sizes. It does not access the invite-gated production site.
 
+On a fullscreen `/os` chart, click or tap the ticker at the top left to switch markets without exiting.
+Search, filter by category, or pick a favourite. A linked chart changes the board's market; a chart set to
+**Its own** changes only itself. The local browser check is `node --experimental-strip-types scripts/check-fullscreen-market.mjs http://127.0.0.1:PORT OUTPUT_DIR`.
+
 The chart's **Fibonacci** button opens four drawing tools. Tap anchors on mobile or click on desktop
 (dragging can also place the first two anchors); select the cursor to move a drawing or drag its handles.
 
