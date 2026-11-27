@@ -16,7 +16,7 @@ async function accountExists(authority: string) {
     cache: "no-store", signal: AbortSignal.timeout(10_000),
   });
   const account = response.ok ? await response.json() : null;
-  if (typeof account?.exists !== "boolean") throw new Error("Could not verify your Phoenix account. Your deposit has not been sent.");
+  if (typeof account?.exists !== "boolean") throw new Error("Could not verify your trading account. Try again.");
   return account.exists as boolean;
 }
 
@@ -27,19 +27,19 @@ type Registration = {
 export async function ensurePhoenixAccount(o: Registration) {
   const { authority } = o;
   if (!(await accountExists(authority))) {
-    o.say("Opening your account", "One approval, then the deposit.");
+    o.say("Activating trading account", "One quick approval to enable trading.");
     const reg = await prepare({ kind: "register", authority });
-    if (!reg.ok || !reg.tx) { o.say(sayWhy(reg.message, "Could not open an account.")); return false; }
-    // the account must exist on chain before the deposit is built against it
+    if (!reg.ok || !reg.tx) { o.say(sayWhy(reg.message, "Could not activate trading account.")); return false; }
+    // the account must exist on chain before the order is built against it
     const signature = await signAndSend({ tx: reg.tx, signTransaction: o.signTransaction, sendRaw: o.sendRaw, cosign: async (signed) => prepare({ kind: "submit-account", authority, tx: signed }) });
-    // A signed registration can settle after its HTTP response. Only advance once the account is visible.
+    // A signed activation can settle after its HTTP response. Only advance once the account is visible.
     let registered = false;
     for (const delay of [600, 1200, 2400, 4000, 5000]) {
       await new Promise(resolve => setTimeout(resolve, delay));
       if (await accountExists(authority).catch(() => false)) { registered = true; break; }
     }
     if (!registered) {
-      o.say("Checking your Phoenix registration", "The deposit has not been sent. Check activity before trying again." + (signature !== "sent" ? " Registration: " + signature : ""));
+      o.say("Activating trading account", "Still confirming on chain. Try again in a few seconds." + (signature !== "sent" ? " Tx: " + signature : ""));
       return false;
     }
   }
