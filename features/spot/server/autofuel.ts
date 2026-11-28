@@ -20,7 +20,7 @@ import { SOL, lookupTables, quote, swapPieces, toInstruction } from "./swap";
 export const LOW_SOL_THRESHOLD = 0.006;
 export const DEFAULT_AUTOFUEL_USDC = 1.5;
 export const MIN_AUTOFUEL_USDC = 1.0;
-export const MAX_AUTOFUEL_USDC = 5.0;
+export const MAX_AUTOFUEL_USDC = 10.0;
 // Temporary wSOL ATA rent (0.00203928 SOL) lent by sponsor at ix 0 and repaid atomically by user at ix N+1.
 const RENT_ADVANCE_LAMPORTS = 2_100_000;
 const EST_AUTOFUEL_GAS_LAMPORTS = 120_000;

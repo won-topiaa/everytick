@@ -190,24 +190,27 @@ function rawHttpRequest(source, url, init = {}, timeoutMs = 10_000) {
  */
 async function phoenixApi(path, init = {}, timeoutMs = 10_000) {
   const url = api + path;
-  const pool = phoenixSources.length ? [...phoenixSources, ""] : [""];
+  const cleanPool = phoenixSources.length ? phoenixSources : [""];
+  const startedAt = Date.now();
   let last = null;
-  for (let round = 0; round < 2; round++) {
-    const now = Date.now();
-    const start = phoenixSourceAt % pool.length;
-    for (let k = 0; k < pool.length; k++) {
-      const idx = (start + k) % pool.length;
-      const src = pool[idx];
+  for (let round = 0; round < 3; round++) {
+    let now = Date.now();
+    let triedInRound = 0;
+    const start = phoenixSourceAt % cleanPool.length;
+    for (let k = 0; k < cleanPool.length; k++) {
+      const idx = (start + k) % cleanPool.length;
+      const src = cleanPool[idx];
       if ((phoenixRestUntil.get(src) || 0) > now) continue;
+      triedInRound++;
       try {
-        const res = await rawHttpRequest(src, url, init, timeoutMs);
+        const res = await rawHttpRequest(src, url, init, Math.max(2500, timeoutMs - (Date.now() - startedAt)));
         if (res.status === 429) {
-          const waitMs = Math.max(2000, Math.min(10_000, (res.retryAfter || 2) * 1000));
+          const waitMs = Math.max(1500, Math.min(8_000, (res.retryAfter || 2) * 1000));
           phoenixRestUntil.set(src, Date.now() + waitMs);
           last = res;
           continue;
         }
-        phoenixSourceAt = (idx + 1) % pool.length;
+        phoenixSourceAt = (idx + 1) % cleanPool.length;
         return {
           ok: res.ok,
           status: res.status,
@@ -215,14 +218,38 @@ async function phoenixApi(path, init = {}, timeoutMs = 10_000) {
           json: async () => JSON.parse(res.text),
         };
       } catch (e) {
-        phoenixRestUntil.set(src, Date.now() + 2000);
+        phoenixRestUntil.set(src, Date.now() + 1500);
         last = { ok: false, status: 503, retryAfter: 1, text: String(e?.message || e) };
       }
     }
-    if (round === 0 && last?.status === 429) {
-      const waitMs = Math.max(500, Math.min(2500, (last.retryAfter || 2) * 1000));
-      await new Promise((ok) => setTimeout(ok, waitMs));
+    if (triedInRound === 0) {
+      let earliestSrc = cleanPool[0];
+      let earliestUntil = phoenixRestUntil.get(earliestSrc) || 0;
+      for (const s of cleanPool) {
+        const u = phoenixRestUntil.get(s) || 0;
+        if (u < earliestUntil) { earliestUntil = u; earliestSrc = s; }
+      }
+      const waitMs = Math.max(150, Math.min(2500, earliestUntil - Date.now()));
+      if (Date.now() - startedAt + waitMs < timeoutMs - 1500) {
+        await new Promise((ok) => setTimeout(ok, waitMs));
+        phoenixRestUntil.delete(earliestSrc);
+        continue;
+      }
     }
+    if (round < 2 && last?.status === 429) {
+      const waitMs = Math.max(450, Math.min(2000, (last.retryAfter || 1.5) * 1000));
+      if (Date.now() - startedAt + waitMs < timeoutMs - 1500) {
+        await new Promise((ok) => setTimeout(ok, waitMs));
+        continue;
+      }
+    }
+    break;
+  }
+  if (phoenixSources.length && (!last || last.status === 429 || last.status >= 500)) {
+    try {
+      const fallbackRes = await rawHttpRequest("", url, init, Math.max(2500, timeoutMs - (Date.now() - startedAt)));
+      if (fallbackRes.ok || !last) last = fallbackRes;
+    } catch { /* keep last */ }
   }
   const res = last || { ok: false, status: 503, text: "{}" };
   return {
@@ -495,7 +522,7 @@ function reasonOf(err, logs = []) {
  */
 async function pack(feePayer, ixs, extra = [], opts = {}) {
   const speed = opts.speed === "fast" ? "fast" : "standard";
-  const wantTip = !opts.sponsorKp && process.env.PERP_SWQOS_TIP !== "0" && (speed === "fast" || !!opts.sessionPayer);
+  const wantTip = !opts.noTip && !opts.sponsorKp && process.env.PERP_SWQOS_TIP !== "0" && (speed === "fast" || !!opts.sessionPayer);
   const [hash, payerLamports] = await Promise.all([
     blockhash(),
     (wantTip || opts.skipSimulation) ? walletLamportsCached(feePayer).catch(() => Infinity) : Promise.resolve(Infinity),
@@ -1003,13 +1030,23 @@ function needsAuthorityReclaim(sub, positionAuthority, onChainPositionAuthority,
 }
 
 async function fundingInstructions(authority, funding) {
-  if (!/^[1-9][0-9]{0,19}$/.test(String(funding?.atoms)) || typeof funding?.atoms !== "string") throw new Error("Invalid collateral amount.");
-  const amount = BigInt(funding.atoms);
+  const rawAtoms = funding?.atoms ?? funding?.amountUnits;
+  const rawAsset = funding?.asset ?? funding?.mint;
+  if (!/^[1-9][0-9]{0,19}$/.test(String(rawAtoms)) || typeof rawAtoms !== "string") throw new Error("Invalid collateral amount.");
+  const amount = BigInt(rawAtoms);
   if (amount > 0xffffffffffffffffn) throw new Error("Collateral amount exceeds the token limit.");
   const assets = await registeredCollateral();
-  const asset = assets.find(x => matchesCollateralAsset(x, funding.asset) && (!x.spot ? x.symbol === "USDC" : x.spot.isActive));
+  const asset = assets.find(x => matchesCollateralAsset(x, rawAsset) && (!x.spot ? x.symbol === "USDC" : x.spot.isActive));
   if (!asset) throw new Error("Phoenix is not accepting that collateral.");
-  if (asset.symbol === "USDC" && !asset.spot) return (await venue.buildDepositFlow({ authority, amount }, ixClient())).instructions;
+  if (asset.symbol === "USDC" && !asset.spot) {
+    const [c0] = await subsOnChain(authority, [0]);
+    if (!c0) {
+      const err = new Error("Open your Phoenix account before funding an order.");
+      err.code = "account";
+      throw err;
+    }
+    return (await venue.buildDepositFlow({ authority, amount }, ixClient())).instructions;
+  }
   const native = asset.symbol === "SOL" && !asset.spot.mint;
   const flow = native ? await venue.buildNativeSolDepositFlow({ authority, lamports: amount }, ixClient())
     : await venue.buildSpotDepositFlow({ authority, mint: asset.spot.mint, amount }, ixClient());
@@ -1136,28 +1173,53 @@ async function buildWith(body, active) {
   }
 
   if (kind === "register") {
+    const [existing] = await subsOnChain(authority, [0]).catch(() => [null]);
+    if (existing) return { ok: true, already: true };
+    const wLamports = await walletLamportsCached(authority);
+    const rentCheck = checkRegisterBalance(wLamports);
+    if (!rentCheck.ok) return rentCheck;
     const r = await phoenixApi("/v1/exchange/build-register-ixs", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ traderAuthority: authority, txFeePayer: authority }),
     }, 15000);
-    if (r.status === 429) return { ok: false, code: "phoenix_busy", message: "Phoenix is busy opening accounts. No registration or deposit has been sent." };
+    if (r.status === 429) return { ok: false, code: "phoenix_busy", message: "Margin account activation is busy right now. Try again in a few seconds." };
     const j = await r.json().catch(() => ({}));
-    if (!r.ok || !Array.isArray(j.instructions)) return { ok: false, message: "Could not open an account." };
-    const tx = await pack(authority, j.instructions);
+    if (!r.ok || !Array.isArray(j.instructions)) {
+      const [recheck] = await subsOnChain(authority, [0]).catch(() => [null]);
+      if (recheck) return { ok: true, already: true };
+      return { ok: false, message: "Could not prepare Margin account activation. Try again in a moment." };
+    }
+    const tx = await pack(authority, j.instructions, [], { speed: "standard", noTip: true });
     return { ok: true, tx, needsCosign: true };
   }
 
   if (kind === "submit-account") {
     const signed = String(body.tx || "");
     if (signed.length < 32 || signed.length > 8000) return { ok: false, message: "Could not open an account." };
-    const r = await phoenixApi("/v1/exchange/send-register-ixs", {
+    const sendReg = () => phoenixApi("/v1/exchange/send-register-ixs", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ traderAuthority: authority, txFeePayer: authority, transaction: signed }),
     }, 15000);
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) return { ok: false, message: "Phoenix did not confirm the registration. Check your account before signing again." };
+    let r = await sendReg();
+    let j = await r.json().catch(() => ({}));
+    if (!r.ok && (r.status === 429 || r.status >= 500 || /rate_limited/i.test(String(j?.error || "")))) {
+      await new Promise((ok) => setTimeout(ok, 1200));
+      r = await sendReg();
+      j = await r.json().catch(() => ({}));
+    }
+    if (!r.ok) {
+      const [landed] = await subsOnChain(authority, [0]).catch(() => [null]);
+      if (landed) return { ok: true, already: true };
+      if (j?.error === "unexpected_register_transaction_instruction") {
+        return { ok: false, message: "Your wallet modified the registration transaction. Try again or disable wallet transaction guards." };
+      }
+      if (/AccountNotFound|InsufficientFunds|insufficient lamports/i.test(String(j?.message || ""))) {
+        return { ok: false, code: "low-sol-register", message: "Activating your Margin account needs ~0.029 SOL in your wallet for refundable account rent." };
+      }
+      return { ok: false, message: "Phoenix did not confirm the registration. Check your account before signing again." };
+    }
     return { ok: true, signature: j.signature || j.txSignature || null };
   }
 
@@ -1817,6 +1879,20 @@ async function nativeSolOf(authority) {
   const subs = st?.snapshot?.subaccounts || [];
   const sol = (subs.find((x) => x.subaccountIndex === 0)?.spotCollaterals || st?.snapshot?.spotCollaterals || []).find((c) => c.symbol === "SOL" || Number(c.assetIndex) === Number(venue.NATIVE_SOL_ASSET_INDEX));
   return { lamports: sol ? BigInt(String(sol.balance || "0")) : 0n, max: sol?.maxBalance ? BigInt(String(sol.maxBalance)) : null, known: !!st };
+}
+
+// RegisterTrader allocates a 5,360-byte Trader PDA (~0.02788 SOL refundable rent + base tx fee).
+export const REGISTER_MIN_LAMPORTS = 28_000_000;
+export function checkRegisterBalance(walletLamports) {
+  if (!Number.isFinite(walletLamports)) return { ok: true };
+  const bal = Math.max(0, Math.floor(walletLamports));
+  if (bal >= REGISTER_MIN_LAMPORTS) return { ok: true };
+  const have = (bal / 1e9).toFixed(4);
+  return {
+    ok: false,
+    code: "low-sol-register",
+    message: `Activating your Margin account needs ~0.029 SOL in your wallet for refundable account rent (you have ${have} SOL).`,
+  };
 }
 
 export { exitProblem, units, reasonOf, solDepositPlan, ixClient, build, parseSourceIps, isolatedLiquidation, pickIsolatedSlot, isFlightFeeFailure, matchesCollateralAsset, needsAuthorityReclaim, sideOf, snapToTick, isMissingTraderAccount };

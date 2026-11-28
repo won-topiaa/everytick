@@ -182,3 +182,15 @@ test("isMissingTraderAccount flags uninitialized Margin accounts as code=account
   assert.equal(isMissingTraderAccount(["Program log: AnchorError caused by account: trader. Error Code: AccountNotInitialized. Error Number: 3012 (0xbc4)."], ""), true);
   assert.equal(isMissingTraderAccount(["Transfer: insufficient lamports 500000, need 2000000"], ""), false);
 });
+
+test("checkRegisterBalance requires ~0.028 SOL refundable rent for new Trader PDA creation", async () => {
+  const { checkRegisterBalance, REGISTER_MIN_LAMPORTS } = await import("./server.mjs");
+  assert.equal(REGISTER_MIN_LAMPORTS, 28_000_000);
+  assert.deepEqual(checkRegisterBalance(83_641_300), { ok: true });
+  assert.deepEqual(checkRegisterBalance(Number.POSITIVE_INFINITY), { ok: true });
+  const low = checkRegisterBalance(15_000_000);
+  assert.equal(low.ok, false);
+  assert.equal(low.code, "low-sol-register");
+  assert.match(low.message, /0\.029 SOL/);
+  assert.match(low.message, /0\.0150 SOL/);
+});

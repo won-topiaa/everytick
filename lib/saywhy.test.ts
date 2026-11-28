@@ -14,6 +14,8 @@ test("what wallets, nodes and the chain really throw becomes one plain sentence"
     [new TypeError("Load failed"), "No answer from the network. Check your connection and try again."],
     [new Error("429 Too Many Requests"), "The service is busy. Check the transaction status before trying again."],
     ["WalletNotConnectedError", "Connect a wallet first."],
+    [new Error("{\"error\":\"unexpected_register_transaction_instruction\"}"), "Your wallet modified the registration transaction. Try again without wallet guard extensions."],
+    [new Error("The exchange rejected this: Trader is not frozen; delegated capability update denied"), "Your Margin account is already open."],
   ];
   for (const [e, want] of cases) assert.equal(sayWhy(e, F), want, String(e));
 });

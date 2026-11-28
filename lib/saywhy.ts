@@ -19,6 +19,9 @@ const KNOWN: [RegExp, string][] = [
   [/\b429\b|too many requests|rate.?limit/i, "The service is busy. Check the transaction status before trying again."],
   [/failed to fetch|networkerror|network request failed|load failed|ECONNRESET|ETIMEDOUT|AbortError|timed? ?out|signal is aborted/i, "No answer from the network. Check your connection and try again."],
   [/insufficient.*(token|account balance)|0x1\b(?!\d)|custom program error: 0x1$/i, "Not enough of that token in your wallet."],
+  [/unexpected_register_transaction_instruction/i, "Your wallet modified the registration transaction. Try again without wallet guard extensions."],
+  [/Trader is not frozen; delegated capability update denied/i, "Your Margin account is already open."],
+  [/phoenix_busy|Phoenix is busy opening accounts/i, "Margin account activation is busy right now. Try again in a few seconds."],
 ];
 
 /** the marks of developer text: codes, class names, stack frames, JSON, placeholders */

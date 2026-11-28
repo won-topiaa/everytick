@@ -460,13 +460,13 @@ async function buildPhoenixRelayOrder(params: {
   collateralNeededUsd?: number;
   freeCrossMarginUsd?: number | null;
 }): Promise<{ tx: string; entryPrice: number; worst: number }> {
-  const funding: { mint: string; amountUnits: string } | undefined =
+  const funding: { asset: string; atoms: string } | undefined =
     !params.reduceOnly && params.collateralNeededUsd && params.collateralNeededUsd > 0
       ? (() => {
           const free = params.freeCrossMarginUsd ?? 0;
           const deficit = Math.max(0, params.collateralNeededUsd * 1.02 - free);
           if (deficit < 0.25) return undefined;
-          return { mint: USDC_MINT, amountUnits: String(Math.ceil(deficit * 1e6)) };
+          return { asset: USDC_MINT, atoms: String(Math.ceil(deficit * 1e6)) };
         })()
       : undefined;
 
@@ -487,9 +487,12 @@ async function buildPhoenixRelayOrder(params: {
     }),
     signal: AbortSignal.timeout(10_000),
   });
-  const j = (await r.json().catch(() => ({}))) as { ok?: boolean; tx?: string; message?: string; error?: string };
+  const j = (await r.json().catch(() => ({}))) as { ok?: boolean; tx?: string; code?: string; message?: string; error?: string };
   if (!r.ok || !j.ok || !j.tx) {
-    throw new Error("Phoenix leg: " + (j.message || j.error || "Could not prepare order."));
+    if (j.code === "account") {
+      throw new Error("Open your Margin account first to place this order.");
+    }
+    throw new Error(j.message || j.error || "Could not prepare order.");
   }
   const worst = worstPrice(params.mark, params.side, params.slippageBps, !params.reduceOnly);
   return { tx: j.tx, entryPrice: params.mark, worst };
