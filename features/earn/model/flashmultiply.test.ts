@@ -152,6 +152,43 @@ test("computeMultiplyPlan enforces worst-case slippage LTV safety ceiling and bo
     originationFeeSf: 0n,
   });
   assert.equal(badLev.ok, false);
+
+  // Micro $1.00 USDC margin plan succeeds seamlessly for CEX-like micro leverage
+  const microPlan = computeMultiplyPlan({
+    side: "long",
+    marginUsd: 1,
+    leverage: 2.5,
+    slippageBps: 50,
+    assetPrice: 60_000,
+    assetDecimals: 8,
+    collMaxLtvPct: 74,
+    collLiqThresholdPct: 80,
+    debtBorrowFactorPct: 100,
+    collSupplyApy: 0.01,
+    debtBorrowApy: 0.05,
+    flashLoanFeeSf: 11_529_215_046_068n,
+    originationFeeSf: 0n,
+  });
+  assert.equal(microPlan.ok, true);
+  if (microPlan.ok) {
+    assert.equal(microPlan.notionalUsd, 2.5);
+    assert.ok(microPlan.swapInAtoms === 2_500_000n);
+  }
+  const subDollar = computeMultiplyPlan({
+    side: "long",
+    marginUsd: 0.5,
+    leverage: 2.0,
+    slippageBps: 50,
+    assetPrice: 100,
+    assetDecimals: 9,
+    collMaxLtvPct: 74,
+    collLiqThresholdPct: 80,
+    collSupplyApy: 0.03,
+    debtBorrowApy: 0.06,
+    flashLoanFeeSf: 11_529_215_046_068n,
+    originationFeeSf: 0n,
+  });
+  assert.equal(subDollar.ok, false);
 });
 
 test("auditAtomicMultiplyTx catches untrusted programs, wrong flash index, duplicate refresh, and sponsor drain", () => {

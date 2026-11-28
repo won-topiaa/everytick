@@ -5,10 +5,11 @@
  */
 import "server-only";
 import { canon } from "@/features/perps/model/venues";
-import { isAddress, refuseOpen, TRADE_VENUES, type Built, type CloseRequest, type OpenRequest, type TradeMarket, type TradeVenue, type VenuePosition } from "@/features/perps/model/venuetrade";
+import { minOrderBaseFor } from "@/features/perps/model/ticketsize";
+import { isAddress, refuseOpen, TRADE_VENUES, type Built, type CloseRequest, type OpenRequest, type TradeMarket, type TradeVenue, type VenueOrder, type VenuePosition } from "@/features/perps/model/venuetrade";
 import { live } from "../live";
 import { ROLE, WEB_URL } from "../../../../lib/server/role";
-import { gmxClose, gmxMarkets, gmxOpen, gmxPositions } from "./gmx";
+import { gmxCancelOrder, gmxClose, gmxMarkets, gmxOpen, gmxOrders, gmxPositions } from "./gmx";
 import { jupClose, jupMarkets, jupOpen, jupPositions } from "./jupiter";
 import { fetchKaminoMarketReserves, obligationPositions, readObligations } from "@/features/earn/server/lend/kamino";
 import { KAMINO_ATOMIC_MARKETS, canonicalAtomicPerpSymbol } from "@/features/earn/model/flashmultiply";
@@ -36,9 +37,9 @@ async function atomicSpotPositions(wallet: string): Promise<VenuePosition[]> {
     const { reserves, obligations } = item.value;
     if (!obligations.length) continue;
     const acct = obligationPositions(obligations, reserves);
-    if (!(acct.suppliedUsd >= 10 && acct.borrowedUsd >= 5)) continue;
-    const supplied = acct.positions.filter((p) => p.side === "supplied" && p.usd >= 5);
-    const borrowed = acct.positions.filter((p) => p.side === "borrowed" && p.usd >= 5);
+    if (!(acct.suppliedUsd >= 0.5 && acct.borrowedUsd >= 0.25)) continue;
+    const supplied = acct.positions.filter((p) => p.side === "supplied" && p.usd >= 0.25);
+    const borrowed = acct.positions.filter((p) => p.side === "borrowed" && p.usd >= 0.25);
     if (!supplied.length || !borrowed.length) continue;
 
     const usdcSup = supplied.find((p) => p.symbol === "USDC");
@@ -126,13 +127,18 @@ const within = <T>(venue: string, p: Promise<T>, ms: number, fallback: T): Promi
 
 /** Our own markets: held by the web process; the worker asks it over loopback. */
 async function phoenixMarkets(): Promise<TradeMarket[]> {
-  type M = { symbol: string; mark: number | null; maxLeverage: number }[];
+  type M = { symbol: string; mark: number | null; maxLeverage: number; baseLotsDecimals?: number }[];
   let rows: M = [];
   try {
     if (ROLE === "worker") { const r = await fetch(WEB_URL + "/api/live/markets", { cache: "no-store", signal: AbortSignal.timeout(2500) }); rows = r.ok ? ((await r.json()) as { markets?: M }).markets || [] : []; }
     else rows = live().list() as unknown as M;
   } catch { rows = []; }
-  return rows.map((m) => ({ venue: "phoenix" as const, id: m.symbol, symbol: canon(m.symbol), name: m.symbol, price: m.mark, maxLeverage: m.maxLeverage || null, minCollateralUsd: 1, pay: ["USDC" as const] }));
+  return rows.map((m) => {
+    const minBase = minOrderBaseFor(m.baseLotsDecimals);
+    const maxLev = Math.max(1, m.maxLeverage || 20);
+    const minColl = m.mark && m.mark > 0 ? Math.max(0.01, Number(((minBase * m.mark) / maxLev).toFixed(4))) : 0.05;
+    return { venue: "phoenix" as const, id: m.symbol, symbol: canon(m.symbol), name: m.symbol, price: m.mark, maxLeverage: m.maxLeverage || null, minCollateralUsd: minColl, pay: ["USDC" as const] };
+  });
 }
 export interface TradeMarketsPayload { time: number; venues: typeof TRADE_VENUES; markets: TradeMarket[]; down: TradeVenue[] }
 export async function tradeMarkets(): Promise<TradeMarketsPayload> {
@@ -159,9 +165,14 @@ export async function closeOn(r: CloseRequest): Promise<Built> {
   if (r.venue === "gmx") return gmxClose(r);
   throw new Error("Phoenix positions are closed from the terminal.");
 }
-const posKept = new Map<string, { at: number; p: Promise<{ positions: VenuePosition[]; failed: TradeVenue[] }> }>();
-/** A wallet's positions on the other venues. Askers within a few seconds share one read (GMX's is a scan of its program). */
-export function positionsOf(wallet: string, fresh = false): Promise<{ positions: VenuePosition[]; failed: TradeVenue[] }> {
+export async function cancelOrderOn(venue: TradeVenue, orderId: string, wallet: string): Promise<{ tx: string; submit: "send" }> {
+  if (!isAddress(wallet) || !isAddress(orderId)) throw new Error("Wallet and order address are required.");
+  if (venue === "gmx") return gmxCancelOrder(wallet, orderId);
+  throw new Error("Only GMX resting orders are cancelled through this route.");
+}
+const posKept = new Map<string, { at: number; p: Promise<{ positions: VenuePosition[]; orders: VenueOrder[]; failed: TradeVenue[] }> }>();
+/** A wallet's positions and resting orders on the other venues. Askers within a few seconds share one read. */
+export function positionsOf(wallet: string, fresh = false): Promise<{ positions: VenuePosition[]; orders: VenueOrder[]; failed: TradeVenue[] }> {
   const now = Date.now(), k = posKept.get(wallet);
   if (k && now - k.at < (fresh ? 1500 : 6000)) return k.p;
   if (posKept.size > 2000) for (const [key, v] of posKept) if (now - v.at > 30_000) posKept.delete(key);
@@ -169,13 +180,18 @@ export function positionsOf(wallet: string, fresh = false): Promise<{ positions:
   posKept.set(wallet, { at: now, p });
   return p;
 }
-async function readPositions(wallet: string): Promise<{ positions: VenuePosition[]; failed: TradeVenue[] }> {
+async function readPositions(wallet: string): Promise<{ positions: VenuePosition[]; orders: VenueOrder[]; failed: TradeVenue[] }> {
   const failed: TradeVenue[] = [];
-  const [jup, gmx, atomic] = await Promise.all([
+  const [jup, gmx, orders, atomic] = await Promise.all([
     jupPositions(wallet).catch((e) => { note("jupiter positions", e); failed.push("jupiter"); return [] as VenuePosition[]; }),
     gmxPositions(wallet).catch((e) => { note("gmx positions", e); failed.push("gmx"); return [] as VenuePosition[]; }),
+    gmxOrders(wallet).catch((e) => { note("gmx orders", e); return [] as VenueOrder[]; }),
     atomicSpotPositions(wallet).catch(() => [] as VenuePosition[]),
   ]);
   // the same names the market list uses, so a position finds its market
-  return { positions: [...jup, ...gmx, ...atomic].map((p) => ({ ...p, symbol: canon(p.symbol) })).sort((a, b) => b.sizeUsd - a.sizeUsd), failed };
+  return {
+    positions: [...jup, ...gmx, ...atomic].map((p) => ({ ...p, symbol: canon(p.symbol) })).sort((a, b) => b.sizeUsd - a.sizeUsd),
+    orders: orders.map((o) => ({ ...o, symbol: canon(o.symbol) })).sort((a, b) => b.sizeUsd - a.sizeUsd),
+    failed,
+  };
 }

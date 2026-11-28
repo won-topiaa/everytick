@@ -773,6 +773,30 @@ function computeMarketPriceLimit({ market, side, mark, touchPrice, slip }) {
 }
 
 /**
+ * When a trader submits a Post-Only limit order (`tif === "post"`) and the book's opposite touch ticked by a hair
+ * (<= 0.5%) into their price while signing, clamp 1 tick inside the opposite touch so the maker order rests cleanly
+ * at top-of-book instead of rejecting with OrderPostOnlyCross.
+ */
+export function clampPostOnlyPrice({ price, side, bestTouch, tick }) {
+  const p = Number(price);
+  const touch = Number(bestTouch);
+  if (!(p > 0) || !Number.isFinite(p)) return p;
+  if (!(touch > 0) || !Number.isFinite(touch)) return p;
+  const long = side === venue.Side.Bid;
+  const t = Number(tick);
+  const step = Number.isFinite(t) && t > 0 ? t : touch * 0.0001;
+  if (long && p >= touch - 1e-12 && p <= touch * 1.005) {
+    const safe = Math.max(step, touch - step);
+    return Number.isFinite(t) && t > 0 ? snapToTick(safe, t) : safe;
+  }
+  if (!long && p <= touch + 1e-12 && p >= touch * 0.995) {
+    const safe = touch + step;
+    return Number.isFinite(t) && t > 0 ? snapToTick(safe, t) : safe;
+  }
+  return p;
+}
+
+/**
  * Cancel instructions for the exits currently attached to a position.
  * Reads the trader's conditional-order collection directly from our own Agave node first (<1ms, zero Phoenix HTTP);
  * falls back to phoenixApi only if chain decoding fails.
@@ -1475,7 +1499,9 @@ async function buildWith(body, active) {
           }));
         }
       } else if (tif === "post" && !(tp > 0 || sl > 0)) {
-        const packet = await buildSafeLimitPacket(active, { symbol, side, price, qty: qtyEff, flags });
+        const postTouch = await serverBookTouch(symbol, side, 0);
+        const postPx = clampPostOnlyPrice({ price, side, bestTouch: postTouch, tick: marketTickOf(symbol) });
+        const packet = await buildSafeLimitPacket(active, { symbol, side, price: postPx, qty: qtyEff, flags });
         if (!packet) return { err: { ok: false, message: "Enter a valid limit price and size." } };
         if (!(Number(packet.numBaseLots) > 0)) return { err: await minLotFailure(symbol) };
         try {
@@ -1486,7 +1512,10 @@ async function buildWith(body, active) {
           return { err: { ok: false, message: "Post-only is not available for this order." } };
         }
       } else {
-        const packet = await buildSafeLimitPacket(active, { symbol, side, price, qty: qtyEff, flags });
+        const effLimPx = tif === "post"
+          ? clampPostOnlyPrice({ price, side, bestTouch: await serverBookTouch(symbol, side, 0), tick: marketTickOf(symbol) })
+          : price;
+        const packet = await buildSafeLimitPacket(active, { symbol, side, price: effLimPx, qty: qtyEff, flags });
         if (!packet) return { err: { ok: false, message: "Enter a valid limit price and size." } };
         if (!(Number(packet.numBaseLots) > 0)) return { err: await minLotFailure(symbol) };
         const { greater, less } = body.reduceOnly ? { greater: null, less: null } : await exitTriggers(symbol, side, tp, sl);
@@ -1598,7 +1627,9 @@ async function buildWith(body, active) {
     }
   } else if (tif === "post" && kind === "limit" && !(tp > 0 || sl > 0)) {
     if (!(qty > 0) || !(price > 0)) return { ok: false, message: "Enter a price and a size." };
-    const packet = await buildSafeLimitPacket(client, { symbol, side, price, qty: qtyEff, flags });
+    const postTouch = await serverBookTouch(symbol, side, 0);
+    const postPx = clampPostOnlyPrice({ price, side, bestTouch: postTouch, tick: marketTickOf(symbol) });
+    const packet = await buildSafeLimitPacket(client, { symbol, side, price: postPx, qty: qtyEff, flags });
     if (!packet) return { ok: false, message: "Enter a valid limit price and size." };
     if (!(Number(packet.numBaseLots) > 0)) return await minLotFailure(symbol);
     try {
@@ -1655,7 +1686,10 @@ async function buildWith(body, active) {
     }
   } else if (kind === "limit" || kind === "stop") {
     if (!(qty > 0) || !(price > 0)) return { ok: false, message: "Enter a price and a size." };
-    const packet = await buildSafeLimitPacket(client, { symbol, side, price, qty: qtyEff, flags });
+    const effLimPx = kind === "limit" && tif === "post"
+      ? clampPostOnlyPrice({ price, side, bestTouch: await serverBookTouch(symbol, side, 0), tick: marketTickOf(symbol) })
+      : price;
+    const packet = await buildSafeLimitPacket(client, { symbol, side, price: effLimPx, qty: qtyEff, flags });
     if (!packet) return { ok: false, message: "Enter a valid limit price and size." };
     if (!(Number(packet.numBaseLots) > 0)) return await minLotFailure(symbol);
     const problem = body.reduceOnly ? null : exitProblem(side === venue.Side.Bid, price, tp, sl);

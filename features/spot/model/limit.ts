@@ -18,7 +18,8 @@
 export const SOL_MINT = "So11111111111111111111111111111111111111112";
 export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 export type LimitQuoteAsset = "SOL" | "USDC";
-export const MIN_USD = 10;
+/** Jupiter Trigger v2 resting vault floor ($5); marketable orders at current price execute directly in 1 TX with no floor. */
+export const MIN_USD = 5;
 /** SOL kept back for the deposit's own fee and the accounts it opens */
 export const SOL_RESERVE = 0.006;
 export const EXPIRIES = [
@@ -80,16 +81,19 @@ export function limitProblem(o: {
   if (!(o.priceUsd > 0) || !Number.isFinite(o.priceUsd)) return "Set the price to trade at.";
   if (!(o.amount > 0)) return o.side === "buy" ? `Set how much ${quote} to spend.` : "Nothing to sell.";
   if (!o.marketUsd || !(o.marketUsd > 0)) return "Waiting for the price now.";
-  if (o.inputUsd != null && o.inputUsd < MIN_USD) return `The least a limit order can be is $${MIN_USD}.`;
+  const fillsImmediately = atMarket(o.priceUsd, o.marketUsd);
+  if (!fillsImmediately && o.inputUsd != null && o.inputUsd + 1e-6 < MIN_USD) {
+    return `The least a resting limit order can be is $${MIN_USD} (or set Now to fill immediately).`;
+  }
   if (o.side === "buy") {
     if (quote === "USDC") {
       if (o.usdcBalance != null && o.amount > o.usdcBalance + 1e-6) return "Not enough USDC in your wallet.";
-    } else if (o.solBalance != null && o.amount > o.solBalance - SOL_RESERVE) {
+    } else if (o.solBalance != null && o.amount > o.solBalance - (fillsImmediately ? 0.002 : SOL_RESERVE)) {
       return "Not enough SOL (a little is kept for the fee).";
     }
   }
   if (o.side === "sell" && o.tokenBalance != null && o.amount > o.tokenBalance) return "More than the wallet holds.";
-  if (o.solBalance != null && o.solBalance < 0.003) return "The wallet needs a little SOL for the fee.";
+  if (o.solBalance != null && o.solBalance < (fillsImmediately ? 0.002 : 0.003)) return "The wallet needs a little SOL for the fee.";
   return null;
 }
 

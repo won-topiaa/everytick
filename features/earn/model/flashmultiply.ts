@@ -596,7 +596,7 @@ export function maxSafeLeverageFor(maxLtvPct: number, side: "long" | "short" = "
 export function computeMultiplyPlan(inp: MultiplyPlanInput): MultiplyPlan | { ok: false; message: string } {
   const usdcDec = inp.usdcDecimals ?? 6;
   const bf = Math.max(1, (inp.debtBorrowFactorPct ?? 100) / 100);
-  if (!(inp.marginUsd >= 10) || !Number.isFinite(inp.marginUsd)) return { ok: false, message: "Minimum atomic margin is $10 USDC." };
+  if (!(inp.marginUsd >= 1) || !Number.isFinite(inp.marginUsd)) return { ok: false, message: "Minimum atomic margin is $1 USDC." };
   if (!(inp.assetPrice > 0) || !Number.isFinite(inp.assetPrice)) return { ok: false, message: "Live asset price unavailable." };
   if (!(inp.slippageBps >= 5 && inp.slippageBps <= 300)) return { ok: false, message: "Slippage must be between 0.05% and 3.0%." };
 

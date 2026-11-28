@@ -238,3 +238,16 @@ test("computeMarketPriceLimit anchors wide spreads to book touch while respectin
   const fxLong = computeMarketPriceLimit({ market: fx100, side: venue.Side.Bid, mark: 1.31, touchPrice: 1.3102, slip: 0.02 });
   assert.ok(fxLong <= 1.31 * 1.0094 + 1e-12);
 });
+
+test("clampPostOnlyPrice steps 1 tick inside BBO on narrow crosses without rewriting large price typos", async () => {
+  const venue = await import("@ellipsis-labs/rise");
+  const { clampPostOnlyPrice } = await import("./server.mjs");
+  // Long Post-Only at $100.01 when bestAsk ticked down to $100.00 (tick $0.01) -> clamps to $99.99
+  assert.equal(clampPostOnlyPrice({ price: 100.01, side: venue.Side.Bid, bestTouch: 100.0, tick: 0.01 }), 99.99);
+  // Short Post-Only at $99.99 when bestBid ticked up to $100.00 (tick $0.01) -> clamps to $100.01
+  assert.equal(clampPostOnlyPrice({ price: 99.99, side: venue.Side.Ask, bestTouch: 100.0, tick: 0.01 }), 100.01);
+  // Already resting maker price ($99.50 < $100.00 bestAsk) is untouched
+  assert.equal(clampPostOnlyPrice({ price: 99.5, side: venue.Side.Bid, bestTouch: 100.0, tick: 0.01 }), 99.5);
+  // Large typo ($120 on $100 market, +20% > 0.5%) is NOT rewritten
+  assert.equal(clampPostOnlyPrice({ price: 120, side: venue.Side.Bid, bestTouch: 100.0, tick: 0.01 }), 120);
+});

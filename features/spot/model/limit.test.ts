@@ -25,7 +25,9 @@ test("what cannot be placed, and why", () => {
   assert.match(limitProblem({ ...ok, priceUsd: 0 })!, /Set the price/);
   assert.match(limitProblem({ ...ok, amount: 0 })!, /how much SOL/);
   assert.match(limitProblem({ ...ok, marketUsd: null })!, /Waiting for the price/);
-  assert.match(limitProblem({ ...ok, inputUsd: 9.99 })!, /least a limit order can be is \$10/);
+  assert.match(limitProblem({ ...ok, inputUsd: 4.99 })!, /least a resting limit order can be is \$5/);
+  // Micro order right at market ("Now") fills immediately in 1 TX with no $5 vault floor!
+  assert.equal(limitProblem({ ...ok, priceUsd: 1, marketUsd: 1, amount: 0.005, inputUsd: 0.4 }) , null);
   assert.match(limitProblem({ ...ok, amount: 1.995 })!, /Not enough SOL/);          // the fee's reserve counts
   assert.match(limitProblem({ ...ok, side: "sell", amount: 5, tokenBalance: 4 })!, /More than the wallet holds/);
   assert.match(limitProblem({ ...ok, side: "sell", amount: 5, tokenBalance: 5, solBalance: 0.001 })!, /a little SOL for the fee/);

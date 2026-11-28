@@ -19,9 +19,9 @@ import { ownPrice, tokenPrices } from "./prices";
 import { FEE_NOTE, feeLabel, venueFee, venueFeeIx, type VenueFee } from "./fee";
 import { pickTip, TIP_SWQOS } from "../tips";
 import {
-  base58, decodeGmxTokenMap, fromGmxUnitPrice, fromGmxUsd, gmxMarketName, gmxUnitPrice, gmxUsd, GMX_POSITION_OWNER_OFFSET, GMX_USD, parseGmxName, pickGmxPools,
-  readGmxPosition, refuseBuiltTx, roughLiq, worstPrice,
-  type Built, type CloseRequest, type GmxPool, type GmxToken, type OpenRequest, type TradeMarket, type TradeQuote, type VenuePosition,
+  base58, decodeGmxTokenMap, fromGmxUnitPrice, fromGmxUsd, gmxMarketName, gmxUnitPrice, gmxUsd, GMX_ORDER_OWNER_OFFSET, GMX_POSITION_OWNER_OFFSET, GMX_USD, parseGmxName, pickGmxPools,
+  readGmxOrder, readGmxPosition, refuseBuiltTx, roughLiq, worstPrice,
+  type Built, type CloseRequest, type GmxPool, type GmxToken, type OpenRequest, type TradeMarket, type TradeQuote, type VenueOrder, type VenuePosition,
 } from "@/features/perps/model/venuetrade";
 
 const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", WSOL = "So11111111111111111111111111111111111111112";
@@ -150,7 +150,7 @@ export async function gmxMarkets(): Promise<GmxRow[]> {
       venue: "gmx", id: p.marketToken, symbol: p.symbol, name: p.name, price: pr.index,
       // a little under the venue's limit: an order sized at the very limit is refused once its fees are taken
       maxLeverage: maxLeverage ? Math.max(1, Math.min(100, Math.floor(maxLeverage * 0.9))) : 20,
-      minCollateralUsd: 2, pay: p.long === WSOL ? ["USDC", "SOL"] : ["USDC"],
+      minCollateralUsd: 0.1, pay: p.long === WSOL ? ["USDC", "SOL"] : ["USDC"],
       oiUsd, oiLongUsd, oiShortUsd, longAvailableUsd, shortAvailableUsd, poolLongUsd, poolShortUsd,
       fundingYearLong, fundingYearShort, borrowYearLong, borrowYearShort, ownPrice: ownPrice(p.index),
       chartMint: realMint(s, p.symbol), fundingYear: fundingYearLong,
@@ -231,14 +231,29 @@ export async function gmxOpen(r: OpenRequest, opts?: { blockhash?: string }): Pr
   const payUsd = r.amount * (collateral === p.long ? px.long : px.short);
   const sizeUsd = payUsd * r.leverage;
   const dec = s.tokens.get(p.index)!.decimals, payDec = s.tokens.get(collateral)!.decimals;
-  const worst = worstPrice(px.index, r.side, r.slippageBps, true);
+  const wantLimit = r.orderType === "limit" && Number(r.limitPrice) > 0 && Number.isFinite(Number(r.limitPrice));
+  const limitPx = wantLimit ? Number(r.limitPrice) : null;
+  const isMarketableLimit = limitPx != null && (r.side === "long" ? limitPx >= px.index : limitPx <= px.index);
+  const isRestingLimit = limitPx != null && !isMarketableLimit;
+  const entryPx = isRestingLimit ? limitPx! : px.index;
+  const worst = isMarketableLimit
+    ? limitPx!
+    : isRestingLimit
+      ? worstPrice(limitPx!, r.side, Math.max(10, Math.min(200, r.slippageBps)), true)
+      : worstPrice(px.index, r.side, r.slippageBps, true);
   const fee = await builderFee(s);
   const own = await ownFee(s, sizeUsd, !!fee);
   const bh = opts?.blockhash || await blockhash();
   const extra = [...(own ? [venueFeeIx(new PublicKey(r.wallet), own)] : []), tipIx(r.wallet)];
-  const order = (withFee: boolean) => sdk.create_orders("MarketIncrease", [{
-    market_token: p.marketToken, is_long: r.side === "long", size: gmxUsd(sizeUsd), amount: BigInt(Math.round(r.amount * 10 ** payDec)),
-    acceptable_price: gmxUnitPrice(worst, dec), nonce: new PublicKey(crypto.randomBytes(32)).toBase58() as never,
+  const orderKind = isRestingLimit ? "LimitIncrease" : "MarketIncrease";
+  const order = (withFee: boolean) => sdk.create_orders(orderKind, [{
+    market_token: p.marketToken,
+    is_long: r.side === "long",
+    size: gmxUsd(sizeUsd),
+    amount: BigInt(Math.max(1, Math.round(r.amount * 10 ** payDec))),
+    ...(isRestingLimit ? { trigger_price: gmxUnitPrice(limitPx!, dec) } : {}),
+    acceptable_price: gmxUnitPrice(worst, dec),
+    nonce: new PublicKey(crypto.randomBytes(32)).toBase58() as never,
   }], {
     recent_blockhash: bh, payer: r.wallet, collateral_or_swap_out_token: collateral, pay_token: collateral,
     hints: new Map([[p.marketToken, { long_token: p.long, short_token: p.short }]]),
@@ -256,14 +271,18 @@ export async function gmxOpen(r: OpenRequest, opts?: { blockhash?: string }): Pr
   if (bad) throw new Error(bad);
   const tx = made.tx, taken = own && made.extras ? own : null;
   const quote: TradeQuote = {
-    venue: "gmx", market: p.marketToken, symbol: p.symbol, side: r.side, price: px.index, worst, sizeUsd, collateralUsd: payUsd, leverage: r.leverage, liq: roughLiq(px.index, r.side, r.leverage),
+    venue: "gmx", market: p.marketToken, symbol: p.symbol, side: r.side, price: entryPx, worst, sizeUsd, collateralUsd: payUsd, leverage: r.leverage, liq: roughLiq(entryPx, r.side, r.leverage),
     fees: [
       { label: "GMX order fee", usd: null, text: "taken at fill" },
       ...(feeOn && fee ? [{ label: "everytick fee", usd: sizeUsd * Number(fee.factor) / 1e20 }] : []),
       ...(taken ? [{ label: feeLabel(taken), usd: taken.usd }] : []),
       { label: "Keeper", usd: null, text: (EXECUTION_LAMPORTS / 1e9).toFixed(4) + " SOL" },
     ],
-    notes: ["A GMX keeper fills the order at the oracle price within a few seconds. If it cannot fill inside your price limit the order is cancelled and the collateral returns to your wallet." + (taken ? " " + FEE_NOTE : "")],
+    notes: [
+      isRestingLimit
+        ? "On-chain limit order rests on GMX until the oracle reaches your limit price. Cancelling returns collateral and refundable order deposit to your wallet." + (taken ? " " + FEE_NOTE : "")
+        : "A GMX keeper fills the order at the oracle price within a few seconds. If it cannot fill inside your price limit the order is cancelled and the collateral returns to your wallet." + (taken ? " " + FEE_NOTE : ""),
+    ],
   };
   return { quote, tx, submit: "send" };
 }
@@ -345,4 +364,94 @@ export async function gmxPositions(wallet: string): Promise<VenuePosition[]> {
     out.push(row);
   }
   return out;
+}
+
+export async function gmxOrders(wallet: string): Promise<VenueOrder[]> {
+  const { s } = await ready();
+  const accs = await getProgramAccounts(s.program, [
+    { memcmp: { offset: 0, bytes: disc("Order") } },
+    { memcmp: { offset: GMX_ORDER_OWNER_OFFSET, bytes: wallet } },
+  ]);
+  const open = accs
+    .map((a) => ({ pubkey: a.pubkey, ord: readGmxOrder(a.data) }))
+    .filter((x): x is { pubkey: string; ord: NonNullable<ReturnType<typeof readGmxOrder>> } => !!x.ord && x.ord.owner === wallet);
+  if (!open.length) return [];
+  const pools = [...new Set(open.map((x) => x.ord.marketToken))].map((t) => s.all.get(t)).filter((p): p is Pool => !!p);
+  const px = pools.length ? await pricesOf(s, pools) : new Map<string, Px>();
+  const out: VenueOrder[] = [];
+  for (const { pubkey, ord } of open) {
+    const p = s.all.get(ord.marketToken);
+    if (!p) continue;
+    const idxTok = s.tokens.get(p.index);
+    if (!idxTok) continue;
+    const colMint = ord.collateralToken ?? ord.initialCollateralToken ?? ord.finalOutputToken ?? null;
+    const colTok = colMint ? s.tokens.get(colMint) : undefined;
+    const triggerPrice = fromGmxUnitPrice(ord.triggerPrice, idxTok.decimals);
+    if (!(triggerPrice > 0) || !Number.isFinite(triggerPrice)) continue;
+    out.push({
+      venue: "gmx",
+      id: pubkey,
+      market: ord.marketToken,
+      symbol: p.symbol,
+      side: ord.side,
+      kind: ord.kind,
+      sizeUsd: fromGmxUsd(ord.sizeUsd),
+      collateralUsd: null,
+      collateralToken: colTok?.name.replace(/^W(?=SOL|BTC|ETH)/, "") || null,
+      triggerPrice,
+      mark: px.get(ord.marketToken)?.index ?? null,
+    });
+  }
+  return out;
+}
+
+export async function gmxCancelOrder(wallet: string, orderAddress: string): Promise<{ tx: string; submit: "send" }> {
+  const { sdk, s } = await ready();
+  const acc = await getMultiple([orderAddress]);
+  const ord = acc.data[0] ? readGmxOrder(acc.data[0]) : null;
+  if (!ord) throw new Error("This order was already filled or cancelled.");
+  if (ord.owner !== wallet) throw new Error("This order belongs to another wallet.");
+  const p = s.all.get(ord.marketToken);
+  if (!p) throw new Error("This order's market is not listed.");
+  const bh = await blockhash();
+  const buildCancel = (withTip: boolean) =>
+    single(
+      withNode(() =>
+        sdk.close_orders({
+          recent_blockhash: bh,
+          payer: wallet,
+          compute_unit_price_micro_lamports: PRIORITY_MICRO_LAMPORTS,
+          orders: new Map([
+            [
+              orderAddress,
+              {
+                owner: ord.owner,
+                receiver: ord.receiver,
+                rent_receiver: ord.rentReceiver,
+                referrer: undefined,
+                initial_collateral_token: ord.initialCollateralToken,
+                final_output_token: ord.finalOutputToken,
+                long_token: ord.longToken ?? p.long,
+                short_token: ord.shortToken ?? p.short,
+                should_unwrap_native_token: ord.shouldUnwrapNativeToken,
+                callback: undefined,
+              },
+            ],
+          ]),
+        }),
+      ),
+      wallet,
+      withTip ? [tipIx(wallet)] : [],
+    );
+  let made = buildCancel(true);
+  let bad = await simulate(made.tx);
+  if (bad && /Not enough SOL/i.test(bad)) {
+    const bare = buildCancel(false);
+    if (!(await simulate(bare.tx))) {
+      made = bare;
+      bad = null;
+    }
+  }
+  if (bad) throw new Error(bad);
+  return { tx: made.tx, submit: "send" };
 }
