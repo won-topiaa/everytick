@@ -241,6 +241,18 @@ A selected drawing's toolbar sets its line width (Auto or 1-6 px; text has none)
 On chart has a width beside it for all its lines (Auto or 1-6 px; per-plot widths stay in its Settings). The local
 browser check is `node --experimental-strip-types scripts/check-line-width.mjs http://127.0.0.1:PORT OUTPUT_DIR`.
 
+**Script editor** (the chart's `Script` / `{ }` button, or Indicators › Write your own): your own indicator in a
+subset of Pine Script v5/v6, kept in this browser and saved as you type. `indicator()`, inputs (`input.int`, `float`,
+`bool`, `string`, `source`), variables, `var`, `x[n]`, `if`/`for`/`while`/`switch`, your own functions and tuples;
+`ta.*` (sma, ema, rma, wma, vwma, hma, rsi, macd, bb, kc, atr, stoch, cci, mfi, dmi, supertrend, sar, highest, lowest,
+crossover, pivothigh, valuewhen, barssince…), `math.*`, `color.*`, `str.tostring`; drawn with `plot`, `plotshape`,
+`plotchar`, `hline`, `fill` and `bgcolor`. Labels, lines, boxes, tables and alerts are skipped with a notice;
+strategies, `request.security` and arrays are refused with a reason. Add to chart puts it on as an indicator whose key
+carries its own source (`script@{uid, script, ref}`), so it has settings (its inputs), widths and alerts like any
+other, and stays on the chart if the saved script is deleted. It runs as closures in the indicator worker (never
+`eval`), bar by bar, limited to 10 million loop turns and 2 s; an error stays inside the script and names its line.
+The local browser check is `node --experimental-strip-types scripts/check-script-editor.mjs http://127.0.0.1:PORT OUTPUT_DIR`.
+
 The chart legend reads the candle under the crosshair (the newest one otherwise) as `O H L C`, then its change from the
 close before it: `+0.35%` in the up colour, `-0.12%` in the down colour. The local browser check is
 `node --experimental-strip-types scripts/check-legend-change.mjs http://127.0.0.1:PORT OUTPUT_DIR`.
