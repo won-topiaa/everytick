@@ -222,3 +222,19 @@ test("usdTickOfMarket converts Phoenix quote-lot tickSize and baseLotsDecimals t
   // PUMP: tickSize=10, baseLotsDecimals=-2 -> $0.0000001
   assert.equal(usdTickOfMarket({ tickSize: 10, baseLotsDecimals: -2 }), 1e-7);
 });
+
+test("computeMarketPriceLimit anchors wide spreads to book touch while respecting Phoenix oracle bands", async () => {
+  const venue = await import("@ellipsis-labs/rise");
+  const { computeMarketPriceLimit } = await import("./server.mjs");
+  const mkt500 = { markPriceParameters: { oracleDivergenceRadius: 500 } };
+  // OPEN: mark=1.2479, ask0=1.2605 (+1.01% > 0.5% slip), slip=0.005 -> crosses ask0 cleanly
+  const openLong = computeMarketPriceLimit({ market: mkt500, side: venue.Side.Bid, mark: 1.2479, touchPrice: 1.2605, slip: 0.005 });
+  assert.ok(openLong > 1.2605 && openLong < 1.2479 * 1.047);
+  // TXN: mark=280.91, bid0=279.40 (-0.54%), slip=0.005 -> crosses bid0 cleanly
+  const txnShort = computeMarketPriceLimit({ market: mkt500, side: venue.Side.Ask, mark: 280.91, touchPrice: 279.40, slip: 0.005 });
+  assert.ok(txnShort < 279.40 && txnShort > 280.91 * 0.953);
+  // Tight FX band (100 bps): even 2% user slip stays safely inside 94 bps oracle band
+  const fx100 = { markPriceParameters: { oracleDivergenceRadius: 100 } };
+  const fxLong = computeMarketPriceLimit({ market: fx100, side: venue.Side.Bid, mark: 1.31, touchPrice: 1.3102, slip: 0.02 });
+  assert.ok(fxLong <= 1.31 * 1.0094 + 1e-12);
+});

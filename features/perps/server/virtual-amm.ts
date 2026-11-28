@@ -50,6 +50,7 @@ interface PhxMarketMeta {
   symbol: string;
   mark: number | null;
   maxLeverage: number;
+  isolatedOnly?: boolean;
   funding: number | null;
   fundingInterval: number;
   takerFeeBps?: number;
@@ -459,12 +460,13 @@ async function buildPhoenixRelayOrder(params: {
   reduceOnly: boolean;
   collateralNeededUsd?: number;
   freeCrossMarginUsd?: number | null;
+  leverage?: number;
 }): Promise<{ tx: string; entryPrice: number; worst: number }> {
   const funding: { asset: string; atoms: string } | undefined =
     !params.reduceOnly && params.collateralNeededUsd && params.collateralNeededUsd > 0
       ? (() => {
           const free = params.freeCrossMarginUsd ?? 0;
-          const deficit = Math.max(0, params.collateralNeededUsd * 1.02 - free);
+          const deficit = Math.max(0, params.collateralNeededUsd * 1.03 - free);
           if (deficit < 0.25) return undefined;
           return { asset: USDC_MINT, atoms: String(Math.ceil(deficit * 1e6)) };
         })()
@@ -482,6 +484,7 @@ async function buildPhoenixRelayOrder(params: {
       quantity: params.quantity,
       slippage: params.slippageBps / 10_000,
       mark: params.mark,
+      ...(params.leverage ? { leverage: params.leverage } : {}),
       reduceOnly: params.reduceOnly,
       ...(funding ? { funding } : {}),
     }),
@@ -582,6 +585,7 @@ export async function buildVirtualAmmOpen(params: {
           reduceOnly: false,
           collateralNeededUsd: leg.collateralUsd,
           freeCrossMarginUsd: freeCross,
+          leverage: params.leverage,
         });
         return {
           leg,

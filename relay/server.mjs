@@ -705,6 +705,73 @@ async function serverMark(symbol) {
   return markCache.marks.get(symbol) || null;
 }
 
+const bookTouchCache = new Map();
+async function serverBookTouch(symbol, side, qty) {
+  const key = String(symbol || "").toUpperCase();
+  let snap = bookTouchCache.get(key);
+  if (!snap || Date.now() - snap.at > 1000) {
+    try {
+      const r = await fetch(webUrl + "/api/live/book?symbol=" + encodeURIComponent(key), { cache: "no-store", signal: AbortSignal.timeout(800) });
+      if (r.ok) {
+        const j = await r.json();
+        if (j?.book) {
+          snap = { at: Date.now(), book: j.book };
+          bookTouchCache.set(key, snap);
+          if (bookTouchCache.size > 150) bookTouchCache.delete(bookTouchCache.keys().next().value);
+        }
+      }
+    } catch { /* fallback below */ }
+    if (!snap) {
+      try {
+        const pr = await phoenixApi("/v1/view/market/" + encodeURIComponent(key), {}, 1800);
+        if (pr.ok) {
+          const pj = await pr.json();
+          const b = pj?.market?.l2Orderbook;
+          if (b && (Array.isArray(b.asks) || Array.isArray(b.bids))) {
+            snap = { at: Date.now(), book: { asks: b.asks || [], bids: b.bids || [] } };
+            bookTouchCache.set(key, snap);
+          }
+        }
+      } catch { /* fallback to mark */ }
+    }
+  }
+  const levels = side === venue.Side.Bid ? snap?.book?.asks : snap?.book?.bids;
+  if (!Array.isArray(levels) || !levels.length) return null;
+  const topPx = Number(levels[0]?.[0]);
+  if (!(topPx > 0)) return null;
+  if (!(qty > 0)) return topPx;
+  let left = qty;
+  let worst = topPx;
+  for (const lv of levels) {
+    const p = Number(lv?.[0]);
+    const s = Number(lv?.[1]);
+    if (!(p > 0) || !(s > 0)) continue;
+    worst = p;
+    left -= s;
+    if (left <= 1e-12) break;
+  }
+  return worst;
+}
+
+/**
+ * Anchors Market order price limits to executable top-of-book/VWAP touch (when wider than mark, e.g. weekend equities
+ * or pre-IPO spreads) while clamping strictly inside Phoenix's on-chain `oracleDivergenceRadius` price band.
+ */
+function computeMarketPriceLimit({ market, side, mark, touchPrice, slip }) {
+  if (!(Number.isFinite(mark) && mark > 0)) return null;
+  const long = side === venue.Side.Bid;
+  const rawBandBps = Number(market?.markPriceParameters?.oracleDivergenceRadius || 0);
+  const maxBandFrac = rawBandBps > 0 ? Math.min(0.15, (rawBandBps * 0.94) / 10_000) : 0.047;
+  const s = Math.min(0.05, Math.max(0.001, Number(slip) || 0.01));
+  const touch = Number(touchPrice);
+  if (long) {
+    const boundedTouch = Number.isFinite(touch) && touch > mark ? Math.min(mark * (1 + maxBandFrac * 0.85), touch) : mark;
+    return Math.min(mark * (1 + maxBandFrac), boundedTouch * (1 + s));
+  }
+  const boundedTouch = Number.isFinite(touch) && touch > 0 && touch < mark ? Math.max(mark * (1 - maxBandFrac * 0.85), touch) : mark;
+  return Math.max(mark * (1 - maxBandFrac), boundedTouch * (1 - s));
+}
+
 /**
  * Cancel instructions for the exits currently attached to a position.
  * Reads the trader's conditional-order collection directly from our own Agave node first (<1ms, zero Phoenix HTTP);
@@ -1298,13 +1365,25 @@ async function buildWith(body, active) {
   const tif = body.tif === "post" || body.tif === "ioc" ? body.tif : "gtc";
   let ixs = [];
 
-  const sub = Math.max(0, Math.min(100, Math.floor(Number(body.subaccount) || 0)));
+  let sub = Math.max(0, Math.min(100, Math.floor(Number(body.subaccount) || 0)));
+  const marketMetaEarly = symbol ? (() => { try { return client.exchange.market(symbol); } catch { return null; } })() : null;
+  const forceIsolated = Boolean(marketMetaEarly?.isolatedOnly);
+  const effectiveMargin = forceIsolated ? "isolated" : body.margin;
+  if (forceIsolated && sub === 0 && kind !== "market" && kind !== "limit" && Number.isInteger(marketMetaEarly?.assetId)) {
+    const existingIso = await allocateIsolatedSubaccountOnChain(authority, marketMetaEarly.assetId).catch(() => null);
+    if (existingIso && !existingIso.needsRegistration) sub = existingIso.sub;
+  }
   const tp = Number(body.takeProfit) || 0;
   const sl = Number(body.stopLoss) || 0;
   // a reduce-only order is capped at the live position, so a stale screen never produces a rejected close
   let qtyEff = qty;
   if (body.reduceOnly && (kind === "market" || kind === "limit") && qty > 0) {
-    const lots = await positionLots(authority, symbol, sub);
+    let checkSub = sub;
+    if (effectiveMargin === "isolated" && checkSub === 0 && Number.isInteger(marketMetaEarly?.assetId)) {
+      const existingIso = await allocateIsolatedSubaccountOnChain(authority, marketMetaEarly.assetId).catch(() => null);
+      if (existingIso && !existingIso.needsRegistration) checkSub = existingIso.sub;
+    }
+    const lots = await positionLots(authority, symbol, checkSub);
     if (lots == null) return { ok: false, code: "network", message: "Your position could not be read just now. Try again in a moment." };
     if (!lots) return { ok: false, message: "Reduce only is on, but you have no open position in this market. Turn off Reduce only to open a new position." };
     if ((lots > 0) !== (side === venue.Side.Ask)) return { ok: false, message: "Reduce-only: this order would open or grow a position." };
@@ -1315,7 +1394,7 @@ async function buildWith(body, active) {
     }
   }
 
-  if ((kind === "market" || kind === "limit") && body.margin === "isolated") {
+  if ((kind === "market" || kind === "limit") && effectiveMargin === "isolated") {
     if (!(qty > 0)) return { ok: false, message: "Enter a size." };
     if (kind === "limit" && !(price > 0)) return { ok: false, message: "Enter a price and a size." };
     const ours = await serverMark(symbol);
@@ -1328,11 +1407,17 @@ async function buildWith(body, active) {
     if (problem) return { ok: false, message: problem };
     const market = client.exchange.market(symbol);
     if (!market || !Number.isInteger(market.assetId)) return { ok: false, message: "This market is not trading right now." };
-    const leverage = Math.max(1, Math.min(100, Number(body.leverage) || 1));
+    const maxLevAllowed = (market.leverageTiers || []).reduce((mx, t) => Math.max(mx, Number(t?.maxLeverage) || 0), 0) || 100;
+    const leverage = Math.max(1, Math.min(maxLevAllowed, Number(body.leverage) || Math.min(5, maxLevAllowed)));
     const marginUsd = (qtyEff * ref) / leverage;
     const slip = Math.min(0.05, Math.max(0.001, Number(body.slippage) || 0.01));
+    const touchPx = kind === "market"
+      ? ((await serverBookTouch(symbol, side, qtyEff)) ?? (Number(body.touchPrice) > 0 ? Number(body.touchPrice) : null))
+      : null;
 
     let isoSub = sub > 0 ? sub : 0;
+    const isoPosAuth = sub > 0 ? positionAuthority : undefined;
+    const isoPayer = sub > 0 ? feePayer : authority;
     let needsRegistration = false;
     if (!isoSub) {
       const slot = await allocateIsolatedSubaccountOnChain(authority, market.assetId);
@@ -1341,94 +1426,104 @@ async function buildWith(body, active) {
       needsRegistration = slot.needsRegistration;
     }
 
-    const isoIxs = [];
-    if (needsRegistration) {
-      isoIxs.push(await client.ixs.buildRegisterTrader({ authority, marginType: venue.MarginType.Isolated, traderPdaIndex: 0, traderSubaccountIndex: isoSub }));
-    }
-    isoIxs.push(await client.ixs.buildSyncParentToChild({ traderWallet: authority, traderPdaIndex: 0, traderSubaccountIndex: isoSub }));
-    if (!body.reduceOnly) {
-      // Include a small 1.2% buffer for taker/builder fees & slight fill-price drift so max-leverage isolated orders do not fail simulation.
-      const transferAmount = BigInt(Math.max(1, Math.ceil(marginUsd * 1.012 * 1e6)));
-      isoIxs.push(await client.ixs.buildTransferCollateral({
-        authority, positionAuthority, traderPdaIndex: 0, srcSubaccountIndex: 0, dstSubaccountIndex: isoSub, amount: transferAmount,
-      }));
-    }
+    const spreadLossUsd = kind === "market" && touchPx && touchPx > 0
+      ? (long && touchPx > mark ? qtyEff * (touchPx - mark) : !long && touchPx < mark ? qtyEff * (mark - touchPx) : 0)
+      : 0;
+    const defaultTransferAmount = BigInt(Math.max(1, Math.ceil((marginUsd + spreadLossUsd) * 1.02 * 1e6)));
 
-    if (kind === "market") {
-      const limit = Number.isFinite(mark) && mark > 0 ? (long ? mark * (1 + slip) : mark * (1 - slip)) : null;
-      const packet = await buildSafeMarketPacket(client, { symbol, side, qty: qtyEff, limit, flags });
-      if (!packet) return { ok: false, message: "Enter a valid size for this market." };
-      if (!(Number(packet.numBaseLots) > 0)) return await minLotFailure(symbol);
-      isoIxs.push(await ixsClient.buildPlaceMarketOrder({
-        authority, positionAuthority, symbol, orderPacket: packet, traderPdaIndex: 0, traderSubaccountIndex: isoSub,
-      }));
-      if (!body.reduceOnly && (tp > 0 || sl > 0)) {
-        const { greater, less } = await exitTriggers(symbol, side, tp, sl);
-        const create = await conditionalAccountIx(authority, positionAuthority, feePayer, isoSub);
-        if (create) isoIxs.push(create);
-        isoIxs.push(await ixsClient.buildPlacePositionConditionalOrder({
-          authority, positionAuthority, payer: feePayer, symbol, greaterTriggerOrder: greater, lessTriggerOrder: less, sizePercent: 100, traderPdaIndex: 0, traderSubaccountIndex: isoSub,
+    const buildIsoInstructions = async (transferAmt) => {
+      const isoIxs = [];
+      if (needsRegistration) {
+        isoIxs.push(await client.ixs.buildRegisterTrader({ authority, marginType: venue.MarginType.Isolated, traderPdaIndex: 0, traderSubaccountIndex: isoSub }));
+      }
+      isoIxs.push(await client.ixs.buildSyncParentToChild({ traderWallet: authority, traderPdaIndex: 0, traderSubaccountIndex: isoSub }));
+      if (!body.reduceOnly && transferAmt > 0n) {
+        isoIxs.push(await client.ixs.buildTransferCollateral({
+          authority, positionAuthority: isoPosAuth, traderPdaIndex: 0, srcSubaccountIndex: 0, dstSubaccountIndex: isoSub, amount: transferAmt,
         }));
       }
-    } else if (tif === "ioc") {
-      const packet = await buildSafeMarketPacket(client, { symbol, side, qty: qtyEff, limit: priceStr(symbol, price), flags });
-      if (!packet) return { ok: false, message: "Enter a valid limit price and size." };
-      if (!(Number(packet.numBaseLots) > 0)) return await minLotFailure(symbol);
-      isoIxs.push(await ixsClient.buildPlaceMarketOrder({
-        authority, positionAuthority, symbol, orderPacket: packet, traderPdaIndex: 0, traderSubaccountIndex: isoSub,
-      }));
-      if (!body.reduceOnly && (tp > 0 || sl > 0)) {
-        const { greater, less } = await exitTriggers(symbol, side, tp, sl);
-        const create = await conditionalAccountIx(authority, positionAuthority, feePayer, isoSub);
-        if (create) isoIxs.push(create);
-        isoIxs.push(await ixsClient.buildPlacePositionConditionalOrder({
-          authority, positionAuthority, payer: feePayer, symbol, greaterTriggerOrder: greater, lessTriggerOrder: less, sizePercent: 100, traderPdaIndex: 0, traderSubaccountIndex: isoSub,
+
+      if (kind === "market") {
+        const limit = computeMarketPriceLimit({ market, side, mark, touchPrice: touchPx, slip });
+        const packet = await buildSafeMarketPacket(active, { symbol, side, qty: qtyEff, limit, flags });
+        if (!packet) return { err: { ok: false, message: "Enter a valid size for this market." } };
+        if (!(Number(packet.numBaseLots) > 0)) return { err: await minLotFailure(symbol) };
+        isoIxs.push(await ixsClient.buildPlaceMarketOrder({
+          authority, positionAuthority: isoPosAuth, symbol, orderPacket: packet, traderPdaIndex: 0, traderSubaccountIndex: isoSub,
         }));
-      }
-    } else if (tif === "post" && !(tp > 0 || sl > 0)) {
-      const packet = await buildSafeLimitPacket(client, { symbol, side, price, qty: qtyEff, flags });
-      if (!packet) return { ok: false, message: "Enter a valid limit price and size." };
-      if (!(Number(packet.numBaseLots) > 0)) return await minLotFailure(symbol);
-      try {
-        isoIxs.push(await ixsClient.buildPlacePostOnlyOrder({
-          authority, positionAuthority, symbol, orderPacket: packet, traderPdaIndex: 0, traderSubaccountIndex: isoSub,
+        if (!body.reduceOnly && (tp > 0 || sl > 0)) {
+          const { greater, less } = await exitTriggers(symbol, side, tp, sl);
+          const create = await conditionalAccountIx(authority, isoPosAuth, isoPayer, isoSub);
+          if (create) isoIxs.push(create);
+          isoIxs.push(await ixsClient.buildPlacePositionConditionalOrder({
+            authority, positionAuthority: isoPosAuth, payer: isoPayer, symbol, greaterTriggerOrder: greater, lessTriggerOrder: less, sizePercent: 100, traderPdaIndex: 0, traderSubaccountIndex: isoSub,
+          }));
+        }
+      } else if (tif === "ioc") {
+        const packet = await buildSafeMarketPacket(active, { symbol, side, qty: qtyEff, limit: priceStr(symbol, price), flags });
+        if (!packet) return { err: { ok: false, message: "Enter a valid limit price and size." } };
+        if (!(Number(packet.numBaseLots) > 0)) return { err: await minLotFailure(symbol) };
+        isoIxs.push(await ixsClient.buildPlaceMarketOrder({
+          authority, positionAuthority: isoPosAuth, symbol, orderPacket: packet, traderPdaIndex: 0, traderSubaccountIndex: isoSub,
         }));
-      } catch {
-        return { ok: false, message: "Post-only is not available for this order." };
-      }
-    } else {
-      const packet = await buildSafeLimitPacket(client, { symbol, side, price, qty: qtyEff, flags });
-      if (!packet) return { ok: false, message: "Enter a valid limit price and size." };
-      if (!(Number(packet.numBaseLots) > 0)) return await minLotFailure(symbol);
-      const { greater, less } = body.reduceOnly ? { greater: null, less: null } : await exitTriggers(symbol, side, tp, sl);
-      if (greater || less) {
-        const create = await conditionalAccountIx(authority, positionAuthority, feePayer, isoSub);
-        if (create) isoIxs.push(create);
-        const tagged = { __kind: tif === "post" ? "PostOnly" : "Limit", ...packet };
-        isoIxs.push(await ixsClient.buildPlaceLimitOrderWithConditionals({
-          authority, positionAuthority, payer: feePayer, symbol, orderPacket: tagged, greaterTriggerOrder: greater, lessTriggerOrder: less, traderPdaIndex: 0, traderSubaccountIndex: isoSub,
-        }));
+        if (!body.reduceOnly && (tp > 0 || sl > 0)) {
+          const { greater, less } = await exitTriggers(symbol, side, tp, sl);
+          const create = await conditionalAccountIx(authority, isoPosAuth, isoPayer, isoSub);
+          if (create) isoIxs.push(create);
+          isoIxs.push(await ixsClient.buildPlacePositionConditionalOrder({
+            authority, positionAuthority: isoPosAuth, payer: isoPayer, symbol, greaterTriggerOrder: greater, lessTriggerOrder: less, sizePercent: 100, traderPdaIndex: 0, traderSubaccountIndex: isoSub,
+          }));
+        }
+      } else if (tif === "post" && !(tp > 0 || sl > 0)) {
+        const packet = await buildSafeLimitPacket(active, { symbol, side, price, qty: qtyEff, flags });
+        if (!packet) return { err: { ok: false, message: "Enter a valid limit price and size." } };
+        if (!(Number(packet.numBaseLots) > 0)) return { err: await minLotFailure(symbol) };
+        try {
+          isoIxs.push(await ixsClient.buildPlacePostOnlyOrder({
+            authority, positionAuthority: isoPosAuth, symbol, orderPacket: packet, traderPdaIndex: 0, traderSubaccountIndex: isoSub,
+          }));
+        } catch {
+          return { err: { ok: false, message: "Post-only is not available for this order." } };
+        }
       } else {
-        isoIxs.push(await ixsClient.buildPlaceLimitOrder({
-          authority, positionAuthority, symbol, orderPacket: packet, traderPdaIndex: 0, traderSubaccountIndex: isoSub,
-        }));
+        const packet = await buildSafeLimitPacket(active, { symbol, side, price, qty: qtyEff, flags });
+        if (!packet) return { err: { ok: false, message: "Enter a valid limit price and size." } };
+        if (!(Number(packet.numBaseLots) > 0)) return { err: await minLotFailure(symbol) };
+        const { greater, less } = body.reduceOnly ? { greater: null, less: null } : await exitTriggers(symbol, side, tp, sl);
+        if (greater || less) {
+          const create = await conditionalAccountIx(authority, isoPosAuth, isoPayer, isoSub);
+          if (create) isoIxs.push(create);
+          const tagged = { __kind: tif === "post" ? "PostOnly" : "Limit", ...packet };
+          isoIxs.push(await ixsClient.buildPlaceLimitOrderWithConditionals({
+            authority, positionAuthority: isoPosAuth, payer: isoPayer, symbol, orderPacket: tagged, greaterTriggerOrder: greater, lessTriggerOrder: less, traderPdaIndex: 0, traderSubaccountIndex: isoSub,
+          }));
+        } else {
+          isoIxs.push(await ixsClient.buildPlaceLimitOrder({
+            authority, positionAuthority: isoPosAuth, symbol, orderPacket: packet, traderPdaIndex: 0, traderSubaccountIndex: isoSub,
+          }));
+        }
       }
-    }
+      return { isoIxs };
+    };
 
-    try {
+    const builtIso = await buildIsoInstructions(defaultTransferAmount);
+    if (builtIso.err) return builtIso.err;
+    let isoIxs = builtIso.isoIxs;
+
+    const packIsoAttempt = async (ixList) => {
       if (body.funding !== undefined) {
         const deposit = await fundingInstructions(authority, body.funding);
-        if (!deposit?.length || !isoIxs.length) throw new Error("Empty Phoenix instructions");
-        const combinedIso = [...deposit, ...isoIxs];
-        const sponsor = await pickSponsor(authority, kind, feePayer, combinedIso, body.gasless);
-        const packed = await packFunded(authority, positionAuthority, combinedIso, body.speed, sponsor);
+        if (!deposit?.length || !ixList.length) throw new Error("Empty Phoenix instructions");
+        const combinedIso = [...deposit, ...ixList];
+        const sponsor = await pickSponsor(authority, kind, isoPayer, combinedIso, body.gasless);
+        const packed = await packFunded(authority, isoPosAuth, combinedIso, body.speed, sponsor);
         if (!packed.ok) return packed;
         return { ...packed, liquidation: isolatedLiquidation(long, ref, qtyEff, marginUsd, market) };
       }
-      const sponsor = await pickSponsor(authority, kind, feePayer, isoIxs, body.gasless);
-      const tx = await pack(sponsor ? sponsor.publicKey.toBase58() : feePayer, isoIxs, [], {
+      const sponsor = await pickSponsor(authority, kind, isoPayer, ixList, body.gasless);
+      const tx = await pack(sponsor ? sponsor.publicKey.toBase58() : isoPayer, ixList, [], {
         speed: body.speed,
-        sessionPayer: feePayer !== authority,
+        sessionPayer: isoPayer !== authority,
         sponsorKp: sponsor,
         sponsorFor: sponsor ? authority : null,
       });
@@ -1438,9 +1533,22 @@ async function buildWith(body, active) {
         liquidation: isolatedLiquidation(long, ref, qtyEff, marginUsd, market),
         ...(sponsor ? { sponsored: true, sponsor: sponsor.publicKey.toBase58() } : {}),
       };
+    };
+
+    try {
+      return await packIsoAttempt(isoIxs);
     } catch (e) {
-      if (e?.simulated && !e?.flightFee && /Insufficient withdrawable collateral:.*available 0 quote lots/i.test((e.logs || []).join("\n"))) {
-        return { ok: false, code: "rejected", message: "Isolated margin needs USDC collateral. Switch to Cross to trade with SOL collateral, or deposit USDC." };
+      const logText = (e?.logs || []).join("\n");
+      if (e?.simulated && !e?.flightFee && /Insufficient withdrawable collateral:.*available 0 quote lots/i.test(logText)) {
+        return { ok: false, code: "rejected", message: "Isolated margin needs USDC collateral. Deposit or swap to USDC first." };
+      }
+      const availMatch = e?.simulated && !e?.flightFee && !body.reduceOnly ? /available (\d+) quote lots/i.exec(logText) : null;
+      if (availMatch) {
+        const availLots = BigInt(availMatch[1]);
+        if (availLots > 0n && availLots < defaultTransferAmount && Number(availLots) >= marginUsd * 0.94 * 1e6) {
+          const clampedIso = await buildIsoInstructions(availLots);
+          if (!clampedIso.err) return await packIsoAttempt(clampedIso.isoIxs);
+        }
       }
       throw e;
     }
@@ -1454,7 +1562,9 @@ async function buildWith(body, active) {
     const mark = ours && !(theirs > 0 && Math.abs(theirs / ours - 1) < 0.02) ? ours : theirs;
     if (!(mark > 0)) return { ok: false, message: "No price for this market right now. Try again in a moment." };
     const slip = Math.min(0.05, Math.max(0.001, Number(body.slippage) || 0.01));
-    const limit = Number.isFinite(mark) && mark > 0 ? (side === venue.Side.Bid ? mark * (1 + slip) : mark * (1 - slip)) : null;
+    const marketMeta = client.exchange.market(symbol);
+    const touchPx = (await serverBookTouch(symbol, side, qtyEff)) ?? (Number(body.touchPrice) > 0 ? Number(body.touchPrice) : null);
+    const limit = computeMarketPriceLimit({ market: marketMeta, side, mark, touchPrice: touchPx, slip });
     const problem = body.reduceOnly ? null : exitProblem(side === venue.Side.Bid, mark, tp, sl);
     if (problem) return { ok: false, message: problem };
     const packet = await buildSafeMarketPacket(client, { symbol, side, qty: qtyEff, limit, flags });
@@ -1960,7 +2070,7 @@ export function checkRegisterBalance(walletLamports) {
   };
 }
 
-export { exitProblem, units, reasonOf, parseLamportShortfall, solDepositPlan, ixClient, build, parseSourceIps, isolatedLiquidation, pickIsolatedSlot, isFlightFeeFailure, matchesCollateralAsset, needsAuthorityReclaim, sideOf, snapToTick, usdTickOfMarket, isMissingTraderAccount };
+export { exitProblem, units, reasonOf, parseLamportShortfall, solDepositPlan, ixClient, build, parseSourceIps, isolatedLiquidation, pickIsolatedSlot, isFlightFeeFailure, matchesCollateralAsset, needsAuthorityReclaim, sideOf, snapToTick, usdTickOfMarket, computeMarketPriceLimit, isMissingTraderAccount };
 
 /** The lane: a JSON-RPC body passed to the endpoints in turn, from the last one that answered; a 429 (as a status or
  * in the body), a 5xx, a timeout or a refused connection moves on to the next. When every endpoint is busy it waits
