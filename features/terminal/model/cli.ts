@@ -51,18 +51,26 @@ function findMarket(ctx: CliCtx, token: string | undefined): CliMarket | null {
   const t = token.toUpperCase().replace(/-PERP$/, "");
   return ctx.markets.find((m) => m.symbol.toUpperCase() === t) || ctx.markets.find((m) => m.symbol.toUpperCase() === "K" + t) || null;
 }
+function tickPlaces(tick: number, fallbackDp: number): number {
+  if (!(tick > 0)) return Math.max(0, fallbackDp);
+  let d = 0, s = tick;
+  while (d < 12 && Math.abs(Math.round(s) - s) > 1e-9) { s *= 10; d += 1; }
+  return Math.max(d, Math.max(0, fallbackDp));
+}
+
 /** A price word: a number, bid / ask / mid / mark, a move from the mark (+0.5%, -1%), or bid-0.1 / ask+0.05. */
 function priceOf(word: string, m: CliMarket): number | null {
   const w = word.toLowerCase();
   const base = (name: string) => (name === "bid" ? m.bid ?? null : name === "ask" ? m.ask ?? null : name === "mid" ? (m.bid && m.ask ? (m.bid + m.ask) / 2 : m.mark) : name === "mark" ? m.mark : null);
-  const step = (v: number) => (m.tick > 0 ? Number((Math.round(v / m.tick) * m.tick).toFixed(Math.max(0, m.dp))) : v);
+  const dp = tickPlaces(m.tick, m.dp);
+  const step = (v: number) => (m.tick > 0 ? Number((Math.round(v / m.tick) * m.tick).toFixed(dp)) : v);
   if (/^(bid|ask|mid|mark)$/.test(w)) { const b = base(w); return b ? step(b) : null; }
   let x = /^(bid|ask|mid|mark)([+-]\d+(?:\.\d+)?)(%?)$/.exec(w);
   if (x) { const b = base(x[1]); if (!b) return null; const d = Number(x[2]); return step(x[3] ? b * (1 + d / 100) : b + d); }
   x = /^([+-]\d+(?:\.\d+)?)%$/.exec(w);
   if (x) return m.mark ? step(m.mark * (1 + Number(x[1]) / 100)) : null;
   const v = num(w.replace(/^\$/, ""));
-  return v > 0 ? v : null;
+  return v > 0 ? step(v) : null;
 }
 /** Size word: 0.5 (units) or $250 / 250usd (dollars, turned into units at `at`). */
 function sizeOf(word: string, m: CliMarket, at: number | null): { size: number; usd: boolean } | null {

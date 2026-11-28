@@ -175,3 +175,10 @@ test("snapToTick rounds off-tick order prices cleanly without IEEE-754 float tai
   assert.equal(snapToTick(0.00001234, 0.0000001), 0.0000123);
   assert.equal(snapToTick(150, 0), 150);
 });
+
+test("isMissingTraderAccount flags uninitialized Margin accounts as code=account without confusing low SOL fees", async () => {
+  const { isMissingTraderAccount } = await import("./server.mjs");
+  assert.equal(isMissingTraderAccount([], "Open your Phoenix account before funding an order."), true);
+  assert.equal(isMissingTraderAccount(["Program log: AnchorError caused by account: trader. Error Code: AccountNotInitialized. Error Number: 3012 (0xbc4)."], ""), true);
+  assert.equal(isMissingTraderAccount(["Transfer: insufficient lamports 500000, need 2000000"], ""), false);
+});

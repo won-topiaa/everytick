@@ -441,9 +441,19 @@ async function cachedPhoenixAlts() {
   return altCache.inflight;
 }
 
+/** True when simulation or preflight failed because the trader's Phoenix subaccount 0 is not registered yet. */
+function isMissingTraderAccount(logs = [], msg = "") {
+  const combined = (Array.isArray(logs) ? logs.join("\n") : "") + "\n" + String(msg || "");
+  if (/insufficient (funds|lamports)|Transfer: insufficient/i.test(combined)) return false;
+  return /Open your Phoenix account|Trader.*not (found|initialized)|AccountNotInitialized|custom program error: 0xbc4/i.test(combined);
+}
+
 /** Readable reason from a failed simulation (program logs). */
 function reasonOf(err, logs = []) {
   const text = logs.join("\n");
+  if (isMissingTraderAccount(logs)) {
+    return "Open your Margin account first to place this order.";
+  }
   const ember = /EmberError: (\d+) - ([^\n]+)/.exec(text);
   if (ember) {
     if (/Insufficient balance/i.test(ember[2])) return "Not enough USDC in your wallet for this deposit.";
@@ -534,6 +544,7 @@ async function pack(feePayer, ixs, extra = [], opts = {}) {
       e.simulated = true;
       e.flightFee = isFlightFeeFailure(logs);
       if (isSolShort && opts.sessionPayer) e.code = "session-low-sol";
+      else if (isMissingTraderAccount(logs, msg)) e.code = "account";
       e.logs = logs;
       throw e;
     }
@@ -945,7 +956,12 @@ async function packFunded(authority, delegate, instructions, speed, sponsor = nu
       e.logs = logs;
       throw e;
     }
-    return { ok: false, message: sim?.value?.err ? reasonOf(sim.value.err, logs) : "Could not verify the combined transaction. Try again." };
+    const message = sim?.value?.err ? reasonOf(sim.value.err, logs) : "Could not verify the combined transaction. Try again.";
+    return {
+      ok: false,
+      ...(isMissingTraderAccount(logs, message) ? { code: "account" } : {}),
+      message,
+    };
   }
   if (useSponsor) {
     vtx.sign([useSponsor]);
@@ -999,7 +1015,11 @@ async function fundingInstructions(authority, funding) {
     : await venue.buildSpotDepositFlow({ authority, mint: asset.spot.mint, amount }, ixClient());
   const addresses = [flow.traderAccount, native ? authority : flow.custodyTokenAccount];
   const accounts = (await rpcCall("getMultipleAccounts", [addresses, { encoding: "base64", commitment: "confirmed" }])).value;
-  if (!accounts[0]) throw new Error("Open your Phoenix account before funding an order.");
+  if (!accounts[0]) {
+    const err = new Error("Open your Phoenix account before funding an order.");
+    err.code = "account";
+    throw err;
+  }
   const data = Buffer.from(accounts[0].data[0], "base64");
   const row = venue.decodeTrader(data).spotCollaterals.find(x => Number(x.assetIndex) === asset.assetIndex);
   const balance = BigInt(row?.balance ?? 0);
@@ -1656,8 +1676,13 @@ async function buildWith(body, active) {
     } catch (e) {
       if (e?.simulated && e?.flightFee) throw e;
       const msg = String(e.message || "");
+      const missingAcct = e?.code === "account" || isMissingTraderAccount(e?.logs, msg);
       const safeMsg = /^[A-Z]/.test(msg) && /[.!]$/.test(msg) && msg.length <= 200 && !/0x[0-9a-f]{2,}|Error:|account not found/i.test(msg);
-      return { ok: false, message: safeMsg ? msg : "Could not verify the deposit and order with Phoenix. Refresh and try again." };
+      return {
+        ok: false,
+        ...(missingAcct ? { code: "account" } : {}),
+        message: safeMsg ? msg : "Could not verify the deposit and order with Phoenix. Refresh and try again.",
+      };
     }
   }
   const refillIx = await autoPhoenixSolGasRefillIx(authority, feePayer, kind);
@@ -1794,7 +1819,7 @@ async function nativeSolOf(authority) {
   return { lamports: sol ? BigInt(String(sol.balance || "0")) : 0n, max: sol?.maxBalance ? BigInt(String(sol.maxBalance)) : null, known: !!st };
 }
 
-export { exitProblem, units, reasonOf, solDepositPlan, ixClient, build, parseSourceIps, isolatedLiquidation, pickIsolatedSlot, isFlightFeeFailure, matchesCollateralAsset, needsAuthorityReclaim, sideOf, snapToTick };
+export { exitProblem, units, reasonOf, solDepositPlan, ixClient, build, parseSourceIps, isolatedLiquidation, pickIsolatedSlot, isFlightFeeFailure, matchesCollateralAsset, needsAuthorityReclaim, sideOf, snapToTick, isMissingTraderAccount };
 
 /** The lane: a JSON-RPC body passed to the endpoints in turn, from the last one that answered; a 429 (as a status or
  * in the body), a 5xx, a timeout or a refused connection moves on to the next. When every endpoint is busy it waits
