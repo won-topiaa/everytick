@@ -1,42 +1,11 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `3a09711`, release
-  20261128134112 (script editor and order ticket below, merged with canonical `80eda49`); later commits on this branch
-  (indicator legend) are not live. Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
-- Script editor step 1 + order ticket (base `877baf4`): done and live. Deployed on the owner's request on 28 Nov 2026
-  (owner chose to include the TP/SL fallback block). Canonical had moved 7 commits (everytick-ops: Phoenix routing,
-  TP/SL lines for isolated positions…); merged as `3a09711` with one conflict in `Ticket.tsx`
-  `tryResilientPerpFallback` (kept their market-or-limit condition and our `if (tpOn) return false;`). Gate 1,244
-  tests + tsc; guarded switch Frankfurt then Tokyo, CloudFront invalidated; both regions on `3a09711`, services active,
-  public 200, and `scripts/check-script-editor.mjs` passed against https://everytick.xyz (desktop and phone). The
-  ticket changes were not tried with a real order (needs a wallet).
-- Current task (base `29b8215`, not deployed): the indicator legend (owner, 28 Nov 2026, with a TradingView picture:
-  "show the indicators in use, each moving average's value in its own colour"). Done, checked locally, pushed.
-  `features/charts/model/studylegend.ts` (rows: name + inputs, values per plot at a bar, colours from customColor /
-  per-bar colours / line / study), `boundedengine.js` `studyLegend`/`buildStudyRows` (DOM under the OHLC line, rebuilt
-  only when the rows' shape changes, values updated per frame; buttons emit `study-legend` {action, index}),
-  `panedrenderer.js` `paneLegend` (pane values on the crosshair layer beside the pane name, so pane scrolling and
-  clipping need nothing new), ChartPane handles the buttons (`withStudyHidden`, `IndicatorMenu startEdit`, remove),
-  fold state in `et-chart-legend`. Checks: `model/studylegend.test.ts`, the pane test in `interactions.test.ts`,
-  `scripts/check-study-legend.mjs` (rows and colours vs the engine's values on the newest and a hovered bar, RSI beside
-  its pane, eye, settings, remove, fold; 1280x900 and 390x844).
-- Open question from the owner: why Phoenix orders fail often. Not measured: reading the Frankfurt journal was denied
-  by the session's permission check, and the relay does not log `ok:false` reasons anyway (only thrown errors, as
-  "order prepare failed"). Causes seen in code: isolated margin takes only USDC (relay "Isolated margin needs USDC
-  collateral"), wallet-funded orders pack deposit, registration, subaccount transfer, order and TP/SL into one
-  transaction (1232-byte limit), first orders open the Phoenix account ("Phoenix is busy opening accounts"),
-  simulation rejections. Proposed: log failure reasons with counts, split deposit and order into two transactions,
-  warn before an isolated order that needs more USDC than the wallet has.
-- Line widths (base `c0c55a2`): done and live. Deployed on the owner's request on 28 Nov 2026: canonical `eecb0ec`
-  merged as `5aa9b71`, gate 1,226 tests + tsc, guarded switch Frankfurt then Tokyo (fresh primary check delivered,
-  locks released), CloudFront invalidated; both regions on `5aa9b71` / 20261128080723, the three services active,
-  public `/`, `/os`, `/api/health`, `/api/ping` 200, and `scripts/check-line-width.mjs` passed against
-  https://everytick.xyz (trend 4 px painted 4.0 px, EMA 3 px and back, desktop panel/fullscreen and phone).
-- Script editor step 1 (base `877baf4`, live since `3a09711`) (owner, 28 Nov 2026: "like TradingView's
-  Pine editor", step 1 = indicators; owner accepted: Pine v5/v6 subset, indicators only, kept in this browser, panel
-  under the chart / full screen on a phone). Done, checked locally, pushed. Also, from the owner's questions about the
-  order ticket: the ticket now clears after an order lands, and an order with TP/SL never falls back to a venue without
-  TP/SL (see "Order ticket" below). Not live until the owner asks for a deployment.
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `eecb0ec`, release
+  20261128072836: everytick-ops's commit directly on top of this branch's merge `c0c55a2`, so the Fibonacci level
+  colours and legend change below are live; the line widths below are not. Current branch tip: run
+  `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (with AWS auth).
+- Current task (base `c0c55a2`, not deployed): the owner asked (28 Nov 2026) for a width on trend lines and on
+  indicators such as moving averages. Status: done, checked locally, pushed; not live until the owner asks.
 - Fibonacci colours + legend change: deployed on the owner's request on 28 Nov 2026. Canonical had moved to `b619901`
   (everytick-ops), merged (not rebased) as `c0c55a2`; gate 1,221 tests + tsc; the guarded deploy switched Frankfurt
   to `c0c55a2` / 20261128072240, then everytick-ops pushed `eecb0ec` and deployed it at the same moment: the switch
@@ -55,43 +24,6 @@
 - Earlier tasks on this branch (trade markers outside candle wicks `1a824eb`, channel/rectangle fill drag `869b49e`,
   price-axis drag gear `b29612c`) are complete and live; the first two's notes and checks are in this file at
   `83ddbb4`.
-
-## Script editor (`lib/chart/script/`, `features/charts/ScriptEditor.tsx`)
-
-- Language: `lexer.js` (4-space blocks; brackets or an indent that is not a multiple of 4 continue a line),
-  `parser.js` (Pine precedence, `if`/`switch` as values, functions, tuples), `compile.js` (name resolution, closures,
-  per-call-site state, `x[n]` history kept only for variables read that way, inputs, outputs), `builtins.js` (`ta.*` per
-  Pine's reference implementations, `math`, `color`, `str`; lookup tables have no prototype, so `constructor` or
-  `toString` are unknown names). No eval or Function anywhere.
-- Study: key `script@{"uid","script","ref"?,"params"?,"plots"?,"levels"?,"alert"?}` (`script/index.js`
-  `scriptStudy`, wired in `indicators.js` `parseScript`/`encodeStudy`/`raw`). Inputs become the settings schema
-  (int/float bounds, bool and string options, source). A key whose script no longer compiles still loads
-  (`scriptError`), draws nothing and says why; validation skips its plots. Max key 192 KB, source 64 KB.
-- Outputs → lines: plot styles line/steps/histogram/circles/crosses, `plotshape`/`plotchar` markers placed
-  above/below/centred (in a pane, at the top or bottom of the script's own plots), `hline` dashed (grey by default),
-  `fill` (`fills` with `ownAlpha`, now also painted in panes), `bgcolor` (per-bar colours, kept out of pane scaling).
-  Renderer: per-bar colours on lines and markers, `circle` marker, `dash`.
-- Editor: saved list `et-scripts` (50, newest first, saved 400 ms after typing and on Add); Add to chart / Update on
-  chart (moves every study with this `ref`, keeping settings that still apply) after a trial run on the chart's
-  candles; Delete is two-step; Tab/Shift+Tab indent, Enter keeps and opens indents, Ctrl/⌘+Enter applies; errors jump
-  to their line. Indicators › On chart has Edit for a script; Settings hides Timeframe for scripts.
-- Checks: `lib/chart/script/script.test.ts` (syntax, Pine semantics, 13 `ta.*` against the chart's own indicators,
-  outputs, inputs, errors, limits, 6,000 bars < 400 ms), `script/render.test.ts`, the pane test in
-  `features/charts/interactions.test.ts`, and `scripts/check-script-editor.mjs` (open, add, error on its line,
-  update to an RSI pane, input in Settings, Edit from the list, Tab/Enter, reload; 1280x900 and 390x844).
-- Next steps the owner was shown: 2 = alerts (`alertcondition`), `request.security`, drawing objects; 3 = strategies,
-  libraries, sharing.
-
-## Order ticket (`features/perps/Ticket.tsx`, owner's questions 28 Nov 2026)
-
-- After an order lands (every route sets `phase` to "done": Phoenix, 0%-funding, Jupiter/GMX split, ladder) the
-  size, size slider and TP/SL prices clear; side, type, leverage, margin mode and the TP/SL switch stay.
-- `tryResilientPerpFallback` returns early when TP/SL is on: those venues take no TP/SL and cannot add them later, so
-  an order with TP/SL now fails with Phoenix's error instead of opening without its exits.
-- Facts for the owner (read from code, not changed): a Phoenix position's TP/SL can be added, changed or removed later
-  in the Positions block (row ▾ → Exits: Set/Change/Remove exits → `bracket`), or moved/removed on the chart lines.
-  Positions on the 0%-funding route, Jupiter or GMX have only Close; a market order without TP/SL may be routed there.
-  Not browser-checked with a real order (needs a wallet).
 
 ## Line widths (`features/charts/ChartPane.tsx` selected-drawing toolbar, `IndicatorMenu.tsx`, `indicators.js`)
 
@@ -185,11 +117,11 @@ drag 1.34986 identical before and after. No page errors.
 
 ## Verification
 
-- `npm test` 1,249 pass (1,244 at `3a09711` + 4 legend + 1 pane legend test), `npx tsc --noEmit` clean, `npm run build` OK (the
+- `npm test` 1,225 pass (1,221 at `c0c55a2` + 4 line-width tests), `npx tsc --noEmit` clean, `npm run build` OK (the
   existing `features/workspace/drawer` "Attempted import error" warnings are unrelated and pre-existing).
 - Browser: production build served with the command below, then
   `CDP_URL=http://127.0.0.1:PORT node --experimental-strip-types scripts/check-measure-drawing.mjs http://127.0.0.1:3100 OUT`
-  (and `scripts/check-price-axis-drag.mjs`, `check-fib-colors.mjs`, `check-legend-change.mjs`, `check-line-width.mjs`, `check-script-editor.mjs`, `check-study-legend.mjs` the same way)
+  (and `scripts/check-price-axis-drag.mjs`, `check-fib-colors.mjs`, `check-legend-change.mjs`, `check-line-width.mjs` the same way)
   (without `CDP_URL` it launches Playwright's own Chromium). Fixtures never contact trading services; `/api/*`
   (including `/api/points/alpha/me`) is answered locally, so the alpha gate does not redirect.
 

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 
 /**
  * The design scale, enforced. Type sizes, weights and motion timings are named once (app/design.css,
@@ -103,5 +103,55 @@ test("a colour is written once, in the palette", () => {
       if (/#[0-9a-fA-F]{3,8}\b/.test(val) || /(^|[\s(,])(white|black)([\s),]|$)/.test(val)) bad.push(r.file + "  " + r.sel.slice(-50) + "  " + d.trim().slice(0, 70));
     }
   }
+  assert.deepEqual(bad, []);
+});
+
+test("every static className in TSX components is defined in app/*.css", () => {
+  const root = new URL("../", import.meta.url).pathname;
+  const defined = new Set<string>();
+  for (const f of readdirSync(dir).filter((x) => x.endsWith(".css"))) {
+    const css = readFileSync(new URL(f, dir), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const m of css.matchAll(/\.([a-zA-Z_][a-zA-Z0-9_-]*)/g)) defined.add(m[1]);
+  }
+  const tsxFiles: string[] = [];
+  const walk = (d: string) => {
+    for (const f of readdirSync(d)) {
+      if (f === "node_modules" || f.startsWith(".")) continue;
+      const p = d + "/" + f;
+      if (statSync(p).isDirectory()) walk(p);
+      else if (f.endsWith(".tsx") && !f.endsWith(".test.tsx")) tsxFiles.push(p);
+    }
+  };
+  ["app", "features", "ui"].forEach((d) => walk(root + d));
+  const missing: string[] = [];
+  for (const f of tsxFiles) {
+    const rel = f.slice(root.length);
+    const txt = readFileSync(f, "utf8");
+    for (const m of txt.matchAll(/className\s*=\s*"([^"]+)"/g)) {
+      for (const cls of m[1].split(/\s+/).filter(Boolean)) {
+        if (!defined.has(cls) && !cls.startsWith("lucide")) missing.push(`${rel}: .${cls}`);
+      }
+    }
+  }
+  assert.deepEqual(missing, []);
+});
+
+test("no color emojis in client TSX components", () => {
+  const root = new URL("../", import.meta.url).pathname;
+  const emoji = /[\u{1F300}-\u{1FAFF}]/u;
+  const bad: string[] = [];
+  const walk = (d: string) => {
+    for (const f of readdirSync(d)) {
+      if (f === "node_modules" || f.startsWith(".")) continue;
+      const p = d + "/" + f;
+      if (statSync(p).isDirectory()) walk(p);
+      else if (f.endsWith(".tsx") && !f.endsWith(".test.tsx")) {
+        readFileSync(p, "utf8").split("\n").forEach((line, i) => {
+          if (emoji.test(line)) bad.push(`${p.slice(root.length)}:${i + 1}`);
+        });
+      }
+    }
+  };
+  ["app", "features", "ui"].forEach((d) => walk(root + d));
   assert.deepEqual(bad, []);
 });

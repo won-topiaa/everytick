@@ -1601,13 +1601,21 @@ async function buildWith(body, active) {
     if (!(Number(packet.numBaseLots) > 0)) return await minLotFailure(symbol);
     ixs = [await ixsClient.buildPlaceMarketOrder({ authority, positionAuthority, symbol, orderPacket: packet, traderPdaIndex: 0, traderSubaccountIndex: sub })];
     if (!body.reduceOnly && (tp > 0 || sl > 0)) {
-      // the exits ride in the same transaction: if the order does not fill, nothing is placed
-      const { greater, less } = await exitTriggers(symbol, side, tp, sl);
-      const create = await conditionalAccountIx(authority, positionAuthority, feePayer, sub);
-      if (create) ixs.unshift(create);
-      ixs.push(await ixsClient.buildPlacePositionConditionalOrder({
-        authority, positionAuthority, payer: feePayer, symbol, greaterTriggerOrder: greater, lessTriggerOrder: less, sizePercent: 100, traderPdaIndex: 0, traderSubaccountIndex: sub,
-      }));
+      if (body.zeroRentTpFallback === true && tp > 0) {
+        const tpSide = side === venue.Side.Bid ? venue.Side.Ask : venue.Side.Bid;
+        const tpPkt = await buildSafeLimitPacket(client, { symbol, side: tpSide, price: tp, qty: qtyEff, flags: venue.OrderFlags.ReduceOnly });
+        if (tpPkt && Number(tpPkt.numBaseLots) > 0) {
+          ixs.push(await ixsClient.buildPlaceLimitOrder({ authority, positionAuthority, symbol, orderPacket: tpPkt, traderPdaIndex: 0, traderSubaccountIndex: sub }));
+        }
+      } else {
+        // the exits ride in the same transaction: if the order does not fill, nothing is placed
+        const { greater, less } = await exitTriggers(symbol, side, tp, sl);
+        const create = await conditionalAccountIx(authority, positionAuthority, feePayer, sub);
+        if (create) ixs.unshift(create);
+        ixs.push(await ixsClient.buildPlacePositionConditionalOrder({
+          authority, positionAuthority, payer: feePayer, symbol, greaterTriggerOrder: greater, lessTriggerOrder: less, sizePercent: 100, traderPdaIndex: 0, traderSubaccountIndex: sub,
+        }));
+      }
     }
   } else if (tif === "ioc" && kind === "limit") {
     if (!(qty > 0) || !(price > 0)) return { ok: false, message: "Enter a price and a size." };
