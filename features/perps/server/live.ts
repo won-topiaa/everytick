@@ -56,6 +56,7 @@ export class LiveHub {
   bars = new Map<string, Map<number, Bar[]>>();
   seen = new Set<string>();
   listeners = new Set<{ symbol: string; interval: number; send: Listener }>();
+  tickListeners = new Set<(symbol: string) => void>();
   socket: WebSocket | null = null;
   retry = 1000;
   started = false;
@@ -503,9 +504,28 @@ export class LiveHub {
     await Promise.all(jobs);
   }
 
+  onTick(fn: (symbol: string) => void): () => void {
+    this.tickListeners.add(fn);
+    return () => {
+      this.tickListeners.delete(fn);
+    };
+  }
+
+  fireTick(symbol: string) {
+    if (!this.tickListeners.size) return;
+    for (const fn of this.tickListeners) {
+      try {
+        fn(symbol);
+      } catch {
+        /* isolate listener error */
+      }
+    }
+  }
+
   onMessage(m: any) {
     if (m.channel === "allMids" && m.mids) {
       let changed = false;
+      const movedSymbols: string[] = [];
       for (const [symbol, mid] of Object.entries(m.mids as Record<string, number>)) {
         const row = this.markets.get(symbol);
         if (!row || typeof mid !== "number") continue;
@@ -513,8 +533,10 @@ export class LiveHub {
         if (row.mark == null) row.mark = mid;
         if (row.prev) row.change = ( (row.mark ?? mid) - row.prev ) / row.prev;
         changed = true;
+        if (this.tickListeners.size) movedSymbols.push(symbol);
       }
       if (changed) this.emitAll({ type: "mids", mids: Object.fromEntries([...this.markets].map(([s, r]) => [s, r.mid])) });
+      for (const sym of movedSymbols) this.fireTick(sym);
       return;
     }
     if (m.channel === "market" && m.symbol && this.markets.has(m.symbol)) {
@@ -531,6 +553,7 @@ export class LiveHub {
       });
       this.touchMark(m.symbol);
       this.emit(m.symbol, { type: "stats", symbol: m.symbol, market: row });
+      this.fireTick(m.symbol);
       return;
     }
     if (m.channel === "fundingRate" && this.markets.has(m.symbol)) {
@@ -550,6 +573,7 @@ export class LiveHub {
       this.fineBookAt.set(m.symbol, Date.now());
       const bSeq = this.setBook(m.symbol, book);
       this.emit(m.symbol, { type: "book", symbol: m.symbol, book, bookSeq: bSeq });
+      this.fireTick(m.symbol);
       return;
     }
     if (m.channel === "trades" && Array.isArray(m.trades) && this.markets.has(m.symbol)) {

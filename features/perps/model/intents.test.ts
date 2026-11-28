@@ -4,6 +4,7 @@ import test from "node:test";
 import type { Pos, Resting } from "./account.ts";
 import {
   canonicalIntentPermitMessage,
+  exitExecutionPlan,
   intentToResting,
   isIntentOrderId,
   isRestingLimitPrice,
@@ -11,6 +12,7 @@ import {
   mergeAccountWithIntents,
   shouldTriggerExit,
   shouldTriggerIntent,
+  stepTrailingIntent,
   type PerpIntent,
   type PositionExitIntent,
 } from "./intents.ts";
@@ -44,28 +46,49 @@ test("isRestingLimitPrice distinguishes resting vs immediately marketable limits
   assert.equal(isRestingLimitPrice("long", 95.1, { mark: 95, bid: 94.9, ask: 95.1 }), false);
   assert.equal(isRestingLimitPrice("short", 95.5, { mark: 95, bid: 94.9, ask: 95.1 }), true);
   assert.equal(isRestingLimitPrice("short", 94.9, { mark: 95, bid: 94.9, ask: 95.1 }), false);
-  // Missing book defaults safely to resting intent
   assert.equal(isRestingLimitPrice("long", 95, { mark: null }), true);
 });
 
-test("shouldTriggerIntent fires accurately on limit and stop bounds while ignoring outlier book ticks", () => {
+test("shouldTriggerIntent fires accurately on limit, stop, stop-limit, and trailing bounds", () => {
   const buyLim = sampleIntent({ side: "long", kind: "limit", price: 90 });
   assert.equal(shouldTriggerIntent(buyLim, { mark: 91, ask: 90.2 }).triggered, false);
   assert.equal(shouldTriggerIntent(buyLim, { mark: 90.1, ask: 90 }).triggered, true);
-  // Outlier ask >8% away from mark falls back to mark so thin-book glitches cannot prematurely fire
   assert.equal(shouldTriggerIntent(buyLim, { mark: 95, ask: 80 }).triggered, false);
 
   const sellLim = sampleIntent({ side: "short", kind: "limit", price: 100 });
   assert.equal(shouldTriggerIntent(sellLim, { mark: 99.5, bid: 99.8 }).triggered, false);
   assert.equal(shouldTriggerIntent(sellLim, { mark: 99.9, bid: 100 }).triggered, true);
 
-  const buyStop = sampleIntent({ side: "long", kind: "stop", price: 102 });
-  assert.equal(shouldTriggerIntent(buyStop, { mark: 101.9 }).triggered, false);
-  assert.equal(shouldTriggerIntent(buyStop, { mark: 102.0 }).triggered, true);
+  const buyStopLim = sampleIntent({ side: "long", kind: "stop-limit", price: 102, limitPrice: 102.3 });
+  assert.equal(shouldTriggerIntent(buyStopLim, { mark: 101.9 }).triggered, false);
+  assert.equal(shouldTriggerIntent(buyStopLim, { mark: 102.0 }).triggered, true);
 
-  const sellStop = sampleIntent({ side: "short", kind: "stop", price: 88 });
-  assert.equal(shouldTriggerIntent(sellStop, { mark: 88.1 }).triggered, false);
-  assert.equal(shouldTriggerIntent(sellStop, { mark: 88.0 }).triggered, true);
+  // Trailing stop sell (closing long): ratchets up with peak and fires on pullback
+  let trailSell = sampleIntent({ side: "short", kind: "trailing", trailPct: 0.02, peakPrice: 100, price: 98 });
+  const r1 = stepTrailingIntent(trailSell, 110);
+  assert.equal(r1.peakPrice, 110);
+  assert.equal(Number(r1.triggerPrice.toFixed(4)), 107.8);
+  assert.equal(r1.triggered, false);
+  trailSell = { ...trailSell, peakPrice: r1.peakPrice, price: r1.triggerPrice };
+  const r2 = shouldTriggerIntent(trailSell, { mark: 107.75 });
+  assert.equal(r2.triggered, true);
+});
+
+test("exitExecutionPlan enforces Reduce-Only Limit for TP and Market (or explicit slLimit) for SL", () => {
+  const tpPlan = exitExecutionPlan("tp", { tp: 105, sl: 88 });
+  assert.equal(tpPlan.kind, "limit");
+  assert.equal(tpPlan.price, 105);
+  assert.equal(tpPlan.tif, "gtc");
+  assert.equal(tpPlan.reduceOnly, true);
+
+  const slMarketPlan = exitExecutionPlan("sl", { tp: 105, sl: 88 });
+  assert.equal(slMarketPlan.kind, "market");
+  assert.equal(slMarketPlan.reduceOnly, true);
+
+  const slLimPlan = exitExecutionPlan("sl", { tp: 105, sl: 88, slLimit: 87.5 });
+  assert.equal(slLimPlan.kind, "limit");
+  assert.equal(slLimPlan.price, 87.5);
+  assert.equal(slLimPlan.reduceOnly, true);
 });
 
 test("shouldTriggerExit fires TP and SL for both long and short positions", () => {

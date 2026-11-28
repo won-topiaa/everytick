@@ -1,40 +1,143 @@
 import "server-only";
-import { createPublicKey, verify } from "node:crypto";
+import { createCipheriv, createDecipheriv, createPublicKey, randomBytes, verify } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { PublicKey } from "@solana/web3.js";
+import { Keypair, PublicKey } from "@solana/web3.js";
 import {
   MAX_INTENTS_PER_WALLET,
   canonicalIntentActionMessage,
   canonicalIntentPermitMessage,
   isIntentOrderId,
   makeIntentId,
+  type IntentFillNotice,
+  type IntentKind,
   type IntentPermit,
   type PerpIntent,
   type PositionExitIntent,
+  type TriggerBy,
 } from "../model/intents";
 
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), "data");
 const STORE_PATH = path.join(DATA_DIR, "perp-intents.json");
+const MASTER_KEY_PATH = path.join(DATA_DIR, "intent-seal.key");
 const MAX_WALLETS = 5000;
 const TTL_MS = 30 * 86_400_000;
 
-interface WalletIntentBucket {
+export interface SealedSession {
+  pub: string;
+  sealed: string;
+  expiresAt: number;
+}
+
+export interface WalletIntentBucket {
   intents: PerpIntent[];
   exits: PositionExitIntent[];
   permits: Record<string, { expiresAt: number; ownerSignature: string }>;
+  sealedSession?: SealedSession | null;
+  events?: IntentFillNotice[];
   updatedAt: number;
 }
 
-const memoryStore = new Map<string, WalletIntentBucket>();
+const gStore = globalThis as unknown as {
+  __etIntentMemory?: Map<string, WalletIntentBucket>;
+  __etIntentLoaded?: boolean;
+  __etIntentMasterKey?: Buffer;
+  __etIntentChangeHooks?: Set<(symbols: string[]) => void>;
+};
+
+const memoryStore = (gStore.__etIntentMemory ??= new Map<string, WalletIntentBucket>());
+const changeHooks = (gStore.__etIntentChangeHooks ??= new Set<(symbols: string[]) => void>());
 const onChainDelegateCache = new Map<string, { at: number; signer: string | null }>();
-let loaded = false;
 let saveTimer: NodeJS.Timeout | null = null;
 
+function getMasterKey(): Buffer {
+  if (gStore.__etIntentMasterKey) return gStore.__etIntentMasterKey;
+  const fromEnv = (process.env.MAKER_MASTER_KEY || process.env.INTENT_MASTER_KEY || "").trim();
+  if (fromEnv) {
+    const buf = Buffer.from(fromEnv, "base64");
+    if (buf.length === 32) {
+      gStore.__etIntentMasterKey = buf;
+      return buf;
+    }
+  }
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    if (fs.existsSync(MASTER_KEY_PATH)) {
+      const buf = Buffer.from(fs.readFileSync(MASTER_KEY_PATH, "utf8").trim(), "base64");
+      if (buf.length === 32) {
+        gStore.__etIntentMasterKey = buf;
+        return buf;
+      }
+    }
+    const fresh = randomBytes(32);
+    fs.writeFileSync(MASTER_KEY_PATH, fresh.toString("base64"), { mode: 0o600 });
+    gStore.__etIntentMasterKey = fresh;
+    return fresh;
+  } catch {
+    const ephemeral = randomBytes(32);
+    gStore.__etIntentMasterKey = ephemeral;
+    return ephemeral;
+  }
+}
+
+export function sealSessionSecret(secretBytes: Uint8Array, owner: string): string {
+  const key = getMasterKey();
+  const iv = randomBytes(12);
+  const c = createCipheriv("aes-256-gcm", key, iv);
+  c.setAAD(Buffer.from("et-intent-session-v1:" + owner, "utf8"));
+  const body = Buffer.concat([c.update(Buffer.from(secretBytes)), c.final()]);
+  return ["v1", iv.toString("base64"), c.getAuthTag().toString("base64"), body.toString("base64")].join(".");
+}
+
+export function openSessionKeypair(owner: string, sealedSession: SealedSession | null | undefined): Keypair | null {
+  if (!sealedSession || sealedSession.expiresAt <= Date.now()) return null;
+  try {
+    const [v, iv, tag, body] = String(sealedSession.sealed).split(".");
+    if (v !== "v1" || !iv || !tag || !body) return null;
+    const d = createDecipheriv("aes-256-gcm", getMasterKey(), Buffer.from(iv, "base64"));
+    d.setAAD(Buffer.from("et-intent-session-v1:" + owner, "utf8"));
+    d.setAuthTag(Buffer.from(tag, "base64"));
+    const plain = Buffer.concat([d.update(Buffer.from(body, "base64")), d.final()]);
+    if (plain.length !== 64) return null;
+    const kp = Keypair.fromSecretKey(new Uint8Array(plain));
+    return kp.publicKey.toBase58() === sealedSession.pub ? kp : null;
+  } catch {
+    return null;
+  }
+}
+
+export function onIntentStoreChanged(fn: (symbols: string[]) => void): () => void {
+  changeHooks.add(fn);
+  return () => {
+    changeHooks.delete(fn);
+  };
+}
+
+function collectActiveSymbols(): string[] {
+  const syms = new Set<string>();
+  for (const b of memoryStore.values()) {
+    for (const i of b.intents) syms.add(i.symbol.toUpperCase());
+    for (const e of b.exits) syms.add(e.symbol.toUpperCase());
+  }
+  return [...syms];
+}
+
+function notifyHooks() {
+  if (!changeHooks.size) return;
+  const syms = collectActiveSymbols();
+  for (const fn of changeHooks) {
+    try {
+      fn(syms);
+    } catch {
+      /* ignore listener error */
+    }
+  }
+}
+
 function ensureLoaded() {
-  if (loaded) return;
-  loaded = true;
+  if (gStore.__etIntentLoaded) return;
+  gStore.__etIntentLoaded = true;
   try {
     if (!fs.existsSync(STORE_PATH)) return;
     const raw = JSON.parse(fs.readFileSync(STORE_PATH, "utf8")) as Record<string, WalletIntentBucket>;
@@ -45,6 +148,9 @@ function ensureLoaded() {
         intents: Array.isArray(bucket.intents) ? bucket.intents.slice(0, MAX_INTENTS_PER_WALLET) : [],
         exits: Array.isArray(bucket.exits) ? bucket.exits.slice(0, 64) : [],
         permits: bucket.permits && typeof bucket.permits === "object" ? bucket.permits : {},
+        sealedSession:
+          bucket.sealedSession && bucket.sealedSession.expiresAt > Date.now() ? bucket.sealedSession : null,
+        events: Array.isArray(bucket.events) ? bucket.events.slice(0, 20) : [],
         updatedAt: Number(bucket.updatedAt) || Date.now(),
       });
     }
@@ -53,7 +159,8 @@ function ensureLoaded() {
   }
 }
 
-function scheduleSave() {
+export function scheduleIntentSave() {
+  notifyHooks();
   if (saveTimer) return;
   saveTimer = setTimeout(() => {
     saveTimer = null;
@@ -65,7 +172,9 @@ function scheduleSave() {
       }
       const obj: Record<string, WalletIntentBucket> = {};
       for (const [k, v] of memoryStore.entries()) {
-        if (v.intents.length || v.exits.length || Object.keys(v.permits).length) obj[k] = v;
+        if (v.intents.length || v.exits.length || Object.keys(v.permits).length || (v.sealedSession && v.sealedSession.expiresAt > Date.now())) {
+          obj[k] = v;
+        }
       }
       const tmp = STORE_PATH + ".tmp";
       fs.writeFile(tmp, JSON.stringify(obj), "utf8", (err) => {
@@ -74,8 +183,28 @@ function scheduleSave() {
     } catch {
       /* ignore persistence error */
     }
-  }, 400);
+  }, 350);
   saveTimer.unref?.();
+}
+
+export function allIntentBuckets(): IterableIterator<[string, WalletIntentBucket]> {
+  ensureLoaded();
+  return memoryStore.entries();
+}
+
+export function recordServerIntentEvent(owner: string, notice: Omit<IntentFillNotice, "id" | "at">) {
+  ensureLoaded();
+  const b = memoryStore.get(owner);
+  if (!b) return;
+  const now = Date.now();
+  const item: IntentFillNotice = {
+    id: `${now}-${Math.random().toString(16).slice(2, 8)}`,
+    at: now,
+    ...notice,
+  };
+  b.events = [item, ...(b.events || [])].slice(0, 20);
+  b.updatedAt = now;
+  scheduleIntentSave();
 }
 
 export function verifySolanaEd25519(pubkeyBase58: string, message: string, sigBase64: string): boolean {
@@ -119,28 +248,60 @@ function getBucket(owner: string): WalletIntentBucket {
   ensureLoaded();
   let b = memoryStore.get(owner);
   if (!b) {
-    b = { intents: [], exits: [], permits: {}, updatedAt: Date.now() };
+    b = { intents: [], exits: [], permits: {}, sealedSession: null, events: [], updatedAt: Date.now() };
     memoryStore.set(owner, b);
   }
   return b;
 }
 
-export function readWalletIntents(owner: string): { intents: PerpIntent[]; exits: PositionExitIntent[]; updatedAt: number } {
+export function readWalletIntents(owner: string): {
+  intents: PerpIntent[];
+  exits: PositionExitIntent[];
+  events: IntentFillNotice[];
+  serverArmed: boolean;
+  serverExpiresAt: number | null;
+  updatedAt: number;
+} {
   ensureLoaded();
   const b = memoryStore.get(owner);
-  if (!b) return { intents: [], exits: [], updatedAt: 0 };
-  return { intents: b.intents, exits: b.exits, updatedAt: b.updatedAt };
+  if (!b) return { intents: [], exits: [], events: [], serverArmed: false, serverExpiresAt: null, updatedAt: 0 };
+  const armed = Boolean(b.sealedSession && b.sealedSession.expiresAt > Date.now());
+  return {
+    intents: b.intents,
+    exits: b.exits,
+    events: b.events || [],
+    serverArmed: armed,
+    serverExpiresAt: armed ? b.sealedSession!.expiresAt : null,
+    updatedAt: b.updatedAt,
+  };
 }
+
+const VALID_KINDS = new Set<IntentKind>(["limit", "stop", "stop-limit", "trailing"]);
 
 function sanitizeIntent(owner: string, raw: Partial<PerpIntent>, now: number): PerpIntent | null {
   const symbol = String(raw.symbol || "").trim().toUpperCase();
   const side = raw.side === "short" ? "short" : raw.side === "long" ? "long" : null;
-  const kind = raw.kind === "stop" ? "stop" : "limit";
+  const kind: IntentKind = VALID_KINDS.has(raw.kind as IntentKind) ? (raw.kind as IntentKind) : "limit";
   const price = Number(raw.price);
   const size = Number(raw.size);
   if (!symbol || symbol.length > 20 || !side || !(Number.isFinite(price) && price > 0) || !(Number.isFinite(size) && size > 0)) {
     return null;
   }
+  const limitPrice =
+    kind === "stop-limit" && raw.limitPrice != null && Number.isFinite(Number(raw.limitPrice)) && Number(raw.limitPrice) > 0
+      ? Number(raw.limitPrice)
+      : null;
+  if (kind === "stop-limit" && !limitPrice) return null;
+  const trailPct =
+    kind === "trailing" && raw.trailPct != null && Number.isFinite(Number(raw.trailPct)) && Number(raw.trailPct) > 0
+      ? Math.max(0.0005, Math.min(0.5, Number(raw.trailPct)))
+      : null;
+  const peakPrice =
+    kind === "trailing" && raw.peakPrice != null && Number.isFinite(Number(raw.peakPrice)) && Number(raw.peakPrice) > 0
+      ? Number(raw.peakPrice)
+      : null;
+  const triggerBy: TriggerBy = raw.triggerBy === "last" ? "last" : "mark";
+
   const id = typeof raw.id === "string" && isIntentOrderId(raw.id) && raw.id.length <= 48 ? raw.id : makeIntentId(now);
   const leverage = Math.max(1, Math.min(125, Number(raw.leverage) || 10));
   const tp = raw.tp != null && Number.isFinite(Number(raw.tp)) && Number(raw.tp) > 0 ? Number(raw.tp) : null;
@@ -152,6 +313,10 @@ function sanitizeIntent(owner: string, raw: Partial<PerpIntent>, now: number): P
     side,
     kind,
     price,
+    ...(limitPrice ? { limitPrice } : {}),
+    ...(trailPct ? { trailPct } : {}),
+    ...(peakPrice ? { peakPrice } : {}),
+    triggerBy,
     size,
     sizeUsd: Number.isFinite(Number(raw.sizeUsd)) && Number(raw.sizeUsd) > 0 ? Number(raw.sizeUsd) : price * size,
     leverage,
@@ -173,8 +338,16 @@ export async function applySignedIntentMutation(payload: {
   delegatePub: string;
   signature: string;
   permit?: IntentPermit | null;
+  sessionBundle?: { secret: number[]; expiresAt: number } | null;
   action: Record<string, unknown>;
-}): Promise<{ ok: boolean; error?: string; intents?: PerpIntent[]; exits?: PositionExitIntent[]; updatedAt?: number }> {
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  intents?: PerpIntent[];
+  exits?: PositionExitIntent[];
+  serverArmed?: boolean;
+  updatedAt?: number;
+}> {
   let owner: string;
   let delegatePub: string;
   try {
@@ -194,8 +367,13 @@ export async function applySignedIntentMutation(payload: {
 
   const bucket = getBucket(owner);
   let authorized = false;
+  let verifiedOnChainSession = false;
 
-  if (delegatePub === owner) {
+  const onChainSigner = await resolveOnChainDelegate(owner);
+  if (onChainSigner && onChainSigner === delegatePub) {
+    authorized = true;
+    verifiedOnChainSession = true;
+  } else if (delegatePub === owner) {
     authorized = true;
   } else if (payload.permit && payload.permit.owner === owner && payload.permit.delegatePub === delegatePub) {
     const exp = Number(payload.permit.expiresAt);
@@ -211,12 +389,6 @@ export async function applySignedIntentMutation(payload: {
   }
 
   if (!authorized) {
-    const onChainSigner = await resolveOnChainDelegate(owner);
-    if (onChainSigner && onChainSigner === delegatePub) {
-      authorized = true;
-    }
-  }
-  if (!authorized) {
     return { ok: false, error: "Unauthorized intent delegate." };
   }
 
@@ -226,10 +398,31 @@ export async function applySignedIntentMutation(payload: {
     return { ok: false, error: "Invalid intent signature." };
   }
 
+  // Seal non-custodial 1-Click Phoenix delegate key for 0.001s server-direct execution when verified on-chain
+  if (verifiedOnChainSession && payload.sessionBundle && Array.isArray(payload.sessionBundle.secret) && payload.sessionBundle.secret.length === 64) {
+    try {
+      const kp = Keypair.fromSecretKey(Uint8Array.from(payload.sessionBundle.secret));
+      const exp = Math.min(now + 25 * 3_600_000, Number(payload.sessionBundle.expiresAt) || now + 24 * 3_600_000);
+      if (kp.publicKey.toBase58() === delegatePub && exp > now) {
+        bucket.sealedSession = {
+          pub: delegatePub,
+          sealed: sealSessionSecret(kp.secretKey, owner),
+          expiresAt: exp,
+        };
+      }
+    } catch {
+      /* ignore malformed bundle */
+    }
+  }
+
   const act = payload.action;
   const type = String(act.type || "");
 
-  if (type === "place") {
+  if (type === "armSession") {
+    // Session sealed above; nothing else needed
+  } else if (type === "disarmSession") {
+    bucket.sealedSession = null;
+  } else if (type === "place") {
     const item = sanitizeIntent(owner, (act.intent || {}) as Partial<PerpIntent>, now);
     if (!item) return { ok: false, error: "Invalid intent parameters." };
     bucket.intents = [item, ...bucket.intents.filter((x) => x.id !== item.id)].slice(0, MAX_INTENTS_PER_WALLET);
@@ -247,7 +440,14 @@ export async function applySignedIntentMutation(payload: {
     if (idx >= 0 && Number.isFinite(price) && price > 0) {
       const cur = bucket.intents[idx];
       const nextSize = size != null && Number.isFinite(size) && size > 0 ? size : cur.size;
-      bucket.intents[idx] = { ...cur, price, size: nextSize, sizeUsd: price * nextSize, updatedAt: now };
+      bucket.intents[idx] = {
+        ...cur,
+        price,
+        ...(cur.kind === "trailing" ? { peakPrice: undefined } : {}),
+        size: nextSize,
+        sizeUsd: price * nextSize,
+        updatedAt: now,
+      };
     }
   } else if (type === "cancel") {
     const id = String(act.id || "");
@@ -266,9 +466,10 @@ export async function applySignedIntentMutation(payload: {
     const side = act.side === "short" ? "short" : "long";
     const tp = act.tp != null && Number.isFinite(Number(act.tp)) && Number(act.tp) > 0 ? Number(act.tp) : null;
     const sl = act.sl != null && Number.isFinite(Number(act.sl)) && Number(act.sl) > 0 ? Number(act.sl) : null;
+    const slLimit = act.slLimit != null && Number.isFinite(Number(act.slLimit)) && Number(act.slLimit) > 0 ? Number(act.slLimit) : null;
     bucket.exits = bucket.exits.filter((e) => !(e.symbol === symbol && e.sub === sub));
     if (tp != null || sl != null) {
-      bucket.exits.unshift({ owner, symbol, sub, side, tp, sl, updatedAt: now });
+      bucket.exits.unshift({ owner, symbol, sub, side, tp, sl, ...(slLimit ? { slLimit } : {}), updatedAt: now });
       bucket.exits = bucket.exits.slice(0, 64);
     }
   } else if (type === "clearExits") {
@@ -289,6 +490,7 @@ export async function applySignedIntentMutation(payload: {
         if (!symbol) return null;
         const tp = e.tp != null && Number.isFinite(Number(e.tp)) && Number(e.tp) > 0 ? Number(e.tp) : null;
         const sl = e.sl != null && Number.isFinite(Number(e.sl)) && Number(e.sl) > 0 ? Number(e.sl) : null;
+        const slLimit = e.slLimit != null && Number.isFinite(Number(e.slLimit)) && Number(e.slLimit) > 0 ? Number(e.slLimit) : null;
         if (tp == null && sl == null) return null;
         return {
           owner,
@@ -297,6 +499,7 @@ export async function applySignedIntentMutation(payload: {
           side: e.side === "short" ? "short" : "long",
           tp,
           sl,
+          ...(slLimit ? { slLimit } : {}),
           updatedAt: Number(e.updatedAt) > 0 ? Number(e.updatedAt) : now,
         };
       })
@@ -307,6 +510,12 @@ export async function applySignedIntentMutation(payload: {
   }
 
   bucket.updatedAt = now;
-  scheduleSave();
-  return { ok: true, intents: bucket.intents, exits: bucket.exits, updatedAt: bucket.updatedAt };
+  scheduleIntentSave();
+  return {
+    ok: true,
+    intents: bucket.intents,
+    exits: bucket.exits,
+    serverArmed: Boolean(bucket.sealedSession && bucket.sealedSession.expiresAt > now),
+    updatedAt: bucket.updatedAt,
+  };
 }

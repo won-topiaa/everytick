@@ -1,7 +1,8 @@
 import type { Pos, Resting } from "./account.ts";
 
-export type IntentKind = "limit" | "stop";
+export type IntentKind = "limit" | "stop" | "stop-limit" | "trailing";
 export type IntentSource = "ticket" | "chart" | "scale" | "swarm" | "chase" | "close";
+export type TriggerBy = "mark" | "last";
 
 export const INTENT_ID_PREFIX = "intent:";
 export const MAX_INTENTS_PER_WALLET = 64;
@@ -12,7 +13,16 @@ export interface PerpIntent {
   symbol: string;
   side: "long" | "short";
   kind: IntentKind;
+  /** Trigger price (for limit: limit price; for stop/stop-limit: trigger price; for trailing: current dynamic trigger price) */
   price: number;
+  /** Execution limit price when `kind === "stop-limit"` */
+  limitPrice?: number | null;
+  /** Trailing callback fraction (e.g. 0.01 = 1%) when `kind === "trailing"` */
+  trailPct?: number | null;
+  /** Best favorable extreme seen so far for `kind === "trailing"` */
+  peakPrice?: number | null;
+  /** Price feed used to evaluate stop triggers (default: "mark" for manipulation resistance) */
+  triggerBy?: TriggerBy;
   size: number;
   sizeUsd: number;
   leverage: number;
@@ -34,6 +44,8 @@ export interface PositionExitIntent {
   side: "long" | "short";
   tp: number | null;
   sl: number | null;
+  /** Optional explicit Stop-Limit execution price; when null/omitted, SL executes at Market for guaranteed exit */
+  slLimit?: number | null;
   venue?: "phoenix" | "jupiter" | "gmx" | "atomic";
   positionId?: string;
   updatedAt: number;
@@ -44,6 +56,15 @@ export interface IntentPermit {
   delegatePub: string;
   expiresAt: number;
   ownerSignature: string;
+}
+
+export interface IntentFillNotice {
+  id: string;
+  symbol: string;
+  title: string;
+  body: string;
+  sig?: string;
+  at: number;
 }
 
 export function isIntentOrderId(id: string | null | undefined): boolean {
@@ -74,18 +95,66 @@ export function isRestingLimitPrice(
   return limitPrice > ref * (1 + 1e-9);
 }
 
+/**
+ * Updates peak/trough extreme and dynamic trigger price for a Trailing Stop intent.
+ * - `side === "short"` (selling on pullback from highs): tracks highest `peakPrice`, triggers when `ref <= peakPrice * (1 - trailPct)`.
+ * - `side === "long"` (buying on rebound from lows): tracks lowest `peakPrice`, triggers when `ref >= peakPrice * (1 + trailPct)`.
+ */
+export function stepTrailingIntent(
+  intent: Pick<PerpIntent, "side" | "trailPct" | "peakPrice" | "price">,
+  refPrice: number,
+): { peakPrice: number; triggerPrice: number; moved: boolean; triggered: boolean } {
+  const pct = Math.max(0.0005, Math.min(0.5, Number(intent.trailPct) || 0.01));
+  if (!(Number.isFinite(refPrice) && refPrice > 0)) {
+    return {
+      peakPrice: intent.peakPrice ?? intent.price,
+      triggerPrice: intent.price,
+      moved: false,
+      triggered: false,
+    };
+  }
+  if (intent.side === "short") {
+    const prevPeak = intent.peakPrice != null && intent.peakPrice > 0 ? intent.peakPrice : refPrice;
+    const peakPrice = Math.max(prevPeak, refPrice);
+    const triggerPrice = peakPrice * (1 - pct);
+    const moved = Math.abs(triggerPrice - intent.price) / Math.max(1e-9, intent.price) > 1e-6;
+    const triggered = refPrice <= triggerPrice * (1 + 1e-9);
+    return { peakPrice, triggerPrice, moved, triggered };
+  }
+  const prevTrough = intent.peakPrice != null && intent.peakPrice > 0 ? intent.peakPrice : refPrice;
+  const peakPrice = Math.min(prevTrough, refPrice);
+  const triggerPrice = peakPrice * (1 + pct);
+  const moved = Math.abs(triggerPrice - intent.price) / Math.max(1e-9, intent.price) > 1e-6;
+  const triggered = refPrice >= triggerPrice * (1 - 1e-9);
+  return { peakPrice, triggerPrice, moved, triggered };
+}
+
 export function shouldTriggerIntent(
   intent: PerpIntent,
-  snap: { mark: number | null; bid?: number | null; ask?: number | null },
-): { triggered: boolean; refPrice: number | null } {
+  snap: { mark: number | null; bid?: number | null; ask?: number | null; last?: number | null },
+): { triggered: boolean; refPrice: number | null; updatedPeak?: number; updatedPrice?: number } {
   if (!(Number.isFinite(intent.price) && intent.price > 0) || !(Number.isFinite(intent.size) && intent.size > 0)) {
     return { triggered: false, refPrice: null };
   }
   const mark = snap.mark != null && Number.isFinite(snap.mark) && snap.mark > 0 ? snap.mark : null;
-  if (intent.kind === "stop") {
-    if (!mark) return { triggered: false, refPrice: null };
-    const hit = intent.side === "long" ? mark >= intent.price * (1 - 1e-9) : mark <= intent.price * (1 + 1e-9);
-    return { triggered: hit, refPrice: mark };
+  const last = snap.last != null && Number.isFinite(snap.last) && snap.last > 0 ? snap.last : null;
+  const stopRef = intent.triggerBy === "last" ? (last ?? mark) : mark;
+
+  if (intent.kind === "trailing") {
+    if (!stopRef) return { triggered: false, refPrice: null };
+    const stepped = stepTrailingIntent(intent, stopRef);
+    return {
+      triggered: stepped.triggered,
+      refPrice: stopRef,
+      updatedPeak: stepped.peakPrice,
+      updatedPrice: stepped.triggerPrice,
+    };
+  }
+
+  if (intent.kind === "stop" || intent.kind === "stop-limit") {
+    if (!stopRef) return { triggered: false, refPrice: null };
+    const hit = intent.side === "long" ? stopRef >= intent.price * (1 - 1e-9) : stopRef <= intent.price * (1 + 1e-9);
+    return { triggered: hit, refPrice: stopRef };
   }
 
   if (intent.side === "long") {
@@ -128,6 +197,40 @@ export function shouldTriggerExit(
   if (tp != null && mark <= tp * (1 + 1e-9)) return "tp";
   if (sl != null && mark >= sl * (1 - 1e-9)) return "sl";
   return null;
+}
+
+/**
+ * Institutional CEX TP/SL Execution Rule:
+ * - `TP` (Take Profit) -> `Reduce-Only Limit` at `exit.tp` (`tif: "gtc"`): guarantees fill at or better than `exit.tp` with zero negative slippage!
+ * - `SL` (Stop Loss)   -> `Reduce-Only Market` (`slippage: 0.03`) by default so gap moves never leave a position unclosed into liquidation (or `Reduce-Only Limit` when `slLimit` is explicitly set).
+ */
+export function exitExecutionPlan(
+  hit: "tp" | "sl",
+  exit: Pick<PositionExitIntent, "tp" | "sl" | "slLimit">,
+): { kind: "limit" | "market"; price?: number; tif?: "gtc"; slippage: number; reduceOnly: true } {
+  if (hit === "tp" && exit.tp != null && exit.tp > 0) {
+    return {
+      kind: "limit",
+      price: exit.tp,
+      tif: "gtc",
+      slippage: 0.005,
+      reduceOnly: true,
+    };
+  }
+  if (hit === "sl" && exit.slLimit != null && exit.slLimit > 0) {
+    return {
+      kind: "limit",
+      price: exit.slLimit,
+      tif: "gtc",
+      slippage: 0.01,
+      reduceOnly: true,
+    };
+  }
+  return {
+    kind: "market",
+    slippage: 0.03,
+    reduceOnly: true,
+  };
 }
 
 export function intentToResting(i: PerpIntent): Resting {
