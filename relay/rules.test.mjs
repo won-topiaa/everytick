@@ -135,3 +135,43 @@ test("relay sponsor guard refuses any instruction that references the sponsor pu
   assert.equal(isRelaySponsorSafe([okIx, badIx], sponsor), false);
   assert.equal(isRelaySponsorSafe([], sponsor), false);
 });
+
+test("matchesCollateralAsset resolves SOL and USDC by symbol or canonical mint", async () => {
+  const { matchesCollateralAsset } = await import("./server.mjs");
+  const solRow = { symbol: "SOL", spot: { isActive: true } };
+  const usdcRow = { symbol: "USDC" };
+  assert.equal(matchesCollateralAsset(solRow, "SOL"), true);
+  assert.equal(matchesCollateralAsset(solRow, "So11111111111111111111111111111111111111112"), true);
+  assert.equal(matchesCollateralAsset(usdcRow, "USDC"), true);
+  assert.equal(matchesCollateralAsset(usdcRow, "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"), true);
+  assert.equal(matchesCollateralAsset(solRow, "USDC"), false);
+});
+
+test("needsAuthorityReclaim reclaims stale delegated cross authority only on wallet-signed subaccount 0 orders", async () => {
+  const { needsAuthorityReclaim } = await import("./server.mjs");
+  const owner = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9";
+  const staleSession = "9bnz4RShgq1hAnLnZbP8kbgBg1kEmcJBYQq3gQbmnSta";
+  assert.equal(needsAuthorityReclaim(0, undefined, staleSession, owner), true);
+  assert.equal(needsAuthorityReclaim(0, staleSession, staleSession, owner), false);
+  assert.equal(needsAuthorityReclaim(0, undefined, owner, owner), false);
+  assert.equal(needsAuthorityReclaim(97, undefined, staleSession, owner), false);
+});
+
+test("sideOf maps both lowercase and capitalized Phoenix side names accurately", async () => {
+  const venue = await import("@ellipsis-labs/rise");
+  const { sideOf } = await import("./server.mjs");
+  for (const s of ["short", "Short", "ask", "Ask", "ASK", "sell", "Sell"]) {
+    assert.equal(sideOf(s), venue.Side.Ask, `expected Ask for ${s}`);
+  }
+  for (const b of ["long", "Long", "bid", "Bid", "BID", "buy", "Buy", ""]) {
+    assert.equal(sideOf(b), venue.Side.Bid, `expected Bid for ${b}`);
+  }
+});
+
+test("snapToTick rounds off-tick order prices cleanly without IEEE-754 float tails", async () => {
+  const { snapToTick } = await import("./server.mjs");
+  assert.equal(snapToTick(145.126, 0.01), 145.13);
+  assert.equal(snapToTick(95123.4, 0.5), 95123.5);
+  assert.equal(snapToTick(0.00001234, 0.0000001), 0.0000123);
+  assert.equal(snapToTick(150, 0), 150);
+});

@@ -4,7 +4,7 @@ export interface OptimisticAction {
   id: string;
   owner: string;
   sig?: string;
-  kind: "market" | "limit" | "stop" | "close" | "cancel";
+  kind: "market" | "limit" | "stop" | "close" | "cancel" | "replace";
   symbol: string;
   side?: "long" | "short";
   size?: number;
@@ -49,19 +49,39 @@ export function applyOptimistic(
   if (!active.length) return base;
 
   const cancelledIds = new Set(active.filter((a) => a.kind === "cancel" && a.orderId).map((a) => a.orderId!));
-  let orders: Resting[] = base.orders.filter((o) => !cancelledIds.has(o.id));
+  let orders: Resting[] = base.orders.filter((o) => !cancelledIds.has(o.id)).map((o) => ({ ...o }));
   let positions: Pos[] = base.positions.map((p) => ({ ...p }));
 
+  const isBuySide = (s: string) => /bid|buy|long/i.test(s);
+
   for (const a of active) {
-    if ((a.kind === "limit" || a.kind === "stop") && a.size && a.size > 0 && a.price && a.price > 0 && a.side) {
+    if (a.kind === "replace" && a.orderId && a.price && a.price > 0) {
+      orders = orders.map((o) =>
+        o.id === a.orderId
+          ? { ...o, price: a.price!, ...(a.size && a.size > 0 ? { size: a.size } : {}) }
+          : o,
+      );
+    } else if ((a.kind === "limit" || a.kind === "stop") && a.size && a.size > 0 && a.price && a.price > 0 && a.side) {
       const optId = "opt:" + a.id;
-      if (!orders.some((o) => o.id === optId)) {
+      const wantBuy = a.side === "long";
+      const alreadyOnChain =
+        a.state !== "submitting" &&
+        orders.some(
+          (o) =>
+            !o.id.startsWith("opt:") &&
+            o.symbol === a.symbol &&
+            o.sub === a.sub &&
+            isBuySide(o.side) === wantBuy &&
+            Math.abs(o.price - a.price!) <= Math.max(1e-8, a.price! * 0.0005) &&
+            Math.abs(o.size + o.filled - a.size!) <= Math.max(1e-8, a.size! * 0.02),
+        );
+      if (!alreadyOnChain && !orders.some((o) => o.id === optId)) {
         orders = [
           {
             id: optId,
             sequence: "pending",
             symbol: a.symbol,
-            side: a.side === "long" ? "buy" : "sell",
+            side: wantBuy ? "buy" : "sell",
             price: a.price,
             size: a.size,
             filled: 0,
