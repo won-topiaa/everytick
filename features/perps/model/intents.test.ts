@@ -148,6 +148,22 @@ test("mergeAccountWithIntents merges zero-gas orders and overlays position TP/SL
   assert.equal(merged.positions[0].sl, 87);
 });
 
+test("mergeAccountWithIntents locks zero available margin across simultaneous multi-market intents", () => {
+  const intents: PerpIntent[] = [
+    sampleIntent({ id: makeIntentId(1700000001000, 0.11), symbol: "SOL", size: 10, price: 100, sizeUsd: 1000, leverage: 10 }),
+    sampleIntent({ id: makeIntentId(1700000002000, 0.22), symbol: "BTC", size: 0.01, price: 100000, sizeUsd: 1000, leverage: 10 }),
+    sampleIntent({ id: makeIntentId(1700000003000, 0.33), symbol: "ETH", kind: "stop", size: 0.4, price: 2500, sizeUsd: 1000, leverage: 10 }),
+  ];
+  const merged = mergeAccountWithIntents(
+    { available: 100, used: 0, equity: 100, positions: [], orders: [] },
+    intents,
+    [],
+  );
+  assert.equal(merged.orders.length, 3);
+  assert.equal(merged.available, 100);
+  assert.equal(merged.used, 0);
+});
+
 test("Ed25519 SPKI verification matches canonical permit signatures", () => {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const spkiDer = publicKey.export({ format: "der", type: "spki" }) as Buffer;
