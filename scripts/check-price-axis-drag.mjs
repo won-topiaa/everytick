@@ -4,7 +4,7 @@
 // price pane and drags the same distance down and up, by mouse on desktop and by touch on mobile. It records the
 // factor applied to the price range and checks that the range keeps its centre, returns when the drag comes back to
 // the press, and that a double-click (desktop) or double-tap (mobile) on the axis fits the prices again. It also
-// records the price-axis wheel and the time-axis drag, which this check expects to stay as they are. Run it on two
+// checks the price-axis wheel (a mouse notch and a trackpad swipe) and records the time-axis drag. Run it on two
 // builds and compare their OUTPUT_DIR/metrics.json to see what a change did.
 //
 //   node --experimental-strip-types scripts/check-price-axis-drag.mjs http://127.0.0.1:PORT OUTPUT_DIR
@@ -40,6 +40,8 @@ try {
   for (const { kind, viewport, w, h, mobile = false } of layouts) {
     const context = await browser.newContext({ viewport, hasTouch: mobile, isMobile: mobile, deviceScaleFactor: 2, serviceWorkers: "block" });
     await context.addInitScript(({ now, mobile, w, h }) => {
+      // every wheel step the page receives, as the browser delivered it (its px depend on the device's scale)
+      window.__wheel = []; addEventListener("wheel", e => window.__wheel.push([e.deltaY, e.deltaMode]), { capture: true, passive: true });
       if (mobile) Object.defineProperty(document, "fullscreenEnabled", { value: false });
       // Every chart engine sets `drawingsVisible` in its constructor: keep a reference to each one for the readings.
       const engines = window.__priceAxisEngines = [];
@@ -123,16 +125,29 @@ try {
         await autoFit(back);
         assert.equal((await read()).userPrice, false);
       }
-      // Gestures this change leaves alone: one wheel step on the price axis (a phone has no wheel), and a 60 px
-      // time-axis drag where the time axis is on screen.
+      // The price-axis wheel (a phone has no wheel): one mouse notch (100 px) and a trackpad swipe (30 steps of 10 px)
+      // follow how far it was scrolled, e^(0.0003 per px), so about 3% and 9% (each step used to take 10%); and a 60 px
+      // time-axis drag where the time axis is on screen, which no change here touches.
       s = await read();
-      let wheelRatio = null, timeAxisBarsRatio = null;
+      let wheelRatio = null, swipeRatio = null, timeAxisBarsRatio = null;
       if (!mobile) {
+        // the factor the delivered steps should make, e^(0.0003 per px), at most 120 px a step
+        const expected = () => page.evaluate(h => window.__wheel.reduce((f, [d, m]) => f * Math.exp(Math.max(-120, Math.min(120, d * (m === 1 ? 33 : m === 2 ? h : 1))) * .0003), 1), s.paneBottom);
         await page.mouse.move(s.x + s.right + 20, s.y + s.paneBottom * .5);
+        await page.evaluate(() => { window.__wheel = []; });
         await page.mouse.wheel(0, 100); await frames();
-        const wheel = await read();
+        const wheel = await read(), notch = await expected();
         wheelRatio = Number(((wheel.max - wheel.min) / (s.max - s.min)).toFixed(5));
+        assert.ok(Math.abs(wheelRatio / notch - 1) < 1e-4 && wheelRatio < 1.04, `${kind} ${stage}: a mouse notch follows its px (${wheelRatio} vs ${notch})`);
         await autoFit(wheel);
+        s = await read();
+        await page.evaluate(() => { window.__wheel = []; });
+        for (let i = 0; i < 30; i++) { await page.mouse.wheel(0, 10); await page.waitForTimeout(8); }
+        await frames();
+        const swipe = await read(), swiped = await expected();
+        swipeRatio = Number(((swipe.max - swipe.min) / (s.max - s.min)).toFixed(5));
+        assert.ok(Math.abs(swipeRatio / swiped - 1) < 1e-4 && swipeRatio < 1.1, `${kind} ${stage}: a trackpad swipe adds its 30 steps up (${swipeRatio} vs ${swiped}; each used to take 10%)`);
+        await autoFit(swipe);
         s = await read();
       }
       const tx = s.x + s.right * .5, ty = s.y + s.h - 12;
@@ -142,7 +157,7 @@ try {
         await frames();
         timeAxisBarsRatio = Number(((await read()).bars / s.bars).toFixed(5));
       }
-      results.push({ kind, stage, paneBottom: s.paneBottom, canvas: [Math.round(s.w), Math.round(s.h)], drags, wheelRatio, timeAxisBarsRatio });
+      results.push({ kind, stage, paneBottom: s.paneBottom, canvas: [Math.round(s.w), Math.round(s.h)], drags, wheelRatio, swipeRatio, timeAxisBarsRatio });
       await chart.screenshot({ path: path.join(out, kind + "-" + stage + ".png"), animations: "disabled" }).catch(() => page.screenshot({ path: path.join(out, kind + "-" + stage + ".png") }));
     }
     await measure("panel");
@@ -157,6 +172,6 @@ try {
     await context.close();
   }
   await writeFile(path.join(out, "metrics.json"), JSON.stringify(results, null, 2));
-  for (const r of results) console.log(r.kind.padEnd(16), r.stage.padEnd(10), "pane", String(r.paneBottom).padStart(4), "wheel", r.wheelRatio, "time", r.timeAxisBarsRatio, "|",
+  for (const r of results) console.log(r.kind.padEnd(16), r.stage.padEnd(10), "pane", String(r.paneBottom).padStart(4), "wheel", r.wheelRatio, "swipe", r.swipeRatio, "time", r.timeAxisBarsRatio, "|",
     r.drags.map(d => `${d.at}/${d.d > 0 ? "+" : ""}${d.d}=${d.ratio}`).join(" "));
 } finally { await browser.close(); }
