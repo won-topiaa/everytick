@@ -1,0 +1,254 @@
+import type { CollateralAsset } from "../server/collateral-assets";
+import { ORDER_SOL_KEEP, walletCollateral, type FundingWallet } from "./orderfunding.ts";
+
+const CANDIDATE_STOPS = [1, 2, 3, 5, 10, 15, 20, 25, 30, 50, 75, 100];
+const DEFAULT_USDC_ASSET: CollateralAsset = {
+  id: "USDC",
+  symbol: "USDC",
+  decimals: 6,
+  assetIndex: 0,
+  active: true,
+  marketIndex: null,
+  minDiscountBps: 0,
+  maxDiscountBps: 0,
+  globalCap: "0",
+};
+const DEFAULT_SOL_ASSET: CollateralAsset = {
+  id: "SOL",
+  symbol: "SOL",
+  decimals: 9,
+  assetIndex: 1,
+  active: true,
+  marketIndex: 0,
+  minDiscountBps: 2000,
+  maxDiscountBps: 2000,
+  globalCap: "0",
+};
+
+/**
+ * Clean CEX leverage tick marks starting at `minLev` (left edge, 0%) and ending at `maxLev` (right edge, 100%).
+ * For a 25x market: [1, 2, 3, 5, 10, 20, 25].
+ */
+export function leverageStops(maxLev: number, minLev = 1): number[] {
+  const hi = Math.max(minLev, Math.floor(maxLev * 10) / 10);
+  const lo = Math.min(minLev, hi);
+  if (hi <= lo) return [lo];
+
+  let picks: number[];
+  if (hi <= 5) {
+    picks = [lo, 2, 3, 4, hi];
+  } else if (hi <= 10) {
+    picks = [lo, 2, 3, 5, 7, hi];
+  } else if (hi <= 20) {
+    picks = [lo, 2, 3, 5, 10, 15, hi];
+  } else if (hi <= 25) {
+    picks = [lo, 2, 3, 5, 10, 20, hi];
+  } else if (hi <= 50) {
+    picks = [lo, 2, 5, 10, 20, 35, hi];
+  } else {
+    picks = [lo, 5, 10, 20, 50, 75, hi];
+  }
+
+  const unique: number[] = [];
+  for (const raw of picks) {
+    const v = raw < lo ? lo : raw > hi ? hi : raw;
+    if (!unique.some((x) => Math.abs(x - v) < 0.05)) unique.push(v);
+  }
+  if (unique[0] !== lo) unique.unshift(lo);
+  if (unique[unique.length - 1] !== hi) unique.push(hi);
+  void CANDIDATE_STOPS;
+  return unique.sort((a, b) => a - b);
+}
+
+/**
+ * Piecewise-linear fraction in [0, 1] along `stops` so `lev === stops[i]` lands at exact fraction `i / (n - 1)`.
+ */
+export function levStopFraction(lev: number, stops: readonly number[]): number {
+  if (stops.length <= 1) return 0;
+  const clamped = Math.max(stops[0], Math.min(stops[stops.length - 1], lev));
+  const segs = stops.length - 1;
+  for (let i = 0; i < segs; i++) {
+    const a = stops[i];
+    const b = stops[i + 1];
+    if (clamped <= b || i === segs - 1) {
+      const span = b - a;
+      const local = span > 0 ? (clamped - a) / span : 0;
+      return Math.max(0, Math.min(1, (i + local) / segs));
+    }
+  }
+  return 1;
+}
+
+export function levToSliderPos(lev: number, stops: readonly number[]): number {
+  return Math.round(levStopFraction(lev, stops) * 1000);
+}
+
+/**
+ * Inverse piecewise-linear mapping from slider [0..1000] back to leverage, snapping cleanly to tick stops
+ * when dragged onto a tick mark.
+ */
+export function sliderPosToLev(pos: number, stops: readonly number[], step = 1): number {
+  if (!stops.length) return 1;
+  if (stops.length === 1) return stops[0];
+  const f = Math.max(0, Math.min(1, pos / 1000));
+  const segs = stops.length - 1;
+  const scaled = f * segs;
+  const nearestStopIdx = Math.round(scaled);
+  if (Math.abs(scaled - nearestStopIdx) <= 0.035) {
+    return stops[nearestStopIdx];
+  }
+  const idx = Math.min(segs - 1, Math.floor(scaled));
+  const local = scaled - idx;
+  const raw = stops[idx] + local * (stops[idx + 1] - stops[idx]);
+  const snapped = step > 0 ? Math.round(raw / step) * step : raw;
+  const fixed = Number(snapped.toFixed(2));
+  return Math.max(stops[0], Math.min(stops[segs], fixed));
+}
+
+export interface WalletCollateralItem {
+  asset: CollateralAsset;
+  credit: number;
+  value: number;
+  rawUnits: number;
+  marketUsd: number;
+}
+
+export interface UnifiedCollateral {
+  options: WalletCollateralItem[];
+  bestWallet: WalletCollateralItem | null;
+  secondaryWallet: WalletCollateralItem | null;
+  walletPowerUsd: number;
+  walletRawUsd: number;
+  walletUsdc: number;
+  walletSol: number;
+  walletSolUsd: number;
+  solPriceUsd: number;
+  walletSummary: string | null;
+}
+
+/**
+ * Reads wallet collateral across BOTH USDC and SOL immediately (even before /api/live/collateral finishes),
+ * values SOL with live fallback mark when `wallet.solUsd` is missing, and never lets dust USDC hide SOL balance.
+ */
+export function resolveUnifiedCollateral(opts: {
+  margin: "cross" | "isolated";
+  wallet: FundingWallet | null;
+  registryAssets?: CollateralAsset[] | null;
+  solMarkUsd?: number | null;
+  shortfall?: number;
+}): UnifiedCollateral {
+  const { margin, wallet, solMarkUsd = null, shortfall = 0 } = opts;
+  const reg = opts.registryAssets && opts.registryAssets.length > 0 ? opts.registryAssets : [DEFAULT_USDC_ASSET, DEFAULT_SOL_ASSET];
+
+  const baseAssets: CollateralAsset[] = [...reg];
+  if (!baseAssets.some((a) => a.id === "USDC")) baseAssets.unshift(DEFAULT_USDC_ASSET);
+  if (margin === "cross" && !baseAssets.some((a) => a.id === "SOL" || a.symbol === "SOL")) {
+    baseAssets.push(DEFAULT_SOL_ASSET);
+  }
+  const allowed = baseAssets.filter((a) => margin === "cross" || a.id === "USDC");
+
+  const inferredSolPrice =
+    wallet && wallet.sol > 0 && wallet.solUsd != null && wallet.solUsd > 0
+      ? wallet.solUsd / wallet.sol
+      : solMarkUsd && solMarkUsd > 0
+        ? solMarkUsd
+        : 0;
+
+  const enrichedWallet: FundingWallet | null = wallet
+    ? {
+        ...wallet,
+        solUsd:
+          wallet.solUsd != null && wallet.solUsd > 0
+            ? wallet.solUsd
+            : wallet.sol > 0 && inferredSolPrice > 0
+              ? wallet.sol * inferredSolPrice
+              : wallet.solUsd,
+      }
+    : null;
+
+  const options: WalletCollateralItem[] = allowed.map((asset) => {
+    const base = walletCollateral(asset, enrichedWallet);
+    let rawUnits = 0;
+    let marketUsd = 0;
+    if (asset.id === "USDC") {
+      rawUnits = Math.max(0, enrichedWallet?.phoenixUsdc ?? 0);
+      marketUsd = rawUnits;
+    } else if (asset.id === "SOL" || asset.symbol === "SOL") {
+      rawUnits = Math.max(0, (enrichedWallet?.sol ?? 0) - ORDER_SOL_KEEP);
+      marketUsd = rawUnits * inferredSolPrice;
+    } else {
+      const row = enrichedWallet?.rows.find((r) => r.mint === asset.id);
+      rawUnits = Math.max(0, row?.amount ?? 0);
+      marketUsd = Math.max(0, row?.usd ?? 0);
+    }
+    return { ...base, rawUnits, marketUsd };
+  });
+
+  const positive = [...options].filter((o) => o.value > 0.005).sort((a, b) => b.value - a.value);
+  const usdcOpt = options.find((o) => o.asset.id === "USDC") ?? null;
+  const solOpt = options.find((o) => o.asset.id === "SOL" || o.asset.symbol === "SOL") ?? null;
+
+  let bestWallet: WalletCollateralItem | null = null;
+  if (shortfall > 0.005) {
+    bestWallet =
+      (usdcOpt && usdcOpt.value >= shortfall ? usdcOpt : null) ??
+      positive.find((o) => o.value >= shortfall) ??
+      positive[0] ??
+      usdcOpt;
+  } else {
+    // Before an order size is entered, always lead with the wallet's largest real collateral (never $0.25 dust over SOL!)
+    bestWallet = positive[0] ?? usdcOpt;
+  }
+
+  const secondaryWallet =
+    margin === "cross" && bestWallet
+      ? positive.find((o) => o.asset.id !== bestWallet!.asset.id && o.value >= 1) ?? null
+      : null;
+
+  const walletPowerUsd = (bestWallet?.value ?? 0) + (secondaryWallet?.value ?? 0);
+  const walletUsdc = usdcOpt?.rawUnits ?? 0;
+  const walletSol = solOpt?.rawUnits ?? Math.max(0, (enrichedWallet?.sol ?? 0) - ORDER_SOL_KEEP);
+  const walletSolUsd = walletSol * inferredSolPrice;
+  const walletRawUsd = walletUsdc + (margin === "cross" ? walletSolUsd : 0);
+
+  const parts: string[] = [];
+  if (walletUsdc >= 0.01) parts.push(`$${walletUsdc.toFixed(2)} USDC`);
+  if (margin === "cross" && walletSol >= 0.005) {
+    parts.push(`${walletSol.toFixed(walletSol >= 10 ? 2 : 3)} SOL` + (walletSolUsd >= 0.5 ? ` ($${walletSolUsd.toFixed(2)})` : ""));
+  }
+
+  return {
+    options,
+    bestWallet,
+    secondaryWallet,
+    walletPowerUsd,
+    walletRawUsd,
+    walletUsdc,
+    walletSol,
+    walletSolUsd,
+    solPriceUsd: inferredSolPrice,
+    walletSummary: parts.length ? parts.join(" + ") : null,
+  };
+}
+
+/**
+ * Computes CEX max base quantity strictly using the trader's selected `leverage` (never overriding 3x with 25x!).
+ */
+export function computeMaxOrderBase(opts: {
+  buyingPowerUsd: number | null;
+  priceUsd: number | null;
+  leverage: number;
+  feeRate: number;
+  slippageRate: number;
+  isMarket: boolean;
+}): { costRate: number; maxBase: number | null; maxNotionalUsd: number | null } {
+  const lev = Math.max(1, opts.leverage || 1);
+  const slipFactor = opts.isMarket ? 1 + Math.max(0, opts.slippageRate) : 1;
+  const costRate = (1 / lev + Math.max(0, opts.feeRate)) * slipFactor;
+  if (opts.buyingPowerUsd == null || !(opts.buyingPowerUsd > 0) || !opts.priceUsd || !(opts.priceUsd > 0) || !(costRate > 0)) {
+    return { costRate, maxBase: null, maxNotionalUsd: null };
+  }
+  const maxNotionalUsd = opts.buyingPowerUsd / (costRate * 1.015);
+  const maxBase = maxNotionalUsd / opts.priceUsd;
+  return { costRate, maxBase, maxNotionalUsd };
+}
