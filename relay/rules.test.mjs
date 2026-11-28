@@ -208,3 +208,17 @@ test("parseLamportShortfall and reasonOf distinguish refundable TP/SL and subacc
   assert.match(isoMsg, /Opening a new Margin subaccount requires 0\.0279 SOL refundable account deposit/);
   assert.doesNotMatch(isoMsg, /network fees/);
 });
+
+test("usdTickOfMarket converts Phoenix quote-lot tickSize and baseLotsDecimals to true USD tick", async () => {
+  const { usdTickOfMarket, snapToTick } = await import("./server.mjs");
+  // HYPE: tickSize=10 quote lots/base lot, baseLotsDecimals=2 -> $0.001 (never $10!)
+  const hypeTick = usdTickOfMarket({ tickSize: 10, baseLotsDecimals: 2 });
+  assert.equal(hypeTick, 0.001);
+  assert.equal(snapToTick(62.852 * 1.005, hypeTick), 63.166);
+  // BTC: tickSize=100, baseLotsDecimals=4 -> $1
+  assert.equal(usdTickOfMarket({ tickSize: 100, baseLotsDecimals: 4 }), 1);
+  // GBPUSD: tickSize=1, baseLotsDecimals=1 -> $0.00001
+  assert.equal(usdTickOfMarket({ tickSize: 1, baseLotsDecimals: 1 }), 0.00001);
+  // PUMP: tickSize=10, baseLotsDecimals=-2 -> $0.0000001
+  assert.equal(usdTickOfMarket({ tickSize: 10, baseLotsDecimals: -2 }), 1e-7);
+});

@@ -522,7 +522,7 @@ function reasonOf(err, logs = []) {
     [/post.?only|would cross/i, "Post-only: this price would trade immediately. Move it away from the book."],
     [/Value out of bounds|exceeds.*(max|limit)|too large/i, "That size is larger than this market allows."],
     [/below.*minimum|min(imum)? (order|size)|too small|size must be non-zero/i, "That size is below this market's minimum."],
-    [/does not meet minimum requirements/i, "This order could not fill within your price limit. The book may be thin, or the account lacks margin."],
+    [/does not meet minimum requirements/i, "No liquidity matched within your price limit, or your account lacks free margin for 1 lot."],
     [/Position not found/i, "There is no open position in this market."],
     [/market.*(closed|paused|halt|not active)|trading.*(halt|paused)/i, "This market is not trading right now."],
     [/withdraw.*(exceed|more than)|withdrawable/i, "That is more than you can withdraw right now."],
@@ -783,11 +783,21 @@ function snapToTick(price, tick) {
   return Number((Math.round(p / t) * t).toFixed(10));
 }
 
+function usdTickOfMarket(m) {
+  if (!m) return 0;
+  const rawTick = Number(m.tickSize ?? m.tickSizeInQuoteLotsPerBaseLot ?? 0);
+  const dec = Number(m.baseLotsDecimals);
+  if (Number.isFinite(rawTick) && rawTick > 0 && Number.isFinite(dec)) {
+    const usdTick = (rawTick * 10 ** dec) / 1_000_000;
+    return Number.isFinite(usdTick) && usdTick > 0 ? Number(usdTick.toPrecision(12)) : 0;
+  }
+  const direct = Number(m.tick ?? 0);
+  return Number.isFinite(direct) && direct > 0 ? direct : 0;
+}
+
 function marketTickOf(symbol) {
   try {
-    const m = client.exchange.market(symbol);
-    const t = Number(m?.tickSize ?? m?.tickSizeInQuoteUnitsPerBaseUnit ?? m?.tick ?? 0);
-    return Number.isFinite(t) && t > 0 ? t : 0;
+    return usdTickOfMarket(client.exchange.market(symbol));
   } catch {
     return 0;
   }
@@ -801,7 +811,7 @@ function priceStr(symbol, price) {
 
 async function minLotFailure(symbol) {
   const dec = await lotDecimals(symbol);
-  const minQty = Number.isFinite(dec) && dec >= 0 ? units(10 ** -dec) + " " + symbol : "1 lot";
+  const minQty = Number.isFinite(dec) ? units(10 ** -dec) + " " + symbol : "1 lot";
   return { ok: false, message: "Minimum order size for " + symbol + " is " + minQty + "." };
 }
 
@@ -825,6 +835,7 @@ async function buildSafeMarketPacket(active, { symbol, side, qty, limit, flags }
       symbol,
       side,
       baseUnits: units(qty),
+      minBaseUnitsToFill: 0,
       priceLimitUsd: limit == null ? null : typeof limit === "string" ? limit : priceStr(symbol, limit),
       ...(flags !== undefined ? { orderFlags: flags } : {}),
     });
@@ -1949,7 +1960,7 @@ export function checkRegisterBalance(walletLamports) {
   };
 }
 
-export { exitProblem, units, reasonOf, parseLamportShortfall, solDepositPlan, ixClient, build, parseSourceIps, isolatedLiquidation, pickIsolatedSlot, isFlightFeeFailure, matchesCollateralAsset, needsAuthorityReclaim, sideOf, snapToTick, isMissingTraderAccount };
+export { exitProblem, units, reasonOf, parseLamportShortfall, solDepositPlan, ixClient, build, parseSourceIps, isolatedLiquidation, pickIsolatedSlot, isFlightFeeFailure, matchesCollateralAsset, needsAuthorityReclaim, sideOf, snapToTick, usdTickOfMarket, isMissingTraderAccount };
 
 /** The lane: a JSON-RPC body passed to the endpoints in turn, from the last one that answered; a 429 (as a status or
  * in the body), a 5xx, a timeout or a refused connection moves on to the next. When every endpoint is busy it waits
