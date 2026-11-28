@@ -1,8 +1,11 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `3a09711`, release
-  20261128134112 (script editor and order ticket below, merged with canonical `80eda49`); later commits on this branch
-  (indicator legend) are not live. Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `033bfa4`, release
+  20261128142623 (indicator legend below; canonical was not ahead); later commits on this branch are this file only.
+  Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
+- Indicator legend: deployed on the owner's request on 28 Nov 2026: gate 1,249 tests + tsc, guarded switch Frankfurt
+  then Tokyo (fresh primary check delivered, locks released), CloudFront invalidated; both regions on `033bfa4`,
+  services active, public 200, and `scripts/check-study-legend.mjs` passed against https://everytick.xyz.
 - Script editor step 1 + order ticket (base `877baf4`): done and live. Deployed on the owner's request on 28 Nov 2026
   (owner chose to include the TP/SL fallback block). Canonical had moved 7 commits (everytick-ops: Phoenix routing,
   TP/SL lines for isolated positions…); merged as `3a09711` with one conflict in `Ticket.tsx`
@@ -10,7 +13,7 @@
   tests + tsc; guarded switch Frankfurt then Tokyo, CloudFront invalidated; both regions on `3a09711`, services active,
   public 200, and `scripts/check-script-editor.mjs` passed against https://everytick.xyz (desktop and phone). The
   ticket changes were not tried with a real order (needs a wallet).
-- Current task (base `29b8215`, not deployed): the indicator legend (owner, 28 Nov 2026, with a TradingView picture:
+- Indicator legend (base `29b8215`, live since `033bfa4`) (owner, 28 Nov 2026, with a TradingView picture:
   "show the indicators in use, each moving average's value in its own colour"). Done, checked locally, pushed.
   `features/charts/model/studylegend.ts` (rows: name + inputs, values per plot at a bar, colours from customColor /
   per-bar colours / line / study), `boundedengine.js` `studyLegend`/`buildStudyRows` (DOM under the OHLC line, rebuilt
