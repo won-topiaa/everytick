@@ -1,8 +1,17 @@
 # Chart interaction handoff
 
 - Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `59f695d`, release
-  20261128162806 (price axis below, plus the restore described next); later commits on this branch are this file
-  only. Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
+  20261128162806 (price axis below, plus the restore described next); later commits on this branch
+  (exit ideas) are not live. Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
+- Current task (base `1bd1328`, not deployed): exit ideas in the order ticket (owner, 29 Nov 2026: "suggest a
+  take-profit and a stop-loss when I go long or short, or work out the reward to risk"). Done, checked locally, pushed.
+  - Model: `features/perps/model/exitsuggest.ts` (+ test).
+  - View: `features/perps/ExitIdeas.tsx`, candles from `/api/live/candles`, kept 60 s.
+  - `Ticket.tsx` touched in three places only: the import, the old one-line `tpsl-rr` R:R (now in the summary), and
+    `<ExitIdeas>` under the TP/SL presets. It is the file other workstreams rework most.
+  - Styles in `app/os.css` (`.exit-*`).
+  - Check `scripts/check-exit-ideas.mjs`: desktop block and phone sheet; long and short; nearest stop and 2R into
+    the fields; R:R 2, wins needed 33%, risk and reward with a size.
 - 29 Nov 2026 KST, incident and restore: canonical `6c724a6` ("Everytick Engineering": soft TP/SL, ticketExec,
   account sheet, CSS class/emoji gates) was committed from a working copy taken at `80eda49` (its `.commit` file says
   `987eddc`). On top of its own changes it took out what had gone live after that, and it went live as
@@ -254,7 +263,7 @@ No page errors.
 
 ## Verification
 
-- `npm test` 1,250 pass (1,249 at `033bfa4` + 1 price-axis wheel test), `npx tsc --noEmit` clean, `npm run build` OK (the
+- `npm test` 1,257 pass (1,253 at `59f695d` + 4 exit-idea tests), `npx tsc --noEmit` clean, `npm run build` OK (the
   existing `features/workspace/drawer` "Attempted import error" warnings are unrelated and pre-existing).
 - Browser: production build served with the command below, then
   `CDP_URL=http://127.0.0.1:PORT node --experimental-strip-types scripts/check-measure-drawing.mjs http://127.0.0.1:3100 OUT`
