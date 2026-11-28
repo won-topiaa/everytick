@@ -17,7 +17,7 @@ import { chromium } from "playwright-core";
 import { encodeCandles } from "../features/charts/model/columns.ts";
 
 const [origin, out] = process.argv.slice(2);
-if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin) || !out) throw Error("Usage: node --experimental-strip-types scripts/check-price-axis-drag.mjs http://127.0.0.1:PORT OUTPUT_DIR");
+if (!/^https?:\/\/[\w.:-]+$/.test(origin) || !out) throw Error("Usage: node --experimental-strip-types scripts/check-price-axis-drag.mjs http://127.0.0.1:PORT OUTPUT_DIR");
 await mkdir(out, { recursive: true });
 const now = 1795782000, mark = 61645, sec = 900;
 const market = { symbol: "BTC", name: "Bitcoin", mark, mid: mark, oracle: mark, prev: mark / 1.01, change: .01, openInterest: 10000, volume: 1e8,

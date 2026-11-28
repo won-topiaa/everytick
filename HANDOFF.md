@@ -1,8 +1,26 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `033bfa4`, release
-  20261128142623 (indicator legend below; canonical was not ahead); later commits (price-axis drag/wheel) are not live.
-  Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `59f695d`, release
+  20261128162806 (price axis below, plus the restore described next); later commits on this branch are this file
+  only. Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
+- 29 Nov 2026 KST, incident and restore: canonical `6c724a6` ("Everytick Engineering": soft TP/SL, ticketExec,
+  account sheet, CSS class/emoji gates) was committed from a working copy taken at `80eda49` (its `.commit` file says
+  `987eddc`). On top of its own changes it took out what had gone live after that, and it went live as
+  20261128145919:
+  - the script editor
+  - the indicator legend
+  - the ticket clearing after an order
+  - the TP/SL fallback block
+
+  Owner's choice: restore and deploy with the price axis. `59f695d` is an ours-merge of `6c724a6` with exactly
+  `git diff 80eda49 6c724a6` applied on top (25 files, one conflict in `Ticket.tsx`). Outcome:
+  - Their modular fallback and soft TP/SL replace the TP/SL fallback block (owner's choice).
+  - The post-fill reset stays.
+  - `.indicator-add.indicator-script` got a CSS rule for their new className gate.
+
+  Gate 1,253 tests + tsc; guarded switch clean; `check-script-editor`, `check-study-legend` and
+  `check-price-axis-drag` (12 stages) passed locally and against https://everytick.xyz.
+  **Before pushing, other workstreams must start from the current canonical main, not from an older snapshot.**
 - Indicator legend: deployed on the owner's request on 28 Nov 2026: gate 1,249 tests + tsc, guarded switch Frankfurt
   then Tokyo (fresh primary check delivered, locks released), CloudFront invalidated; both regions on `033bfa4`,
   services active, public 200, and `scripts/check-study-legend.mjs` passed against https://everytick.xyz.
@@ -205,7 +223,7 @@
 
 ## Price axis: drag and wheel (`lib/chart/engine.js` `priceAxisScale`, `priceWheelScale`)
 
-- Current task (base `5098cb7`, not deployed): owner, 29 Nov 2026 KST: "scrolling the price axis: much less sensitive,
+- Price axis (base `5098cb7`, live since `59f695d`): owner, 29 Nov 2026 KST: "scrolling the price axis: much less sensitive,
   it is still too high". Both gestures were lowered:
   - Drag gear halved: `PRICE_AXIS_GEAR = .25`, `PRICE_AXIS_PANE = 2400`. A pane now acts as a Lightweight Charts
     pane four times as tall, at least 2,400 px (was twice as tall, at least 1,200 px).
