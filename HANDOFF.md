@@ -1,12 +1,21 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `f2e5874`, release
-  20261128034621 (the measure tool below); later commits (Fibonacci level colours, legend change) are not live. Current branch tip: run
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `eecb0ec`, release
+  20261128072836: everytick-ops's commit directly on top of this branch's merge `c0c55a2`, so the Fibonacci level
+  colours and legend change below are live; the line widths below are not. Current branch tip: run
   `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (with AWS auth).
-- Current tasks (base `cf3b6b9`, not deployed): the owner asked (28 Nov 2026) for (1) each Fibonacci retracement
-  level in a different colour and (2) the legend to show the hovered candle's change on the close before it, `+x%` up
-  and `-x%` down, inside the `O H L C` line. Status: both done, checked locally, pushed; not live until the owner asks
-  for a deployment.
+- Current task (base `c0c55a2`, not deployed): the owner asked (28 Nov 2026) for a width on trend lines and on
+  indicators such as moving averages. Status: done, checked locally, pushed; not live until the owner asks.
+- Fibonacci colours + legend change: deployed on the owner's request on 28 Nov 2026. Canonical had moved to `b619901`
+  (everytick-ops), merged (not rebased) as `c0c55a2`; gate 1,221 tests + tsc; the guarded deploy switched Frankfurt
+  to `c0c55a2` / 20261128072240, then everytick-ops pushed `eecb0ec` and deployed it at the same moment: the switch
+  monitor could not take Frankfurt's locks ("Primary Git receive lock held"), Tokyo's install timed out waiting for the
+  fresh primary check and stayed on `b619901` (as designed), and everytick-ops's own pipeline then brought both
+  regions to `eecb0ec` / 20261128072836 (verified on both servers). `scripts/check-fib-colors.mjs` and
+  `scripts/check-legend-change.mjs` passed against https://everytick.xyz. Lesson: read S3 `HEAD.json` and the locks
+  right before starting; if everytick-ops is deploying, wait for it.
+- Fetch canonical into `refs/remotes/canonical/main` (`git fetch BUNDLE refs/heads/main:refs/remotes/canonical/main`),
+  not with `et-git.sh pull`: that fetches with `--prune` into `refs/remotes/origin/*`, which here is GitHub.
 - Previous task (measure tool redraw, `f2e5874`): done and live. Deployed on the owner's request on 28 Nov 2026 from
   `cffd4be` / 20261127173854 (canonical was not ahead, so no merge): canonical gate 1,200 tests + tsc, guarded switch
   Frankfurt then Tokyo, CloudFront invalidated; afterwards both regions on `f2e5874`, the three services active, public
@@ -15,6 +24,20 @@
 - Earlier tasks on this branch (trade markers outside candle wicks `1a824eb`, channel/rectangle fill drag `869b49e`,
   price-axis drag gear `b29612c`) are complete and live; the first two's notes and checks are in this file at
   `83ddbb4`.
+
+## Line widths (`features/charts/ChartPane.tsx` selected-drawing toolbar, `IndicatorMenu.tsx`, `indicators.js`)
+
+- Drawings: every drawing but text gets the width select the path already had (`Line width`, Auto / 1-6 px; path
+  keeps its 2 px default and label `Path line width`). Auto = no `width` (1.2 px, 1.8 selected); a width is kept in
+  the drawing (`model.js` already validated 1-6) and Auto removes it. The renderer already drew every type with
+  `d.width`. The toolbar wraps (`.width-selection`, like `.path-selection`) so it fits a phone.
+- Indicators: the per-plot width (Auto / 1-6) was already in each indicator's Settings. Now each row of Indicators ›
+  On chart has a width select for all of that indicator's line plots (`withStudyLineWidth`; histograms, ranges and
+  backgrounds take none, `sizedPlots`; "Mixed" when they differ). It keeps the instance's uid, inputs, colours,
+  hidden plots, levels and alert; an untouched study keeps its plain key.
+- Checks: `lib/chart/linewidth.test.ts` and `scripts/check-line-width.mjs` (a saved trend line set to 4 px from the
+  toolbar paints 4.0 px and back to Auto; an EMA set to 3 px from the list is plotted 3 px and back to Auto; 1280x900
+  panel and fullscreen, 390x844 touch).
 
 ## Fibonacci level colours (`lib/chart/renderer.js` `FIB_COLORS`, `drawing`)
 
@@ -94,11 +117,11 @@ drag 1.34986 identical before and after. No page errors.
 
 ## Verification
 
-- `npm test` 1,208 pass (1,200 at `cf3b6b9` + 5 Fibonacci colour + 3 legend tests), `npx tsc --noEmit` clean, `npm run build` OK (the
+- `npm test` 1,225 pass (1,221 at `c0c55a2` + 4 line-width tests), `npx tsc --noEmit` clean, `npm run build` OK (the
   existing `features/workspace/drawer` "Attempted import error" warnings are unrelated and pre-existing).
 - Browser: production build served with the command below, then
   `CDP_URL=http://127.0.0.1:PORT node --experimental-strip-types scripts/check-measure-drawing.mjs http://127.0.0.1:3100 OUT`
-  (and `scripts/check-price-axis-drag.mjs`, `scripts/check-fib-colors.mjs`, `scripts/check-legend-change.mjs` the same way)
+  (and `scripts/check-price-axis-drag.mjs`, `check-fib-colors.mjs`, `check-legend-change.mjs`, `check-line-width.mjs` the same way)
   (without `CDP_URL` it launches Playwright's own Chromium). Fixtures never contact trading services; `/api/*`
   (including `/api/points/alpha/me`) is answered locally, so the alpha gate does not redirect.
 

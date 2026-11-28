@@ -237,6 +237,10 @@ teal .618, cyan .786; blue, red, purple and pink past 1). A swatch on the select
 that one colour; the round "Level colors" chip before the swatches brings the level colours back. The local browser
 check is `node --experimental-strip-types scripts/check-fib-colors.mjs http://127.0.0.1:PORT OUTPUT_DIR`.
 
+A selected drawing's toolbar sets its line width (Auto or 1-6 px; text has none). Each indicator under Indicators ›
+On chart has a width beside it for all its lines (Auto or 1-6 px; per-plot widths stay in its Settings). The local
+browser check is `node --experimental-strip-types scripts/check-line-width.mjs http://127.0.0.1:PORT OUTPUT_DIR`.
+
 The chart legend reads the candle under the crosshair (the newest one otherwise) as `O H L C`, then its change from the
 close before it: `+0.35%` in the up colour, `-0.12%` in the down colour. The local browser check is
 `node --experimental-strip-types scripts/check-legend-change.mjs http://127.0.0.1:PORT OUTPUT_DIR`.
