@@ -83,4 +83,29 @@ test("computeMaxOrderBase respects chosen 3x leverage instead of jumping to 25x 
     isMarket: true,
   });
   assert.ok(at10x.maxNotionalUsd != null && at10x.maxNotionalUsd > 1150 && at10x.maxNotionalUsd < 1200);
+
+  // Deep limit order below mark reserves mark-based CLOB initial margin so Phoenix simulation never rejects for InsufficientMargin
+  const deepLimit = computeMaxOrderBase({
+    buyingPowerUsd: 10,
+    priceUsd: 150,
+    markUsd: 200,
+    leverage: 20,
+    feeRate: 0,
+    slippageRate: 0.01,
+    isMarket: false,
+  });
+  assert.ok(deepLimit.maxBase != null && deepLimit.maxBase <= 1.0);
+
+  // Isolated limit order includes 1.012 subaccount transfer cushion
+  const isoLimit = computeMaxOrderBase({
+    buyingPowerUsd: 10,
+    priceUsd: 100,
+    markUsd: 100,
+    leverage: 10,
+    feeRate: 0,
+    slippageRate: 0.01,
+    isMarket: false,
+    isolated: true,
+  });
+  assert.ok(isoLimit.costRate > 0.101);
 });

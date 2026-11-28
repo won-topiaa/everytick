@@ -1,5 +1,12 @@
 import type { CollateralAsset } from "../server/collateral-assets";
-import { ORDER_SOL_KEEP, walletCollateral, type FundingWallet } from "./orderfunding.ts";
+import {
+  ORDER_SOL_KEEP,
+  USDC_MINT,
+  isSolCollateral,
+  isUsdcCollateral,
+  walletCollateral,
+  type FundingWallet,
+} from "./orderfunding.ts";
 
 const CANDIDATE_STOPS = [1, 2, 3, 5, 10, 15, 20, 25, 30, 50, 75, 100];
 const DEFAULT_USDC_ASSET: CollateralAsset = {
@@ -141,11 +148,11 @@ export function resolveUnifiedCollateral(opts: {
   const reg = opts.registryAssets && opts.registryAssets.length > 0 ? opts.registryAssets : [DEFAULT_USDC_ASSET, DEFAULT_SOL_ASSET];
 
   const baseAssets: CollateralAsset[] = [...reg];
-  if (!baseAssets.some((a) => a.id === "USDC")) baseAssets.unshift(DEFAULT_USDC_ASSET);
-  if (margin === "cross" && !baseAssets.some((a) => a.id === "SOL" || a.symbol === "SOL")) {
+  if (!baseAssets.some((a) => isUsdcCollateral(a))) baseAssets.unshift(DEFAULT_USDC_ASSET);
+  if (margin === "cross" && !baseAssets.some((a) => isSolCollateral(a))) {
     baseAssets.push(DEFAULT_SOL_ASSET);
   }
-  const allowed = baseAssets.filter((a) => margin === "cross" || a.id === "USDC");
+  const allowed = baseAssets.filter((a) => margin === "cross" || isUsdcCollateral(a));
 
   const inferredSolPrice =
     wallet && wallet.sol > 0 && wallet.solUsd != null && wallet.solUsd > 0
@@ -170,10 +177,11 @@ export function resolveUnifiedCollateral(opts: {
     const base = walletCollateral(asset, enrichedWallet);
     let rawUnits = 0;
     let marketUsd = 0;
-    if (asset.id === "USDC") {
-      rawUnits = Math.max(0, enrichedWallet?.phoenixUsdc ?? 0);
+    if (isUsdcCollateral(asset)) {
+      const usdcRow = enrichedWallet?.rows.find((r) => r.mint === USDC_MINT);
+      rawUnits = Math.max(0, enrichedWallet?.phoenixUsdc ?? 0, usdcRow?.amount ?? 0);
       marketUsd = rawUnits;
-    } else if (asset.id === "SOL" || asset.symbol === "SOL") {
+    } else if (isSolCollateral(asset)) {
       rawUnits = Math.max(0, (enrichedWallet?.sol ?? 0) - ORDER_SOL_KEEP);
       marketUsd = rawUnits * inferredSolPrice;
     } else {
@@ -185,8 +193,8 @@ export function resolveUnifiedCollateral(opts: {
   });
 
   const positive = [...options].filter((o) => o.value > 0.005).sort((a, b) => b.value - a.value);
-  const usdcOpt = options.find((o) => o.asset.id === "USDC") ?? null;
-  const solOpt = options.find((o) => o.asset.id === "SOL" || o.asset.symbol === "SOL") ?? null;
+  const usdcOpt = options.find((o) => isUsdcCollateral(o.asset)) ?? null;
+  const solOpt = options.find((o) => isSolCollateral(o.asset)) ?? null;
 
   let bestWallet: WalletCollateralItem | null = null;
   if (shortfall > 0.005) {
@@ -232,23 +240,33 @@ export function resolveUnifiedCollateral(opts: {
 }
 
 /**
- * Computes CEX max base quantity strictly using the trader's selected `leverage` (never overriding 3x with 25x!).
+ * Computes CEX max base quantity strictly using the trader's selected `leverage` (never overriding 3x with 25x!),
+ * while accounting for CLOB mark-vs-limit initial margin valuation and isolated subaccount transfer cushions.
  */
 export function computeMaxOrderBase(opts: {
   buyingPowerUsd: number | null;
   priceUsd: number | null;
+  markUsd?: number | null;
   leverage: number;
   feeRate: number;
   slippageRate: number;
   isMarket: boolean;
+  isolated?: boolean;
 }): { costRate: number; maxBase: number | null; maxNotionalUsd: number | null } {
   const lev = Math.max(1, opts.leverage || 1);
   const slipFactor = opts.isMarket ? 1 + Math.max(0, opts.slippageRate) : 1;
-  const costRate = (1 / lev + Math.max(0, opts.feeRate)) * slipFactor;
+  // On CLOB limit orders, Phoenix checks initial margin against max(limitPrice, markPrice) so a deep limit bid
+  // below mark still locks mark-based initial margin. Scale costRate accordingly so shortfall & Max never under-fund.
+  const limitMarkScale =
+    !opts.isMarket && opts.priceUsd && opts.priceUsd > 0 && opts.markUsd && opts.markUsd > opts.priceUsd
+      ? opts.markUsd / opts.priceUsd
+      : 1;
+  const isoFactor = opts.isolated ? 1.012 : 1;
+  const costRate = ((limitMarkScale / lev) * isoFactor + Math.max(0, opts.feeRate)) * slipFactor;
   if (opts.buyingPowerUsd == null || !(opts.buyingPowerUsd > 0) || !opts.priceUsd || !(opts.priceUsd > 0) || !(costRate > 0)) {
     return { costRate, maxBase: null, maxNotionalUsd: null };
   }
-  const maxNotionalUsd = opts.buyingPowerUsd / (costRate * 1.015);
+  const maxNotionalUsd = opts.buyingPowerUsd / (costRate * 1.02);
   const maxBase = maxNotionalUsd / opts.priceUsd;
   return { costRate, maxBase, maxNotionalUsd };
 }

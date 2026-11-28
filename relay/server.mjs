@@ -899,12 +899,33 @@ async function registeredCollateral() {
   return rows.length ? rows : (await client.api.collateral().getAssets()).assets;
 }
 
+const SOL_MINT_ADDR = "So11111111111111111111111111111111111111112";
+const USDC_MINT_ADDR = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+
+function matchesCollateralAsset(x, requested) {
+  if (!x || !requested) return false;
+  const req = String(requested);
+  if ((x.spot?.mint || x.symbol) === req || x.symbol === req) return true;
+  if ((req === "SOL" || req === SOL_MINT_ADDR) && x.symbol === "SOL") return true;
+  if ((req === "USDC" || req === USDC_MINT_ADDR) && x.symbol === "USDC") return true;
+  return false;
+}
+
+/**
+ * When a trader submits a wallet-signed cross order (`sub === 0` and `!positionAuthority`),
+ * if subaccount 0 on chain still delegates `positionAuthority` to an old/paused/low-SOL 1-click key,
+ * prepending `DelegateTrader(..., newPositionAuthority: authority)` reclaims authority in the same TX.
+ */
+function needsAuthorityReclaim(sub, positionAuthority, onChainPositionAuthority, authority) {
+  return sub === 0 && !positionAuthority && Boolean(onChainPositionAuthority) && onChainPositionAuthority !== authority;
+}
+
 async function fundingInstructions(authority, funding) {
   if (!/^[1-9][0-9]{0,19}$/.test(String(funding?.atoms)) || typeof funding?.atoms !== "string") throw new Error("Invalid collateral amount.");
   const amount = BigInt(funding.atoms);
   if (amount > 0xffffffffffffffffn) throw new Error("Collateral amount exceeds the token limit.");
   const assets = await registeredCollateral();
-  const asset = assets.find(x => (x.spot?.mint || x.symbol) === funding.asset && (!x.spot ? x.symbol === "USDC" : x.spot.isActive));
+  const asset = assets.find(x => matchesCollateralAsset(x, funding.asset) && (!x.spot ? x.symbol === "USDC" : x.spot.isActive));
   if (!asset) throw new Error("Phoenix is not accepting that collateral.");
   if (asset.symbol === "USDC" && !asset.spot) return (await venue.buildDepositFlow({ authority, amount }, ixClient())).instructions;
   const native = asset.symbol === "SOL" && !asset.spot.mint;
@@ -965,7 +986,7 @@ async function buildWith(body, active) {
     })) };
   }
   if (body.funding !== undefined) {
-    const isoUsdcOk = body.margin === "isolated" && body.funding?.asset === "USDC";
+    const isoUsdcOk = body.margin === "isolated" && (body.funding?.asset === "USDC" || body.funding?.asset === USDC_MINT_ADDR);
     if (!["market", "limit", "fund"].includes(kind) || body.reduceOnly || (body.margin === "isolated" && !isoUsdcOk) || Number(body.subaccount || 0) !== 0 || feePayer !== authority)
       return { ok: false, message: "Wallet funding is available for cross orders or USDC-funded isolated orders." };
     if (kind === "fund" && positionAuthority) return { ok: false, message: "A deposit needs your wallet." };
@@ -1205,12 +1226,25 @@ async function buildWith(body, active) {
       if (body.funding !== undefined) {
         const deposit = await fundingInstructions(authority, body.funding);
         if (!deposit?.length || !isoIxs.length) throw new Error("Empty Phoenix instructions");
-        const packed = await packFunded(authority, positionAuthority, [...deposit, ...isoIxs], body.speed);
+        const combinedIso = [...deposit, ...isoIxs];
+        const sponsor = await pickSponsor(authority, kind, feePayer, combinedIso, body.gasless);
+        const packed = await packFunded(authority, positionAuthority, combinedIso, body.speed, sponsor);
         if (!packed.ok) return packed;
         return { ...packed, liquidation: isolatedLiquidation(long, ref, qtyEff, marginUsd, market) };
       }
-      const tx = await pack(feePayer, isoIxs, [], { speed: body.speed, sessionPayer: feePayer !== authority });
-      return { ok: true, tx, liquidation: isolatedLiquidation(long, ref, qtyEff, marginUsd, market) };
+      const sponsor = await pickSponsor(authority, kind, feePayer, isoIxs, body.gasless);
+      const tx = await pack(sponsor ? sponsor.publicKey.toBase58() : feePayer, isoIxs, [], {
+        speed: body.speed,
+        sessionPayer: feePayer !== authority,
+        sponsorKp: sponsor,
+        sponsorFor: sponsor ? authority : null,
+      });
+      return {
+        ok: true,
+        tx,
+        liquidation: isolatedLiquidation(long, ref, qtyEff, marginUsd, market),
+        ...(sponsor ? { sponsored: true, sponsor: sponsor.publicKey.toBase58() } : {}),
+      };
     } catch (e) {
       if (e?.simulated && !e?.flightFee && /Insufficient withdrawable collateral:.*available 0 quote lots/i.test((e.logs || []).join("\n"))) {
         return { ok: false, code: "rejected", message: "Isolated margin needs USDC collateral. Switch to Cross to trade with SOL collateral, or deposit USDC." };
@@ -1527,6 +1561,24 @@ async function buildWith(body, active) {
     return { ok: false, message: "This order type is not available yet." };
   }
 
+  // Auto-reclaim cross subaccount 0 positionAuthority when the wallet itself signs (`!positionAuthority && sub === 0`)
+  // while an expired, low-SOL, or another-device 1-click key is still set on chain, so Limit/Market/Cancel orders never stall.
+  const RECLAIMABLE_KINDS = new Set(["market", "limit", "stop", "replace", "scale", "bracket", "cancel", "cancel-all"]);
+  if (sub === 0 && !positionAuthority && feePayer === authority && RECLAIMABLE_KINDS.has(kind) && ixs.length > 0) {
+    try {
+      const [c0] = await subsOnChain(authority, [0]);
+      if (needsAuthorityReclaim(sub, positionAuthority, c0?.positionAuthority, authority)) {
+        const reclaimIx = await client.ixs.buildDelegateTrader({
+          traderWallet: authority,
+          traderPdaIndex: 0,
+          traderSubaccountIndex: 0,
+          newPositionAuthority: authority,
+        });
+        ixs = [reclaimIx, ...ixs];
+      }
+    } catch { /* proceed with built instructions if chain pre-read unavailable */ }
+  }
+
   if (body.funding !== undefined) {
     try {
       const deposit = await fundingInstructions(authority, body.funding);
@@ -1537,7 +1589,8 @@ async function buildWith(body, active) {
     } catch (e) {
       if (e?.simulated && e?.flightFee) throw e;
       const msg = String(e.message || "");
-      return { ok: false, message: /^(Invalid collateral|Collateral amount|Phoenix (is not|cannot credit)|Open your Phoenix|Keep 0\.00?2)/.test(msg) ? msg : "Could not verify the deposit and order with Phoenix. Refresh and try again." };
+      const safeMsg = /^[A-Z]/.test(msg) && /[.!]$/.test(msg) && msg.length <= 200 && !/0x[0-9a-f]{2,}|Error:|account not found/i.test(msg);
+      return { ok: false, message: safeMsg ? msg : "Could not verify the deposit and order with Phoenix. Refresh and try again." };
     }
   }
   const refillIx = await autoPhoenixSolGasRefillIx(authority, feePayer, kind);
@@ -1674,7 +1727,7 @@ async function nativeSolOf(authority) {
   return { lamports: sol ? BigInt(String(sol.balance || "0")) : 0n, max: sol?.maxBalance ? BigInt(String(sol.maxBalance)) : null, known: !!st };
 }
 
-export { exitProblem, units, reasonOf, solDepositPlan, ixClient, build, parseSourceIps, isolatedLiquidation, pickIsolatedSlot, isFlightFeeFailure };
+export { exitProblem, units, reasonOf, solDepositPlan, ixClient, build, parseSourceIps, isolatedLiquidation, pickIsolatedSlot, isFlightFeeFailure, matchesCollateralAsset, needsAuthorityReclaim };
 
 /** The lane: a JSON-RPC body passed to the endpoints in turn, from the last one that answered; a 429 (as a status or
  * in the body), a 5xx, a timeout or a refused connection moves on to the next. When every endpoint is busy it waits

@@ -135,3 +135,24 @@ test("relay sponsor guard refuses any instruction that references the sponsor pu
   assert.equal(isRelaySponsorSafe([okIx, badIx], sponsor), false);
   assert.equal(isRelaySponsorSafe([], sponsor), false);
 });
+
+test("matchesCollateralAsset resolves SOL and USDC by symbol or canonical mint", async () => {
+  const { matchesCollateralAsset } = await import("./server.mjs");
+  const solRow = { symbol: "SOL", spot: { isActive: true } };
+  const usdcRow = { symbol: "USDC" };
+  assert.equal(matchesCollateralAsset(solRow, "SOL"), true);
+  assert.equal(matchesCollateralAsset(solRow, "So11111111111111111111111111111111111111112"), true);
+  assert.equal(matchesCollateralAsset(usdcRow, "USDC"), true);
+  assert.equal(matchesCollateralAsset(usdcRow, "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"), true);
+  assert.equal(matchesCollateralAsset(solRow, "USDC"), false);
+});
+
+test("needsAuthorityReclaim reclaims stale delegated cross authority only on wallet-signed subaccount 0 orders", async () => {
+  const { needsAuthorityReclaim } = await import("./server.mjs");
+  const owner = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9";
+  const staleSession = "9bnz4RShgq1hAnLnZbP8kbgBg1kEmcJBYQq3gQbmnSta";
+  assert.equal(needsAuthorityReclaim(0, undefined, staleSession, owner), true);
+  assert.equal(needsAuthorityReclaim(0, staleSession, staleSession, owner), false);
+  assert.equal(needsAuthorityReclaim(0, undefined, owner, owner), false);
+  assert.equal(needsAuthorityReclaim(97, undefined, staleSession, owner), false);
+});

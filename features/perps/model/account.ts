@@ -189,8 +189,42 @@ export function parseAccount(payload: any, markets: MarketRow[]) {
   const pnl = positions.reduce((a, p) => a + (p.pnl || 0), 0);
   const worth = subs.length && !spotUnknown ? usdc + solWorth + isolatedUsd + pnl : null;
   const crossPos = positions.filter((p) => !p.isolated);
+  const crossOrders = orders.filter((o) => o.sub === 0 && o.size > 0);
+  // Resting limit orders in subaccount 0 reserve Phoenix initial margin on worst-case net exposure per market
+  let orderHeld = 0;
+  if (crossOrders.length > 0) {
+    const bySym = new Map<string, Resting[]>();
+    for (const o of crossOrders) {
+      const list = bySym.get(o.symbol);
+      if (list) list.push(o);
+      else bySym.set(o.symbol, [o]);
+    }
+    for (const [sym, list] of bySym) {
+      const market = markets.find((m) => m.symbol === sym);
+      const maxLev = Number(market?.maxLeverage) > 0 ? Number(market!.maxLeverage) : null;
+      if (!maxLev) continue;
+      const curPos = crossPos.find((p) => p.symbol === sym)?.size ?? 0;
+      let bidBase = 0, askBase = 0, bidNotional = 0, askNotional = 0;
+      for (const o of list) {
+        const isBid = /bid|long|buy/i.test(o.side);
+        const refPx = Math.max(o.price || 0, market?.mark || 0);
+        if (isBid) { bidBase += o.size; bidNotional += o.size * refPx; }
+        else { askBase += o.size; askNotional += o.size * refPx; }
+      }
+      const worstLong = Math.abs(curPos + bidBase);
+      const worstShort = Math.abs(curPos - askBase);
+      const worstBase = Math.max(worstLong, worstShort);
+      const extraBase = Math.max(0, worstBase - Math.abs(curPos));
+      if (extraBase > 0) {
+        const avgPx = worstLong >= worstShort
+          ? (bidBase > 0 ? bidNotional / bidBase : (market?.mark || 0))
+          : (askBase > 0 ? askNotional / askBase : (market?.mark || 0));
+        orderHeld += (extraBase * avgPx) / maxLev;
+      }
+    }
+  }
   const equity = collateral != null && !spotUnknown ? collateral + crossPos.reduce((a, p) => a + (p.pnl || 0), 0) : null;
-  const used = crossPos.reduce((a, p) => a + (p.held || 0), 0);
+  const used = crossPos.reduce((a, p) => a + (p.held || 0), 0) + orderHeld;
   const available = equity != null ? Math.max(0, equity - used) : null;
   for (const p of positions) {
     const base = p.isolated ? (p.margin || 0) + (p.pnl || 0) : equity;
