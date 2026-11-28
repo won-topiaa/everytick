@@ -1,17 +1,46 @@
 # Chart interaction handoff
 
 - Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `f2e5874`, release
-  20261128034621 (the measure tool below); later commits on this branch are this file only. Current branch tip: run
+  20261128034621 (the measure tool below); later commits (Fibonacci level colours, legend change) are not live. Current branch tip: run
   `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (with AWS auth).
-- Current task (base `cffd4be`): the owner found the measure tool ("재기") too like a trend line and asked for it to be
-  drawn as in their reference picture (a TradingView-style date and price range). Status: done and live. Deployed on
-  the owner's request on 28 Nov 2026 from `cffd4be` / 20261127173854 (canonical was not ahead, so no merge): canonical
-  gate 1,200 tests + tsc, guarded switch Frankfurt then Tokyo, CloudFront invalidated; afterwards both regions on
-  `f2e5874`, the three services active, public `/`, `/os`, `/api/health`, `/api/ping` 200, and
-  `scripts/check-measure-drawing.mjs` run against https://everytick.xyz read the same labels and pixels as locally.
+- Current tasks (base `cf3b6b9`, not deployed): the owner asked (28 Nov 2026) for (1) each Fibonacci retracement
+  level in a different colour and (2) the legend to show the hovered candle's change on the close before it, `+x%` up
+  and `-x%` down, inside the `O H L C` line. Status: both done, checked locally, pushed; not live until the owner asks
+  for a deployment.
+- Previous task (measure tool redraw, `f2e5874`): done and live. Deployed on the owner's request on 28 Nov 2026 from
+  `cffd4be` / 20261127173854 (canonical was not ahead, so no merge): canonical gate 1,200 tests + tsc, guarded switch
+  Frankfurt then Tokyo, CloudFront invalidated; afterwards both regions on `f2e5874`, the three services active, public
+  `/`, `/os`, `/api/health`, `/api/ping` 200, and `scripts/check-measure-drawing.mjs` run against
+  https://everytick.xyz read the same labels and pixels as locally.
 - Earlier tasks on this branch (trade markers outside candle wicks `1a824eb`, channel/rectangle fill drag `869b49e`,
   price-axis drag gear `b29612c`) are complete and live; the first two's notes and checks are in this file at
   `83ddbb4`.
+
+## Fibonacci level colours (`lib/chart/renderer.js` `FIB_COLORS`, `drawing`)
+
+- Before: every level in the drawing's colour (gold by default), 0.5 and 0.618 solid and the rest at 55 %; the owner's
+  screenshot showed the zones hard to tell apart.
+- Now: retracement, extension and channel levels (`FIB_LEVEL_TYPES`) in TradingView's colours, line and label, solid:
+  0 and 1 `#787B86`, .236 `#F23645`, .382 `#FF9800`, .5 `#4CAF50`, .618 `#089981`, .786 `#00BCD4`, 1.618 `#2962FF`,
+  2.618 `#F23645`, 3.618 `#9C27B0`, 4.236 `#E91E63`. Saved fibs (no new field) show them at once. The extension's dashed
+  legs, the handles and time zones (bar counts, not price levels) keep the drawing's colour.
+- One colour: a swatch on a selected retracement/extension/channel sets `{color, oneColor: true}` and the old look
+  returns (that colour, 0.5/0.618 solid, rest 55 %); the "Level colors" chip (conic gradient built from `FIB_COLORS`,
+  exported through `engine.js`; CSS may not hold hex values, `lib/designscale.test.ts`) clears `oneColor`.
+  `model.js` keeps `oneColor` only when `true`, so it survives storage, copy and undo.
+- Checks: `lib/chart/fibcolors.test.ts` and `scripts/check-fib-colors.mjs` (a gold fib saved under `et-draw:BTC:ws`,
+  a drawn one by mouse at 1280x900 and touch at 390x844, panel and fullscreen: every level's pixel in its colour; a
+  swatch then all one colour at 55 %/solid; one colour kept over a reload; the chip brings the colours back).
+
+## Legend change (`features/charts/boundedengine.js` `updateLegend`, `model/closechange.ts`)
+
+- After `C …` the legend shows the candle's change from the previous candle's close (binary search in
+  `buffer.data`), two decimals, `+`/`-`, `0.00%` when it rounds to nothing (never `-0.00%`), nothing for the first
+  candle loaded. `.chart-change.up/.down` use `var(--up)` / `var(--down)`.
+- On a 390 px phone the legend already wrapped after `C` before this change; the change stays beside the close.
+- Checks: `features/charts/model/closechange.test.ts`, the legend test in `features/charts/interactions.test.ts`, and
+  `scripts/check-legend-change.mjs` (hovers fixture candles at 1280x900 until one rose and one fell, comparing text and
+  colour with the fixture; at 390x844 the newest candle against the engine's own close before it).
 
 ## Measure tool (`lib/chart/renderer.js` `measure`, drawing and hit)
 
@@ -65,11 +94,11 @@ drag 1.34986 identical before and after. No page errors.
 
 ## Verification
 
-- `npm test` 1,200 pass (1,195 at `cffd4be` + 5 measure tests), `npx tsc --noEmit` clean, `npm run build` OK (the
+- `npm test` 1,208 pass (1,200 at `cf3b6b9` + 5 Fibonacci colour + 3 legend tests), `npx tsc --noEmit` clean, `npm run build` OK (the
   existing `features/workspace/drawer` "Attempted import error" warnings are unrelated and pre-existing).
 - Browser: production build served with the command below, then
   `CDP_URL=http://127.0.0.1:PORT node --experimental-strip-types scripts/check-measure-drawing.mjs http://127.0.0.1:3100 OUT`
-  (and `scripts/check-price-axis-drag.mjs` the same way for the price axis)
+  (and `scripts/check-price-axis-drag.mjs`, `scripts/check-fib-colors.mjs`, `scripts/check-legend-change.mjs` the same way)
   (without `CDP_URL` it launches Playwright's own Chromium). Fixtures never contact trading services; `/api/*`
   (including `/api/points/alpha/me`) is answered locally, so the alpha gate does not redirect.
 

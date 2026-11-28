@@ -232,6 +232,15 @@ Retracements and extensions calculate levels in price, then use the chart's line
 channels stay parallel on either scale. Drawings keep the usual color, lock, delete, undo/redo, copy/paste and
 per-market local storage behavior. `Alt+F` still selects retracement directly; `Esc` cancels pending anchors.
 
+Retracement, extension and channel levels each have their own colour (grey 0 and 1, red .236, orange .382, green .5,
+teal .618, cyan .786; blue, red, purple and pink past 1). A swatch on the selected drawing's toolbar puts every level in
+that one colour; the round "Level colors" chip before the swatches brings the level colours back. The local browser
+check is `node --experimental-strip-types scripts/check-fib-colors.mjs http://127.0.0.1:PORT OUTPUT_DIR`.
+
+The chart legend reads the candle under the crosshair (the newest one otherwise) as `O H L C`, then its change from the
+close before it: `+0.35%` in the up colour, `-0.12%` in the down colour. The local browser check is
+`node --experimental-strip-types scripts/check-legend-change.mjs http://127.0.0.1:PORT OUTPUT_DIR`.
+
 - Taker orders are `take_fast` (IX 66) IOC against the approved maker slabs. Market = mark ± slippage limit; Limit = IOC
   at the given price (nothing rests on the book: the fast path has no resting orders and no shards are deployed).
 - Pre-trade preview walks the live depth (levels crossed, average / worst price, slippage vs mark, fee) and runs
