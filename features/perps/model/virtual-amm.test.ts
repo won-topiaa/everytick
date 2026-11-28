@@ -276,3 +276,96 @@ test("8-point auditVirtualAmmBundle passes valid 3-leg bundle and catches every 
   });
   assert.equal(legacyOk.ok, true);
 });
+
+test("Unrestricted micro-order & Limit order aggregator routes sub-lot BTC ($1.50) to GMX and >=1-lot SOL ($0.80) to Phoenix", () => {
+  const phxBtc: PhoenixDepthInput = {
+    ...PHX_SAMPLE,
+    marketId: "BTC",
+    mark: 60_000,
+    minCollateralUsd: 0.30, // 0.0001 BTC * 60000 / 20x
+    minNotionalUsd: 6.0,    // 1 Phoenix lot = 0.0001 BTC = $6.00
+    makerFeeBps: 0.5,
+    asks: [[60_005, 1.5], [60_050, 3]],
+    bids: [[59_995, 1.5], [59_950, 3]],
+  };
+  const gmxBtc: GmxDepthInput = {
+    ...GMX_SKEWED_SHORT,
+    marketId: "GmxBtcPool111111111111111111111111111111111",
+    mark: 60_000,
+    minCollateralUsd: 0.10, // Verified on-chain GMX micro floor
+    minNotionalUsd: 0.10,
+  };
+  const jupBtc: JupiterDepthInput = {
+    ...JUP_SAMPLE,
+    marketId: "JupBtcMint111111111111111111111111111111111",
+    mark: 60_000,
+    minCollateralUsd: 10,
+  };
+
+  // 1. Sub-lot $1.50 BTC Market order ($0.50 margin at 3x < $6.00 Phoenix 1-lot) -> routes 100% to GMX!
+  const microBtcMkt = solveVirtualAmm({
+    symbol: "BTC",
+    side: "long",
+    sizeUsd: 1.5,
+    leverage: 3,
+    venues: [phxBtc, jupBtc, gmxBtc],
+  });
+  assert.equal(microBtcMkt.ok, true);
+  assert.equal(microBtcMkt.legs.length, 1);
+  assert.equal(microBtcMkt.legs[0].venue, "gmx");
+
+  // 2. Sub-lot $1.50 BTC Resting Limit order at $58,500 -> routes 100% to GMX LimitIncrease!
+  const microBtcLim = solveVirtualAmm({
+    symbol: "BTC",
+    side: "long",
+    orderType: "limit",
+    limitPrice: 58_500,
+    sizeUsd: 1.5,
+    leverage: 3,
+    venues: [phxBtc, jupBtc, gmxBtc],
+  });
+  assert.equal(microBtcLim.ok, true);
+  assert.equal(microBtcLim.isRestingLimit, true);
+  assert.equal(microBtcLim.legs.length, 1);
+  assert.equal(microBtcLim.legs[0].venue, "gmx");
+  assert.equal(microBtcLim.blendedEntry, 58_500);
+
+  // 3. >=1-lot ($12 BTC Resting Limit at $58,500) -> routes to Phoenix CLOB for 0.5 bps maker fee + L2 book!
+  const clobBtcLim = solveVirtualAmm({
+    symbol: "BTC",
+    side: "long",
+    orderType: "limit",
+    limitPrice: 58_500,
+    sizeUsd: 12,
+    leverage: 3,
+    venues: [phxBtc, jupBtc, gmxBtc],
+  });
+  assert.equal(clobBtcLim.ok, true);
+  assert.equal(clobBtcLim.isRestingLimit, true);
+  assert.equal(clobBtcLim.legs[0].venue, "phoenix");
+
+  // 4. Micro $0.80 SOL order ($0.40 margin at 2x >= 0.01 SOL = $0.71 lot) -> routes to Phoenix sync CLOB!
+  const phxSolMicro: PhoenixDepthInput = {
+    ...PHX_SAMPLE,
+    mark: 71,
+    minCollateralUsd: 0.03,
+    minNotionalUsd: 0.71,
+    asks: [[71.01, 50]],
+    bids: [[70.99, 50]],
+  };
+  const gmxSolMicro: GmxDepthInput = { ...GMX_SKEWED_SHORT, mark: 71, minCollateralUsd: 0.10 };
+  const microSol = solveVirtualAmm({
+    symbol: "SOL",
+    side: "long",
+    sizeUsd: 0.80,
+    leverage: 2,
+    venues: [phxSolMicro, gmxSolMicro],
+  });
+  assert.equal(microSol.ok, true);
+  assert.equal(microSol.legs[0].venue, "phoenix");
+
+  // 5. Marketable Limit order caps Phoenix book walk strictly at `limitPrice`
+  const cappedWalk = walkPhoenixBook(PHX_SAMPLE.asks, "long", 20_000, 100, 100.10);
+  // Only level 0 ($100.02 * 50 = $5,001) is <= $100.10; levels at $100.15+ are excluded!
+  assert.ok(Math.abs(cappedWalk.maxAvailableUsd - 5001) < 1e-6);
+});

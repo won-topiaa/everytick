@@ -182,3 +182,72 @@ test("isMissingTraderAccount flags uninitialized Margin accounts as code=account
   assert.equal(isMissingTraderAccount(["Program log: AnchorError caused by account: trader. Error Code: AccountNotInitialized. Error Number: 3012 (0xbc4)."], ""), true);
   assert.equal(isMissingTraderAccount(["Transfer: insufficient lamports 500000, need 2000000"], ""), false);
 });
+
+test("checkRegisterBalance requires ~0.028 SOL refundable rent for new Trader PDA creation", async () => {
+  const { checkRegisterBalance, REGISTER_MIN_LAMPORTS } = await import("./server.mjs");
+  assert.equal(REGISTER_MIN_LAMPORTS, 28_000_000);
+  assert.deepEqual(checkRegisterBalance(83_641_300), { ok: true });
+  assert.deepEqual(checkRegisterBalance(Number.POSITIVE_INFINITY), { ok: true });
+  const low = checkRegisterBalance(15_000_000);
+  assert.equal(low.ok, false);
+  assert.equal(low.code, "low-sol-register");
+  assert.match(low.message, /0\.029 SOL/);
+  assert.match(low.message, /0\.0150 SOL/);
+});
+
+test("parseLamportShortfall and reasonOf distinguish refundable TP/SL and subaccount deposits from small network fees", async () => {
+  const { parseLamportShortfall, reasonOf } = await import("./server.mjs");
+  const tpslLogs = ["Transfer: insufficient lamports 13511149, need 19308480"];
+  assert.deepEqual(parseLamportShortfall({}, tpslLogs), { haveLamports: 13511149, needLamports: 19308480 });
+  const tpslMsg = reasonOf({}, tpslLogs);
+  assert.match(tpslMsg, /First-time TP\/SL setup requires 0\.0193 SOL refundable account deposit/);
+  assert.doesNotMatch(tpslMsg, /network fees/);
+
+  const isoLogs = ["Transfer: insufficient lamports 13511149, need 27879040"];
+  const isoMsg = reasonOf({}, isoLogs);
+  assert.match(isoMsg, /Opening a new Margin subaccount requires 0\.0279 SOL refundable account deposit/);
+  assert.doesNotMatch(isoMsg, /network fees/);
+});
+
+test("usdTickOfMarket converts Phoenix quote-lot tickSize and baseLotsDecimals to true USD tick", async () => {
+  const { usdTickOfMarket, snapToTick } = await import("./server.mjs");
+  // HYPE: tickSize=10 quote lots/base lot, baseLotsDecimals=2 -> $0.001 (never $10!)
+  const hypeTick = usdTickOfMarket({ tickSize: 10, baseLotsDecimals: 2 });
+  assert.equal(hypeTick, 0.001);
+  assert.equal(snapToTick(62.852 * 1.005, hypeTick), 63.166);
+  // BTC: tickSize=100, baseLotsDecimals=4 -> $1
+  assert.equal(usdTickOfMarket({ tickSize: 100, baseLotsDecimals: 4 }), 1);
+  // GBPUSD: tickSize=1, baseLotsDecimals=1 -> $0.00001
+  assert.equal(usdTickOfMarket({ tickSize: 1, baseLotsDecimals: 1 }), 0.00001);
+  // PUMP: tickSize=10, baseLotsDecimals=-2 -> $0.0000001
+  assert.equal(usdTickOfMarket({ tickSize: 10, baseLotsDecimals: -2 }), 1e-7);
+});
+
+test("computeMarketPriceLimit anchors wide spreads to book touch while respecting Phoenix oracle bands", async () => {
+  const venue = await import("@ellipsis-labs/rise");
+  const { computeMarketPriceLimit } = await import("./server.mjs");
+  const mkt500 = { markPriceParameters: { oracleDivergenceRadius: 500 } };
+  // OPEN: mark=1.2479, ask0=1.2605 (+1.01% > 0.5% slip), slip=0.005 -> crosses ask0 cleanly
+  const openLong = computeMarketPriceLimit({ market: mkt500, side: venue.Side.Bid, mark: 1.2479, touchPrice: 1.2605, slip: 0.005 });
+  assert.ok(openLong > 1.2605 && openLong < 1.2479 * 1.047);
+  // TXN: mark=280.91, bid0=279.40 (-0.54%), slip=0.005 -> crosses bid0 cleanly
+  const txnShort = computeMarketPriceLimit({ market: mkt500, side: venue.Side.Ask, mark: 280.91, touchPrice: 279.40, slip: 0.005 });
+  assert.ok(txnShort < 279.40 && txnShort > 280.91 * 0.953);
+  // Tight FX band (100 bps): even 2% user slip stays safely inside 94 bps oracle band
+  const fx100 = { markPriceParameters: { oracleDivergenceRadius: 100 } };
+  const fxLong = computeMarketPriceLimit({ market: fx100, side: venue.Side.Bid, mark: 1.31, touchPrice: 1.3102, slip: 0.02 });
+  assert.ok(fxLong <= 1.31 * 1.0094 + 1e-12);
+});
+
+test("clampPostOnlyPrice steps 1 tick inside BBO on narrow crosses without rewriting large price typos", async () => {
+  const venue = await import("@ellipsis-labs/rise");
+  const { clampPostOnlyPrice } = await import("./server.mjs");
+  // Long Post-Only at $100.01 when bestAsk ticked down to $100.00 (tick $0.01) -> clamps to $99.99
+  assert.equal(clampPostOnlyPrice({ price: 100.01, side: venue.Side.Bid, bestTouch: 100.0, tick: 0.01 }), 99.99);
+  // Short Post-Only at $99.99 when bestBid ticked up to $100.00 (tick $0.01) -> clamps to $100.01
+  assert.equal(clampPostOnlyPrice({ price: 99.99, side: venue.Side.Ask, bestTouch: 100.0, tick: 0.01 }), 100.01);
+  // Already resting maker price ($99.50 < $100.00 bestAsk) is untouched
+  assert.equal(clampPostOnlyPrice({ price: 99.5, side: venue.Side.Bid, bestTouch: 100.0, tick: 0.01 }), 99.5);
+  // Large typo ($120 on $100 market, +20% > 0.5%) is NOT rewritten
+  assert.equal(clampPostOnlyPrice({ price: 120, side: venue.Side.Bid, bestTouch: 100.0, tick: 0.01 }), 120);
+});

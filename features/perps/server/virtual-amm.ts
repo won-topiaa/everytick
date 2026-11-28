@@ -16,6 +16,8 @@ import {
   VersionedTransaction,
 } from "@solana/web3.js";
 import { canon, unitScaleOf } from "@/features/perps/model/venues";
+import { parseAccount } from "@/features/perps/model/account";
+import { minOrderBaseFor } from "@/features/perps/model/ticketsize";
 import { isAddress, worstPrice, type Built, type Side, type TradeVenue } from "@/features/perps/model/venuetrade";
 import {
   auditVirtualAmmBundle,
@@ -50,8 +52,12 @@ interface PhxMarketMeta {
   symbol: string;
   mark: number | null;
   maxLeverage: number;
+  baseLotsDecimals?: number;
+  isolatedOnly?: boolean;
   funding: number | null;
   fundingInterval: number;
+  takerFee?: number;
+  makerFee?: number;
   takerFeeBps?: number;
 }
 
@@ -61,7 +67,7 @@ interface PhxBookSnap {
   mid: number | null;
 }
 
-const depthCache = new Map<string, { at: number; venues: VenueDepthInput[]; solUsd: number; phxSymbol: string | null }>();
+const depthCache = new Map<string, { at: number; venues: VenueDepthInput[]; solUsd: number; phxSymbol: string | null; phxIsolatedOnly: boolean }>();
 const MAJOR_SPOT_CAP_SYMBOLS = new Set(["SOL", "BTC", "ETH", "CBBTC", "WBTC", "JITOSOL", "JUPSOL"]);
 let atomicMarketsCache: { at: number; rows: Awaited<ReturnType<typeof listMultiPoolAtomicMarkets>> } | null = null;
 let atomicMarketsInflight: Promise<Awaited<ReturnType<typeof listMultiPoolAtomicMarkets>>> | null = null;
@@ -129,19 +135,23 @@ async function readPhoenixBook(symbol: string): Promise<PhxBookSnap | null> {
   }
 }
 
-async function readPhoenixCrossMarginUsd(wallet: string): Promise<number | null> {
+async function readPhoenixCrossMarginUsd(wallet: string, isolatedOnly = false): Promise<number | null> {
   try {
-    const r = await fetch(WEB_URL + "/api/live/account?light=1&authority=" + encodeURIComponent(wallet), {
-      cache: "no-store",
-      signal: AbortSignal.timeout(2500),
-    });
+    const [r, markets] = await Promise.all([
+      fetch(WEB_URL + "/api/live/account?authority=" + encodeURIComponent(wallet), {
+        cache: "no-store",
+        signal: AbortSignal.timeout(2500),
+      }),
+      readPhoenixMarkets(),
+    ]);
     if (!r.ok) return null;
-    const j = (await r.json()) as {
-      state?: { snapshot?: { subaccounts?: { index?: number; freeCollateral?: number; availableMargin?: number }[] } };
-    };
-    const sub0 = j.state?.snapshot?.subaccounts?.find((s) => (s.index ?? 0) === 0);
-    const val = sub0?.freeCollateral ?? sub0?.availableMargin;
-    return typeof val === "number" && Number.isFinite(val) ? val : null;
+    const j = await r.json();
+    const parsed = parseAccount(j, markets as never);
+    if (parsed.available == null || !Number.isFinite(parsed.available)) return null;
+    // Isolated subaccounts receive USDC via buildTransferCollateral from subaccount 0 (cannot transfer posted SOL),
+    // whereas cross orders on subaccount 0 size against total available cross margin (USDC + counted SOL/LST).
+    const free = isolatedOnly ? Math.min(parsed.available, parsed.usdc ?? 0) : parsed.available;
+    return Math.max(0, free);
   } catch {
     return null;
   }
@@ -155,11 +165,12 @@ export async function loadVenueDepths(rawSymbol: string): Promise<{
   venues: VenueDepthInput[];
   solUsd: number;
   phxSymbol: string | null;
+  phxIsolatedOnly: boolean;
 }> {
   const sym = canon(rawSymbol);
   const hit = depthCache.get(sym);
   if (hit && Date.now() - hit.at < 2000) {
-    return { symbol: sym, venues: hit.venues, solUsd: hit.solUsd, phxSymbol: hit.phxSymbol };
+    return { symbol: sym, venues: hit.venues, solUsd: hit.solUsd, phxSymbol: hit.phxSymbol, phxIsolatedOnly: hit.phxIsolatedOnly };
   }
 
   const [phxList, jupList, gmxList] = await Promise.all([
@@ -185,6 +196,12 @@ export async function loadVenueDepths(rawSymbol: string): Promise<{
     if (book && (book.bids.length || book.asks.length)) {
       const scale = unitScaleOf(phxMeta.symbol);
       const normMark = phxMeta.mark / scale;
+      const maxLev = phxMeta.maxLeverage || 20;
+      const minBaseRaw = minOrderBaseFor(phxMeta.baseLotsDecimals);
+      const minNotionalUsd = minBaseRaw * phxMeta.mark;
+      const minCollateralUsd = Math.max(0.01, minNotionalUsd / maxLev);
+      const takerFeeBps = phxMeta.takerFeeBps ?? (phxMeta.takerFee != null ? phxMeta.takerFee * 10_000 : 5);
+      const makerFeeBps = phxMeta.makerFee != null ? phxMeta.makerFee * 10_000 : 0.5;
       const fundingYear =
         phxMeta.funding != null
           ? (phxMeta.funding / 100) * (3600 / (phxMeta.fundingInterval || 3600)) * 8760
@@ -193,9 +210,11 @@ export async function loadVenueDepths(rawSymbol: string): Promise<{
         venue: "phoenix",
         marketId: phxMeta.symbol,
         mark: normMark,
-        maxLeverage: phxMeta.maxLeverage || 20,
-        minCollateralUsd: 1,
-        takerFeeBps: phxMeta.takerFeeBps ?? 5,
+        maxLeverage: maxLev,
+        minCollateralUsd,
+        minNotionalUsd,
+        takerFeeBps,
+        makerFeeBps,
         platformFeeBps: PHOENIX_BUILDER_BPS,
         fundingYear,
         bids: scale === 1 ? book.bids : book.bids.map(([p, q]) => [p / scale, q * scale]),
@@ -255,8 +274,9 @@ export async function loadVenueDepths(rawSymbol: string): Promise<{
     const now = Date.now();
     for (const [k, v] of depthCache) if (now - v.at > 15_000) depthCache.delete(k);
   }
-  depthCache.set(sym, { at: Date.now(), venues, solUsd, phxSymbol: phxMeta?.symbol ?? null });
-  return { symbol: sym, venues, solUsd, phxSymbol: phxMeta?.symbol ?? null };
+  const phxIsolatedOnly = Boolean(phxMeta?.isolatedOnly);
+  depthCache.set(sym, { at: Date.now(), venues, solUsd, phxSymbol: phxMeta?.symbol ?? null, phxIsolatedOnly });
+  return { symbol: sym, venues, solUsd, phxSymbol: phxMeta?.symbol ?? null, phxIsolatedOnly };
 }
 
 export interface PoolDepthCurve {
@@ -350,6 +370,8 @@ export async function quoteVirtualAmm(params: {
   side: Side;
   sizeUsd: number;
   leverage: number;
+  orderType?: "market" | "limit";
+  limitPrice?: number;
   holdHours?: number;
   allowedVenues?: TradeVenue[];
 }): Promise<VirtualAmmQuoteResponse> {
@@ -363,10 +385,13 @@ export async function quoteVirtualAmm(params: {
     side: params.side,
     sizeUsd: params.sizeUsd,
     leverage: params.leverage,
+    orderType: params.orderType,
+    limitPrice: params.limitPrice,
     holdHours: params.holdHours ?? 4,
     venues: filtered,
   });
   const atomic1TxEligible =
+    params.orderType !== "limit" &&
     ATOMIC_1TX_SYMBOLS.has(symbol) &&
     ((params.side === "long" && params.leverage <= 3.1) || (params.side === "short" && params.leverage <= 1.5));
   return { ...solved, at: Date.now(), atomic1TxEligible };
@@ -452,6 +477,10 @@ async function buildPhoenixRelayOrder(params: {
   wallet: string;
   symbol: string;
   side: Side;
+  kind?: "market" | "limit";
+  price?: number;
+  tif?: "gtc" | "ioc" | "post";
+  margin?: "cross" | "isolated";
   quantity: number;
   mark: number;
   slippageBps: number;
@@ -459,40 +488,48 @@ async function buildPhoenixRelayOrder(params: {
   reduceOnly: boolean;
   collateralNeededUsd?: number;
   freeCrossMarginUsd?: number | null;
+  leverage?: number;
 }): Promise<{ tx: string; entryPrice: number; worst: number }> {
-  const funding: { mint: string; amountUnits: string } | undefined =
+  const funding: { asset: string; atoms: string } | undefined =
     !params.reduceOnly && params.collateralNeededUsd && params.collateralNeededUsd > 0
       ? (() => {
           const free = params.freeCrossMarginUsd ?? 0;
-          const deficit = Math.max(0, params.collateralNeededUsd * 1.02 - free);
-          if (deficit < 0.25) return undefined;
-          return { mint: USDC_MINT, amountUnits: String(Math.ceil(deficit * 1e6)) };
+          const deficit = Math.max(0, params.collateralNeededUsd * 1.03 - free);
+          if (deficit < 0.005) return undefined;
+          return { asset: USDC_MINT, atoms: String(Math.ceil(deficit * 1e6)) };
         })()
       : undefined;
 
+  const isLimit = params.kind === "limit" && params.price && params.price > 0;
   const r = await fetch(RELAY_URL + "/tx", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
-      kind: "market",
+      kind: isLimit ? "limit" : "market",
       authority: params.wallet,
       symbol: params.symbol,
       subaccount: params.subaccount,
+      margin: params.margin || "cross",
       side: params.side,
+      ...(isLimit ? { price: params.price, tif: params.tif || "gtc" } : {}),
       quantity: params.quantity,
       slippage: params.slippageBps / 10_000,
       mark: params.mark,
+      ...(params.leverage ? { leverage: params.leverage } : {}),
       reduceOnly: params.reduceOnly,
       ...(funding ? { funding } : {}),
     }),
     signal: AbortSignal.timeout(10_000),
   });
-  const j = (await r.json().catch(() => ({}))) as { ok?: boolean; tx?: string; message?: string; error?: string };
+  const j = (await r.json().catch(() => ({}))) as { ok?: boolean; tx?: string; code?: string; message?: string; error?: string };
   if (!r.ok || !j.ok || !j.tx) {
-    throw new Error("Phoenix leg: " + (j.message || j.error || "Could not prepare order."));
+    if (j.code === "account") {
+      throw new Error("Open your Margin account first to place this order.");
+    }
+    throw new Error(j.message || j.error || "Could not prepare order.");
   }
-  const worst = worstPrice(params.mark, params.side, params.slippageBps, !params.reduceOnly);
-  return { tx: j.tx, entryPrice: params.mark, worst };
+  const worst = isLimit ? params.price! : worstPrice(params.mark, params.side, params.slippageBps, !params.reduceOnly);
+  return { tx: j.tx, entryPrice: isLimit ? params.price! : params.mark, worst };
 }
 
 export interface BuiltVirtualAmmLeg {
@@ -534,17 +571,23 @@ export async function buildVirtualAmmOpen(params: {
   sizeUsd: number;
   leverage: number;
   slippageBps: number;
+  orderType?: "market" | "limit";
+  limitPrice?: number;
   holdHours?: number;
   allowedVenues?: TradeVenue[];
 }): Promise<BuiltVirtualAmmResult> {
   if (!isAddress(params.wallet)) throw new Error("Connect a wallet first.");
   const slipBps = Math.max(10, Math.min(500, Math.round(params.slippageBps || 50)));
-  const { venues, solUsd, phxSymbol } = await loadVenueDepths(params.symbol);
+  const isLimit = params.orderType === "limit" && typeof params.limitPrice === "number" && params.limitPrice > 0;
+  const limitPrice = isLimit ? params.limitPrice : undefined;
+  const { venues, solUsd, phxSymbol, phxIsolatedOnly } = await loadVenueDepths(params.symbol);
   const quote = await quoteVirtualAmm({
     symbol: params.symbol,
     side: params.side,
     sizeUsd: params.sizeUsd,
     leverage: params.leverage,
+    orderType: isLimit ? "limit" : "market",
+    limitPrice,
     holdHours: params.holdHours,
     allowedVenues: params.allowedVenues,
   });
@@ -556,7 +599,7 @@ export async function buildVirtualAmmOpen(params: {
   const bhRes = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }], 6000);
   const sharedBlockhash = bhRes.value.blockhash;
   const needsPhx = quote.legs.some((l) => l.venue === "phoenix");
-  const freeCross = needsPhx ? await readPhoenixCrossMarginUsd(params.wallet) : null;
+  const freeCross = needsPhx ? await readPhoenixCrossMarginUsd(params.wallet, phxIsolatedOnly) : null;
 
   // Keeper legs get +15 bps cushion (within audit +30 bps cap) on multi-leg splits to keep fill rate >99%
   const keeperSlipBps = isMulti ? Math.min(500, slipBps + 15) : slipBps;
@@ -567,25 +610,35 @@ export async function buildVirtualAmmOpen(params: {
         const phxSym = phxSymbol || leg.marketId;
         const scale = unitScaleOf(phxSym);
         const phxMark = leg.estEntry * scale;
-        const baseQty = phxMark > 0 ? leg.sizeUsd / phxMark : 0;
+        const phxLimPx = limitPrice ? limitPrice * scale : undefined;
+        const refPxForQty = phxLimPx && quote.isRestingLimit ? phxLimPx : phxMark;
+        const baseQty = refPxForQty > 0 ? leg.sizeUsd / refPxForQty : 0;
+        // When limit order is resting, mark-vs-limit collateral scale protects initial margin if limit < mark
+        const phxLiveMark = (venues.find((v) => v.venue === "phoenix")?.mark ?? leg.estEntry) * scale;
+        const collScale = phxLimPx && phxLiveMark > phxLimPx ? phxLiveMark / phxLimPx : 1;
         const res = await buildPhoenixRelayOrder({
           wallet: params.wallet,
           symbol: phxSym,
           side: params.side,
+          kind: phxLimPx ? "limit" : "market",
+          price: phxLimPx,
+          tif: phxLimPx ? (isMulti && !quote.isRestingLimit ? "ioc" : "gtc") : undefined,
+          margin: phxIsolatedOnly ? "isolated" : "cross",
           quantity: baseQty,
-          mark: phxMark,
+          mark: phxLiveMark || phxMark,
           slippageBps: slipBps,
           subaccount: 0,
           reduceOnly: false,
-          collateralNeededUsd: leg.collateralUsd,
+          collateralNeededUsd: leg.collateralUsd * collScale,
           freeCrossMarginUsd: freeCross,
+          leverage: params.leverage,
         });
         return {
           leg,
           built: {
             tx: res.tx,
             submit: "send",
-            entry: res.entryPrice / scale,
+            entry: leg.estEntry,
             worst: res.worst / scale,
             sizeUsd: leg.sizeUsd,
           },
@@ -593,15 +646,18 @@ export async function buildVirtualAmmOpen(params: {
       }
 
       if (leg.venue === "jupiter") {
+        const cappedJupSlip = limitPrice && leg.estEntry > 0
+          ? Math.max(5, Math.min(keeperSlipBps, Math.floor(Math.abs(limitPrice / leg.estEntry - 1) * 10_000)))
+          : keeperSlipBps;
         const res: Built = await jupOpen(
           {
             venue: "jupiter",
             market: leg.marketId,
             side: params.side,
             pay: "USDC",
-            amount: Number(leg.collateralUsd.toFixed(2)),
+            amount: Number(leg.collateralUsd.toFixed(4)),
             leverage: params.leverage,
-            slippageBps: keeperSlipBps,
+            slippageBps: cappedJupSlip,
             wallet: params.wallet,
           },
           { forceLegacy: isMulti },
@@ -619,16 +675,18 @@ export async function buildVirtualAmmOpen(params: {
         };
       }
 
+      const gmxScale = unitScaleOf(params.symbol);
       const res: Built = await gmxOpen(
         {
           venue: "gmx",
           market: leg.marketId,
           side: params.side,
           pay: "USDC",
-          amount: Number(leg.collateralUsd.toFixed(2)),
+          amount: Number(leg.collateralUsd.toFixed(4)),
           leverage: params.leverage,
           slippageBps: keeperSlipBps,
           wallet: params.wallet,
+          ...(limitPrice ? { orderType: "limit" as const, limitPrice: limitPrice * gmxScale } : {}),
         },
         { blockhash: sharedBlockhash },
       );
@@ -637,8 +695,8 @@ export async function buildVirtualAmmOpen(params: {
         built: {
           tx: res.tx,
           submit: "send",
-          entry: res.quote.price ?? leg.estEntry,
-          worst: res.quote.worst,
+          entry: res.quote.price ? res.quote.price / gmxScale : leg.estEntry,
+          worst: res.quote.worst ? res.quote.worst / gmxScale : null,
           sizeUsd: res.quote.sizeUsd || leg.sizeUsd,
         },
       };
@@ -700,6 +758,7 @@ export async function buildVirtualAmmOpen(params: {
     opening: true,
     requestedSizeUsd: params.sizeUsd,
     slippageBps: slipBps,
+    limitPrice,
     legs: auditInputs,
     jitoTipLamports,
     solPriceUsd: solUsd,

@@ -271,9 +271,11 @@ export function computeMaxOrderBase(opts: {
   return { costRate, maxBase, maxNotionalUsd };
 }
 
-/** Minimum executable base lot size for a market (`10 ** -baseLotsDecimals`). */
+/** Minimum executable base lot size for a market (`10 ** -baseLotsDecimals`, supporting negative lot decimals like PUMP=-2 -> 100). */
 export function minOrderBaseFor(baseLotsDecimals?: number | null): number {
-  const dec = Math.max(0, Math.min(12, Math.floor(Number.isFinite(baseLotsDecimals) ? (baseLotsDecimals as number) : 4)));
+  const raw = Number.isFinite(baseLotsDecimals) ? Math.floor(baseLotsDecimals as number) : 4;
+  const dec = Math.max(-9, Math.min(12, raw));
+  if (dec < 0) return 10 ** -dec;
   return Number((10 ** -dec).toFixed(dec));
 }
 

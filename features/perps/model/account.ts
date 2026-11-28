@@ -23,6 +23,7 @@ export interface Pos {
 }
 export interface Resting {
   symbol: string; side: string; price: number; size: number; filled: number; id: string; sequence: string; sub: number;
+  tp?: number | null; sl?: number | null;
 }
 export interface CollateralAsset {
   symbol: string; amount: number; usd: number | null; isolated?: boolean;
@@ -112,21 +113,40 @@ export function parseAccount(payload: any, markets: MarketRow[]) {
       });
     }
     for (const group of sub.orders || []) {
+      const market = markets.find((m) => m.symbol === group.symbol);
+      const pending = ((sub.pendingTriggers || []) as { symbol?: string; greater?: boolean; triggerTicks?: string }[]).filter(
+        (t) => t.symbol === group.symbol && Number(t.triggerTicks) > 0,
+      );
+      const tickUsd = market?.tick || null;
       for (const o of group.orders || []) {
-        const market = markets.find((m) => m.symbol === group.symbol);
         const rawDec = market?.baseLotsDecimals ?? payload?.decimals?.[group.symbol];
         if (typeof rawDec !== "number" || !Number.isInteger(rawDec)) continue;
         const size = lotsToSize(o.sizeRemainingLots, rawDec) || 0;
         const initial = lotsToSize(o.initialSizeLots, rawDec) || size;
+        const sideStr = String(o.side || "");
+        const long = /bid|buy|long/i.test(sideStr);
+        let ordTp: number | null = null;
+        let ordSl: number | null = null;
+        if (tickUsd && pending.length) {
+          for (const t of pending) {
+            const px = Number(t.triggerTicks) * tickUsd;
+            if (!(px > 0) || !Number.isFinite(px)) continue;
+            const isTp = long ? !!t.greater : !t.greater;
+            if (isTp && ordTp == null) ordTp = px;
+            else if (!isTp && ordSl == null) ordSl = px;
+          }
+        }
         orders.push({
           symbol: group.symbol,
-          side: String(o.side || ""),
+          side: sideStr,
           price: Number(o.priceUsd),
           size,
           filled: Math.max(0, initial - size),
           id: group.symbol + ":" + index + ":" + o.orderSequenceNumber,
           sequence: String(o.orderSequenceNumber),
           sub: index,
+          ...(ordTp != null ? { tp: ordTp } : {}),
+          ...(ordSl != null ? { sl: ordSl } : {}),
         });
       }
     }

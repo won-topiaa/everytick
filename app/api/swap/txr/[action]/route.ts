@@ -57,12 +57,14 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
       const side: Side = b.side === "short" ? "short" : "long";
       const sizeUsd = Number(b.sizeUsd || 0);
       const leverage = Number(b.leverage || 5);
+      const orderType = b.orderType === "limit" ? "limit" : "market";
+      const limitPrice = b.limitPrice != null ? Number(b.limitPrice) : undefined;
       const holdHours = b.holdHours != null ? Number(b.holdHours) : 4;
       const allowedVenues = Array.isArray(b.venues)
         ? (b.venues as unknown[]).filter((v): v is TradeVenue => typeof v === "string" && VENUES.has(v as TradeVenue))
         : undefined;
       if (!SYM.test(symbol)) return Response.json({ ok: false, error: "Invalid market symbol." }, { status: 400, headers });
-      const res = await quoteVirtualAmm({ symbol, side, sizeUsd, leverage, holdHours, allowedVenues });
+      const res = await quoteVirtualAmm({ symbol, side, sizeUsd, leverage, orderType, limitPrice, holdHours, allowedVenues });
       return Response.json(res, { status: 200, headers });
     }
 
@@ -76,12 +78,14 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
       const sizeUsd = Number(b.sizeUsd || 0);
       const leverage = Number(b.leverage || 5);
       const slippageBps = Number(b.slippageBps ?? 50);
+      const orderType = b.orderType === "limit" ? "limit" : "market";
+      const limitPrice = b.limitPrice != null ? Number(b.limitPrice) : undefined;
       const holdHours = b.holdHours != null ? Number(b.holdHours) : 4;
       const allowedVenues = Array.isArray(b.venues)
         ? (b.venues as unknown[]).filter((v): v is TradeVenue => typeof v === "string" && VENUES.has(v as TradeVenue))
         : undefined;
       if (!SYM.test(symbol)) return Response.json({ ok: false, error: "Invalid market symbol." }, { status: 400, headers });
-      const built = await buildVirtualAmmOpen({ wallet, symbol, side, sizeUsd, leverage, slippageBps, holdHours, allowedVenues });
+      const built = await buildVirtualAmmOpen({ wallet, symbol, side, sizeUsd, leverage, slippageBps, orderType, limitPrice, holdHours, allowedVenues });
       return Response.json(built, { status: 200, headers });
     }
 

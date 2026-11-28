@@ -65,7 +65,10 @@ export interface PhoenixDepthInput {
   mark: number;
   maxLeverage: number;
   minCollateralUsd: number;
+  /** Minimum executable notional in USD (1 base lot * mark) */
+  minNotionalUsd?: number;
   takerFeeBps: number;
+  makerFeeBps?: number;
   platformFeeBps: number;
   /** Annualized funding rate paid by longs (negative = longs receive) */
   fundingYear: number;
@@ -81,6 +84,7 @@ export interface JupiterDepthInput {
   mark: number;
   maxLeverage: number;
   minCollateralUsd: number;
+  minNotionalUsd?: number;
   openFeeBps: number;
   platformFeeBps: number;
   maxPriceImpactBps: number;
@@ -100,6 +104,7 @@ export interface GmxDepthInput {
   mark: number;
   maxLeverage: number;
   minCollateralUsd: number;
+  minNotionalUsd?: number;
   platformFeeBps: number;
   longAvailableUsd: number;
   shortAvailableUsd: number;
@@ -130,18 +135,25 @@ export interface BookWalkResult {
 /**
  * Walks actual resting Phoenix L2 orderbook levels.
  * Invariant: NEVER extrapolates past the last resting level; depth beyond maxAvailableUsd is unfillable here.
+ * When `limitPrice` is set, levels worse than `limitPrice` are excluded so marketable limits never cross past the limit.
  */
 export function walkPhoenixBook(
   levels: [number, number][],
   side: Side,
   sizeUsd: number,
   referenceMid: number,
+  limitPrice?: number,
 ): BookWalkResult {
   if (!(sizeUsd > 0) || !(referenceMid > 0) || !levels.length) {
     return { filledUsd: 0, maxAvailableUsd: 0, avgPrice: null, worstLevelPrice: null, impactBps: 0 };
   }
+  const hasLimit = typeof limitPrice === "number" && Number.isFinite(limitPrice) && limitPrice > 0;
   const sorted = levels
-    .filter(([p, q]) => p > 0 && q > 0 && Number.isFinite(p) && Number.isFinite(q))
+    .filter(([p, q]) => {
+      if (!(p > 0) || !(q > 0) || !Number.isFinite(p) || !Number.isFinite(q)) return false;
+      if (hasLimit) return side === "long" ? p <= limitPrice! + 1e-12 : p >= limitPrice! - 1e-12;
+      return true;
+    })
     .slice()
     .sort((a, b) => (side === "long" ? a[0] - b[0] : b[0] - a[0]));
 
@@ -198,6 +210,13 @@ export interface VenueLegCost {
   hasRebate: boolean;
 }
 
+export interface EvalVenueOptions {
+  orderType?: "market" | "limit";
+  limitPrice?: number;
+  /** When true, evaluates a non-marketable limit order as a resting order (Phoenix CLOB or GMX LimitIncrease) */
+  restingLimit?: boolean;
+}
+
 /**
  * Evaluates total all-in USD cost of routing `sizeUsd` to a single venue curve.
  * Includes: slippage/impact (relative to referenceMid) + venue open fee + platform fee + H-hour carry + fixed gas/keeper.
@@ -208,20 +227,49 @@ export function evalVenueCost(
   sizeUsd: number,
   referenceMid: number,
   holdHours: number,
+  opts?: EvalVenueOptions,
 ): VenueLegCost {
   const ref = referenceMid > 0 ? referenceMid : curve.mark;
   const hours = Math.max(0, Math.min(168, holdHours));
   const yearFrac = hours / 8760;
+  const isLimit = opts?.orderType === "limit" && typeof opts.limitPrice === "number" && opts.limitPrice > 0;
+  const lim = isLimit ? opts!.limitPrice! : undefined;
+  const restingMode = Boolean(isLimit && opts?.restingLimit);
+  const minNotional = curve.minNotionalUsd ?? 0;
 
   if (curve.venue === "phoenix") {
     const levels = side === "long" ? curve.asks : curve.bids;
-    const walk = walkPhoenixBook(levels, side, sizeUsd, ref);
+    if (restingMode && lim) {
+      const maxCap = 5_000_000;
+      if (!(sizeUsd > 0) || sizeUsd + 1e-9 < minNotional || sizeUsd > maxCap) {
+        return {
+          venue: "phoenix", marketId: curve.marketId, fillable: false, maxAvailableUsd: maxCap,
+          sizeUsd, estEntry: lim, impactBps: 10_000, slippageUsd: Infinity, feeUsd: 0,
+          carryUsd: 0, fixedGasUsd: curve.fixedGasUsd, totalCostUsd: Infinity, synchronous: true, hasRebate: false,
+        };
+      }
+      const makerBps = curve.makerFeeBps ?? 0.5;
+      const feeUsd = sizeUsd * (makerBps / 10_000);
+      const carryRate = side === "long" ? curve.fundingYear : -curve.fundingYear;
+      const carryUsd = sizeUsd * carryRate * yearFrac;
+      const relImpactBps = (side === "long" ? (lim / ref - 1) : (1 - lim / ref)) * 10_000;
+      return {
+        venue: "phoenix", marketId: curve.marketId, fillable: true, maxAvailableUsd: maxCap,
+        sizeUsd, estEntry: lim, impactBps: relImpactBps, slippageUsd: 0, feeUsd, carryUsd,
+        fixedGasUsd: curve.fixedGasUsd,
+        totalCostUsd: feeUsd + carryUsd + curve.fixedGasUsd,
+        synchronous: true,
+        hasRebate: makerBps <= 0,
+      };
+    }
+
+    const walk = walkPhoenixBook(levels, side, sizeUsd, ref, lim);
     const maxCap = Math.min(walk.maxAvailableUsd, 5_000_000);
-    const fillable = sizeUsd > 0 && walk.filledUsd >= sizeUsd * 0.9995 && walk.avgPrice != null;
+    const fillable = sizeUsd > 0 && sizeUsd + 1e-9 >= minNotional && walk.filledUsd >= sizeUsd * 0.9995 && walk.avgPrice != null;
     if (!fillable || walk.avgPrice == null) {
       return {
         venue: "phoenix", marketId: curve.marketId, fillable: false, maxAvailableUsd: maxCap,
-        sizeUsd, estEntry: ref, impactBps: 10_000, slippageUsd: Infinity, feeUsd: 0,
+        sizeUsd, estEntry: lim ?? ref, impactBps: 10_000, slippageUsd: Infinity, feeUsd: 0,
         carryUsd: 0, fixedGasUsd: curve.fixedGasUsd, totalCostUsd: Infinity, synchronous: true, hasRebate: false,
       };
     }
@@ -242,11 +290,11 @@ export function evalVenueCost(
 
   if (curve.venue === "jupiter") {
     const rawAvail = side === "long" ? curve.longAvailableUsd : curve.shortAvailableUsd;
-    const maxCap = Math.max(0, rawAvail * 0.92); // keep 8% utilization safety headroom
-    if (!(sizeUsd > 0) || sizeUsd > maxCap || !(curve.mark > 0)) {
+    const maxCap = restingMode ? 0 : Math.max(0, rawAvail * 0.92); // Jupiter Perps is immediate oracle-fill only
+    if (restingMode || !(sizeUsd > 0) || sizeUsd + 1e-9 < minNotional || sizeUsd > maxCap || !(curve.mark > 0)) {
       return {
         venue: "jupiter", marketId: curve.marketId, fillable: false, maxAvailableUsd: maxCap,
-        sizeUsd, estEntry: curve.mark || ref, impactBps: 10_000, slippageUsd: Infinity, feeUsd: 0,
+        sizeUsd, estEntry: lim ?? (curve.mark || ref), impactBps: 10_000, slippageUsd: Infinity, feeUsd: 0,
         carryUsd: 0, fixedGasUsd: curve.fixedGasUsd, totalCostUsd: Infinity, synchronous: false, hasRebate: false,
       };
     }
@@ -261,6 +309,13 @@ export function evalVenueCost(
     const oracleGapBps = (side === "long" ? (curve.mark / ref - 1) : (1 - curve.mark / ref)) * 10_000;
     const totalImpactBps = oracleGapBps + poolImpactBps;
     const estEntry = curve.mark * (1 + (side === "long" ? 1 : -1) * (poolImpactBps / 10_000));
+    if (lim && (side === "long" ? estEntry > lim + 1e-12 : estEntry < lim - 1e-12)) {
+      return {
+        venue: "jupiter", marketId: curve.marketId, fillable: false, maxAvailableUsd: 0,
+        sizeUsd, estEntry, impactBps: 10_000, slippageUsd: Infinity, feeUsd: 0,
+        carryUsd: 0, fixedGasUsd: curve.fixedGasUsd, totalCostUsd: Infinity, synchronous: false, hasRebate: false,
+      };
+    }
     const slippageUsd = sizeUsd * (totalImpactBps / 10_000);
     const feeUsd = sizeUsd * ((curve.openFeeBps + curve.platformFeeBps) / 10_000);
     const borrowYear = side === "long" ? curve.borrowYearLong : curve.borrowYearShort;
@@ -275,13 +330,13 @@ export function evalVenueCost(
     };
   }
 
-  // GMX-Solana: dynamic OI-skew signed price impact + balancing order fee discount!
+  // GMX-Solana: dynamic OI-skew signed price impact + balancing order fee discount + native on-chain LimitIncrease!
   const rawAvail = side === "long" ? curve.longAvailableUsd : curve.shortAvailableUsd;
   const maxCap = Math.max(0, rawAvail * 0.92);
-  if (!(sizeUsd > 0) || sizeUsd > maxCap || !(curve.mark > 0)) {
+  if (!(sizeUsd > 0) || sizeUsd + 1e-9 < minNotional || sizeUsd > maxCap || !(curve.mark > 0)) {
     return {
       venue: "gmx", marketId: curve.marketId, fillable: false, maxAvailableUsd: maxCap,
-      sizeUsd, estEntry: curve.mark || ref, impactBps: 10_000, slippageUsd: Infinity, feeUsd: 0,
+      sizeUsd, estEntry: lim ?? (curve.mark || ref), impactBps: 10_000, slippageUsd: Infinity, feeUsd: 0,
       carryUsd: 0, fixedGasUsd: curve.fixedGasUsd, totalCostUsd: Infinity, synchronous: false, hasRebate: false,
     };
   }
@@ -297,6 +352,25 @@ export function evalVenueCost(
   const afterDiff = Math.abs(nextLong - nextShort);
   const improvesBalance = afterDiff < beforeDiff;
 
+  // GMX charges 5 bps when improving OI balance, 7 bps when worsening it
+  const gmxOrderFeeBps = improvesBalance ? 5 : 7;
+  const feeUsd = sizeUsd * ((gmxOrderFeeBps + curve.platformFeeBps) / 10_000);
+  const fundingRate = side === "long" ? curve.fundingYearLong : curve.fundingYearShort;
+  const borrowRate = side === "long" ? curve.borrowYearLong : curve.borrowYearShort;
+  const carryUsd = sizeUsd * (fundingRate + borrowRate) * yearFrac;
+
+  if (restingMode && lim) {
+    const relImpactBps = (side === "long" ? (lim / ref - 1) : (1 - lim / ref)) * 10_000;
+    return {
+      venue: "gmx", marketId: curve.marketId, fillable: true, maxAvailableUsd: maxCap,
+      sizeUsd, estEntry: lim, impactBps: relImpactBps, slippageUsd: 0, feeUsd, carryUsd,
+      fixedGasUsd: curve.fixedGasUsd,
+      totalCostUsd: feeUsd + carryUsd + curve.fixedGasUsd,
+      synchronous: false,
+      hasRebate: false,
+    };
+  }
+
   // GMX quadratic impact formula: delta(diff^2) / (poolDepth^2) scaled to realistic GMX-Solana factor (~55 bps/unit)
   // Negative impact = price improvement rebate when reducing OI imbalance (capped conservatively at -8 bps)
   const scaleFactorBps = 55;
@@ -308,14 +382,14 @@ export function evalVenueCost(
   const oracleGapBps = (side === "long" ? (curve.mark / ref - 1) : (1 - curve.mark / ref)) * 10_000;
   const totalImpactBps = oracleGapBps + gmxImpactBps;
   const estEntry = curve.mark * (1 + (side === "long" ? 1 : -1) * (gmxImpactBps / 10_000));
+  if (lim && (side === "long" ? estEntry > lim + 1e-12 : estEntry < lim - 1e-12)) {
+    return {
+      venue: "gmx", marketId: curve.marketId, fillable: false, maxAvailableUsd: 0,
+      sizeUsd, estEntry, impactBps: 10_000, slippageUsd: Infinity, feeUsd: 0,
+      carryUsd: 0, fixedGasUsd: curve.fixedGasUsd, totalCostUsd: Infinity, synchronous: false, hasRebate: false,
+    };
+  }
   const slippageUsd = sizeUsd * (totalImpactBps / 10_000);
-
-  // GMX charges 5 bps when improving OI balance, 7 bps when worsening it
-  const gmxOrderFeeBps = improvesBalance ? 5 : 7;
-  const feeUsd = sizeUsd * ((gmxOrderFeeBps + curve.platformFeeBps) / 10_000);
-  const fundingRate = side === "long" ? curve.fundingYearLong : curve.fundingYearShort;
-  const borrowRate = side === "long" ? curve.borrowYearLong : curve.borrowYearShort;
-  const carryUsd = sizeUsd * (fundingRate + borrowRate) * yearFrac;
 
   return {
     venue: "gmx", marketId: curve.marketId, fillable: true, maxAvailableUsd: maxCap,
@@ -357,6 +431,9 @@ export interface VirtualAmmQuote {
   reason?: string;
   symbol: string;
   side: Side;
+  orderType?: "market" | "limit";
+  limitPrice?: number;
+  isRestingLimit?: boolean;
   sizeUsd: number;
   collateralUsd: number;
   leverage: number;
@@ -394,6 +471,8 @@ export interface VirtualAmmQuote {
 export interface SolveVirtualAmmInput {
   symbol: string;
   side: Side;
+  orderType?: "market" | "limit";
+  limitPrice?: number;
   sizeUsd: number;
   leverage: number;
   holdHours?: number;
@@ -406,17 +485,16 @@ export interface SolveVirtualAmmInput {
 }
 
 /**
- * Exact 2-Stage Convex Water-Filling Virtual Prop-AMM Split Solver (< 1ms).
- *
- * Stage 1: Evaluates all single-venue options and identifies the best & worst standalone fill.
- * Stage 2: Enumerates all multi-venue subsets (<= 4 subsets for 3 venues) and runs discrete convex
- *          Water-Filling (`N = 40` tranches), strictly enforcing per-venue maxAvailableUsd, maxLeverage,
- *          and minCollateralUsd ($1 PHX / $2 GMX / $10 JUP).
- * Stage 3: Applies Anti-Split Hysteresis Guard (only splits if savings >= $1.50 AND >= 3 bps, OR if
- *          no single venue has enough depth to fill `sizeUsd` alone).
+ * Exact 2-Stage Convex Water-Filling Virtual Prop-AMM Split Solver (< 1ms), supporting both Market and Limit orders
+ * across ultra-small micro-lots ($0.10+) through multi-venue institutional sizes.
  */
 export function solveVirtualAmm(input: SolveVirtualAmmInput): VirtualAmmQuote {
   const { symbol, side, sizeUsd, leverage } = input;
+  const orderType = input.orderType === "limit" ? "limit" : "market";
+  const limitPrice =
+    orderType === "limit" && typeof input.limitPrice === "number" && Number.isFinite(input.limitPrice) && input.limitPrice > 0
+      ? input.limitPrice
+      : undefined;
   const holdHours = input.holdHours ?? 4;
   const minUsd = input.antiSplitMinUsd ?? ANTI_SPLIT_MIN_USD;
   const minBps = input.antiSplitMinBps ?? ANTI_SPLIT_MIN_BPS;
@@ -427,9 +505,9 @@ export function solveVirtualAmm(input: SolveVirtualAmmInput): VirtualAmmQuote {
   const referenceMid = computeReferenceMid(eligible);
 
   const empty = (reason: string): VirtualAmmQuote => ({
-    ok: false, reason, symbol, side, sizeUsd, collateralUsd, leverage, holdHours,
+    ok: false, reason, symbol, side, orderType, limitPrice, isRestingLimit: false, sizeUsd, collateralUsd, leverage, holdHours,
     referenceMid: referenceMid || 0, legs: [], isSplit: false, forcedSplit: false,
-    blendedEntry: referenceMid || 0, bestSingleVenue: null, bestSingleEntry: null, bestSingleCostUsd: null,
+    blendedEntry: limitPrice || referenceMid || 0, bestSingleVenue: null, bestSingleEntry: null, bestSingleCostUsd: null,
     worstSingleVenue: null, worstSingleEntry: null, savingsVsBestSingleUsd: 0, savingsVsBestSingleBps: 0,
     savingsVsWorstSingleUsd: 0, savingsVsWorstSingleBps: 0, totalCostUsd: 0, totalFeeUsd: 0,
     totalCarryUsd: 0, totalFixedGasUsd: 0, totalAvailableUsd: 0, perVenueAvailableUsd: {},
@@ -438,6 +516,7 @@ export function solveVirtualAmm(input: SolveVirtualAmmInput): VirtualAmmQuote {
 
   if (!(sizeUsd > 0) || !Number.isFinite(sizeUsd)) return empty("Enter an order size.");
   if (!(leverage >= 1) || !Number.isFinite(leverage)) return empty("Leverage must be at least 1×.");
+  if (orderType === "limit" && !limitPrice) return empty("Enter a limit price.");
   if (!eligible.length || !(referenceMid > 0)) {
     const maxLev = input.venues.reduce((m, v) => Math.max(m, v.maxLeverage), 0);
     return empty(maxLev > 0 && leverage > maxLev
@@ -445,202 +524,216 @@ export function solveVirtualAmm(input: SolveVirtualAmmInput): VirtualAmmQuote {
       : `No active perp venues available for ${symbol}.`);
   }
 
-  // Evaluate standalone capacity & cost per venue
-  const perVenueAvailableUsd: Partial<Record<TradeVenue, number>> = {};
-  const standaloneCosts = eligible.map((v) => {
-    const c = evalVenueCost(v, side, sizeUsd, referenceMid, holdHours);
-    perVenueAvailableUsd[v.venue] = c.maxAvailableUsd;
-    // Also enforce min collateral for standalone
-    const meetsColl = collateralUsd >= v.minCollateralUsd;
-    return { curve: v, cost: meetsColl ? c : { ...c, fillable: false, totalCostUsd: Infinity } };
-  });
+  const runPass = (restingLimit: boolean): VirtualAmmQuote => {
+    const evalOpts: EvalVenueOptions | undefined = limitPrice
+      ? { orderType: "limit", limitPrice, restingLimit }
+      : undefined;
 
-  const totalAvailableUsd = Object.values(perVenueAvailableUsd).reduce((s, n) => s + (n || 0), 0);
-  const standaloneSummary = standaloneCosts.map(({ curve, cost }) => ({
-    venue: curve.venue,
-    fillable: cost.fillable,
-    maxAvailableUsd: cost.maxAvailableUsd,
-    estEntry: cost.fillable ? cost.estEntry : null,
-    totalCostUsd: cost.fillable ? cost.totalCostUsd : null,
-    impactBps: cost.fillable ? cost.impactBps : null,
-  }));
+    const perVenueAvailableUsd: Partial<Record<TradeVenue, number>> = {};
+    const standaloneCosts = eligible.map((v) => {
+      const c = evalVenueCost(v, side, sizeUsd, referenceMid, holdHours, evalOpts);
+      perVenueAvailableUsd[v.venue] = c.maxAvailableUsd;
+      const meetsColl = collateralUsd + 1e-9 >= v.minCollateralUsd;
+      const meetsNotional = sizeUsd + 1e-9 >= (v.minNotionalUsd ?? 0);
+      return { curve: v, cost: meetsColl && meetsNotional ? c : { ...c, fillable: false, totalCostUsd: Infinity } };
+    });
 
-  const fillableSingles = standaloneCosts.filter((s) => s.cost.fillable).sort((a, b) => a.cost.totalCostUsd - b.cost.totalCostUsd);
-  const bestSingle = fillableSingles[0] || null;
-  const worstSingle = fillableSingles[fillableSingles.length - 1] || null;
+    const totalAvailableUsd = Object.values(perVenueAvailableUsd).reduce((s, n) => s + (n || 0), 0);
+    const standaloneSummary = standaloneCosts.map(({ curve, cost }) => ({
+      venue: curve.venue,
+      fillable: cost.fillable,
+      maxAvailableUsd: cost.maxAvailableUsd,
+      estEntry: cost.fillable ? cost.estEntry : null,
+      totalCostUsd: cost.fillable ? cost.totalCostUsd : null,
+      impactBps: cost.fillable ? cost.impactBps : null,
+    }));
 
-  if (sizeUsd > totalAvailableUsd * 0.999) {
-    return {
-      ...empty(`Order exceeds combined 3-venue liquidity ($${Math.floor(totalAvailableUsd).toLocaleString("en-US")} available).`),
-      totalAvailableUsd,
-      perVenueAvailableUsd,
-      standalone: standaloneSummary,
-    };
-  }
+    const fillableSingles = standaloneCosts.filter((s) => s.cost.fillable).sort((a, b) => a.cost.totalCostUsd - b.cost.totalCostUsd);
+    const bestSingle = fillableSingles[0] || null;
+    const worstSingle = fillableSingles[fillableSingles.length - 1] || null;
 
-  // Stage 2: Enumerate all multi-venue subsets (size >= 2) and run discrete convex Water-Filling
-  let bestSplit: { legs: VenueLegCost[]; totalCostUsd: number } | null = null;
-  if (eligible.length >= 2) {
-    const subsets: VenueDepthInput[][] = [];
-    const n = eligible.length;
-    for (let mask = 1; mask < (1 << n); mask++) {
-      const sub: VenueDepthInput[] = [];
-      for (let i = 0; i < n; i++) if (mask & (1 << i)) sub.push(eligible[i]);
-      if (sub.length >= 2) subsets.push(sub);
-    }
-
-    for (const sub of subsets) {
-      const subCap = sub.reduce((s, v) => s + (perVenueAvailableUsd[v.venue] || 0), 0);
-      if (subCap < sizeUsd * 0.999) continue;
-
-      // Minimum dollar size each venue in this subset needs to satisfy its minCollateralUsd
-      const minSizes = sub.map((v) => v.minCollateralUsd * leverage);
-      const minSum = minSizes.reduce((s, x) => s + x, 0);
-      if (minSum > sizeUsd) continue;
-
-      // Seed each venue with its minimum required size (if within cap), then water-fill the rest
-      const alloc = sub.map((_, i) => minSizes[i]);
-      let badSeed = false;
-      for (let i = 0; i < sub.length; i++) {
-        if (alloc[i] > (perVenueAvailableUsd[sub[i].venue] || 0)) { badSeed = true; break; }
-      }
-      if (badSeed) continue;
-
-      const rem = sizeUsd - minSum;
-      const dq = rem / tranches;
-      if (dq > 1e-6) {
-        for (let t = 0; t < tranches; t++) {
-          const step = t === tranches - 1 ? sizeUsd - alloc.reduce((s, x) => s + x, 0) : dq;
-          if (step <= 1e-6) break;
-          let winIdx = -1;
-          let winMarginal = Infinity;
-          for (let i = 0; i < sub.length; i++) {
-            const cap = perVenueAvailableUsd[sub[i].venue] || 0;
-            if (alloc[i] + step > cap + 1e-6) continue;
-            const c0 = alloc[i] > 0 ? evalVenueCost(sub[i], side, alloc[i], referenceMid, holdHours).totalCostUsd : sub[i].fixedGasUsd;
-            const c1 = evalVenueCost(sub[i], side, alloc[i] + step, referenceMid, holdHours).totalCostUsd;
-            const marginal = c1 - c0;
-            if (marginal < winMarginal) {
-              winMarginal = marginal;
-              winIdx = i;
-            }
-          }
-          if (winIdx < 0) { badSeed = true; break; }
-          alloc[winIdx] += step;
-        }
-      }
-      if (badSeed) continue;
-
-      // Final exact evaluation of the subset allocation
-      const legCosts = sub.map((v, i) => evalVenueCost(v, side, alloc[i], referenceMid, holdHours));
-      if (legCosts.some((c) => !c.fillable)) continue;
-      const totalCostUsd = legCosts.reduce((s, c) => s + c.totalCostUsd, 0);
-      if (!bestSplit || totalCostUsd < bestSplit.totalCostUsd) {
-        bestSplit = { legs: legCosts, totalCostUsd };
-      }
-    }
-  }
-
-  // Stage 3: Anti-Split Hysteresis Guard
-  let chosenLegs: VenueLegCost[] = [];
-  let isSplit = false;
-  let forcedSplit = false;
-
-  if (!bestSingle) {
-    if (!bestSplit) {
+    if (sizeUsd > totalAvailableUsd * 0.999) {
       return {
-        ...empty("Minimum collateral or depth constraints prevented a valid route."),
+        ...empty(
+          limitPrice && !restingLimit
+            ? "Immediate depth inside limit price is insufficient."
+            : `Order exceeds combined 3-venue liquidity ($${Math.floor(totalAvailableUsd).toLocaleString("en-US")} available).`,
+        ),
         totalAvailableUsd,
         perVenueAvailableUsd,
         standalone: standaloneSummary,
       };
     }
-    chosenLegs = bestSplit.legs;
-    isSplit = true;
-    forcedSplit = true;
-  } else if (bestSplit) {
-    const saveUsd = bestSingle.cost.totalCostUsd - bestSplit.totalCostUsd;
-    const saveBps = (saveUsd / sizeUsd) * 10_000;
-    // Retail guard: require >= $1.50 AND >= 3 bps; Whale tier (>= $15 net savings): allow >= 1.5 bps to capture real top-of-book & GMX skew rebates
-    const meetsThreshold = (saveUsd >= minUsd && saveBps >= minBps) || (saveUsd >= 15 && saveBps >= Math.min(minBps, 1.5));
-    if (meetsThreshold) {
+
+    // Stage 2: Enumerate multi-venue subsets (skip on resting limit orders so resting order stays cleanly manageable as 1 order)
+    let bestSplit: { legs: VenueLegCost[]; totalCostUsd: number } | null = null;
+    if (!restingLimit && eligible.length >= 2) {
+      const subsets: VenueDepthInput[][] = [];
+      const n = eligible.length;
+      for (let mask = 1; mask < (1 << n); mask++) {
+        const sub: VenueDepthInput[] = [];
+        for (let i = 0; i < n; i++) if (mask & (1 << i)) sub.push(eligible[i]);
+        if (sub.length >= 2) subsets.push(sub);
+      }
+
+      for (const sub of subsets) {
+        const subCap = sub.reduce((s, v) => s + (perVenueAvailableUsd[v.venue] || 0), 0);
+        if (subCap < sizeUsd * 0.999) continue;
+
+        const minSizes = sub.map((v) => Math.max(v.minCollateralUsd * leverage, v.minNotionalUsd ?? 0));
+        const minSum = minSizes.reduce((s, x) => s + x, 0);
+        if (minSum > sizeUsd) continue;
+
+        const alloc = sub.map((_, i) => minSizes[i]);
+        let badSeed = false;
+        for (let i = 0; i < sub.length; i++) {
+          if (alloc[i] > (perVenueAvailableUsd[sub[i].venue] || 0)) { badSeed = true; break; }
+        }
+        if (badSeed) continue;
+
+        const rem = sizeUsd - minSum;
+        const dq = rem / tranches;
+        if (dq > 1e-6) {
+          for (let t = 0; t < tranches; t++) {
+            const step = t === tranches - 1 ? sizeUsd - alloc.reduce((s, x) => s + x, 0) : dq;
+            if (step <= 1e-6) break;
+            let winIdx = -1;
+            let winMarginal = Infinity;
+            for (let i = 0; i < sub.length; i++) {
+              const cap = perVenueAvailableUsd[sub[i].venue] || 0;
+              if (alloc[i] + step > cap + 1e-6) continue;
+              const c0 = alloc[i] > 0 ? evalVenueCost(sub[i], side, alloc[i], referenceMid, holdHours, evalOpts).totalCostUsd : sub[i].fixedGasUsd;
+              const c1 = evalVenueCost(sub[i], side, alloc[i] + step, referenceMid, holdHours, evalOpts).totalCostUsd;
+              const marginal = c1 - c0;
+              if (marginal < winMarginal) {
+                winMarginal = marginal;
+                winIdx = i;
+              }
+            }
+            if (winIdx < 0) { badSeed = true; break; }
+            alloc[winIdx] += step;
+          }
+        }
+        if (badSeed) continue;
+
+        const legCosts = sub.map((v, i) => evalVenueCost(v, side, alloc[i], referenceMid, holdHours, evalOpts));
+        if (legCosts.some((c) => !c.fillable)) continue;
+        const totalCostUsd = legCosts.reduce((s, c) => s + c.totalCostUsd, 0);
+        if (!bestSplit || totalCostUsd < bestSplit.totalCostUsd) {
+          bestSplit = { legs: legCosts, totalCostUsd };
+        }
+      }
+    }
+
+    // Stage 3: Anti-Split Hysteresis Guard
+    let chosenLegs: VenueLegCost[] = [];
+    let isSplit = false;
+    let forcedSplit = false;
+
+    if (!bestSingle) {
+      if (!bestSplit) {
+        return {
+          ...empty("Minimum collateral or depth constraints prevented a valid route."),
+          totalAvailableUsd,
+          perVenueAvailableUsd,
+          standalone: standaloneSummary,
+        };
+      }
       chosenLegs = bestSplit.legs;
       isSplit = true;
+      forcedSplit = true;
+    } else if (bestSplit) {
+      const saveUsd = bestSingle.cost.totalCostUsd - bestSplit.totalCostUsd;
+      const saveBps = (saveUsd / sizeUsd) * 10_000;
+      const meetsThreshold = (saveUsd >= minUsd && saveBps >= minBps) || (saveUsd >= 15 && saveBps >= Math.min(minBps, 1.5));
+      if (meetsThreshold) {
+        chosenLegs = bestSplit.legs;
+        isSplit = true;
+      } else {
+        chosenLegs = [bestSingle.cost];
+        isSplit = false;
+      }
     } else {
       chosenLegs = [bestSingle.cost];
       isSplit = false;
     }
-  } else {
-    chosenLegs = [bestSingle.cost];
-    isSplit = false;
+
+    chosenLegs.sort((a, b) => b.sizeUsd - a.sizeUsd || (a.synchronous ? -1 : 1));
+
+    const legs: VirtualAmmLeg[] = chosenLegs.map((c) => ({
+      venue: c.venue,
+      marketId: c.marketId,
+      share: c.sizeUsd / sizeUsd,
+      sizeUsd: c.sizeUsd,
+      collateralUsd: c.sizeUsd / leverage,
+      estEntry: c.estEntry,
+      impactBps: c.impactBps,
+      feeUsd: c.feeUsd,
+      carryUsd: c.carryUsd,
+      fixedGasUsd: c.fixedGasUsd,
+      totalCostUsd: c.totalCostUsd,
+      synchronous: c.synchronous,
+      hasRebate: c.hasRebate,
+    }));
+
+    const baseQty = legs.reduce((s, l) => s + (l.estEntry > 0 ? l.sizeUsd / l.estEntry : 0), 0);
+    const blendedEntry = baseQty > 0 ? sizeUsd / baseQty : (limitPrice || referenceMid);
+    const totalCostUsd = legs.reduce((s, l) => s + l.totalCostUsd, 0);
+    const totalFeeUsd = legs.reduce((s, l) => s + l.feeUsd, 0);
+    const totalCarryUsd = legs.reduce((s, l) => s + l.carryUsd, 0);
+    const totalFixedGasUsd = legs.reduce((s, l) => s + l.fixedGasUsd, 0);
+
+    const savingsVsBestSingleUsd = bestSingle ? Math.max(0, bestSingle.cost.totalCostUsd - totalCostUsd) : 0;
+    const savingsVsBestSingleBps = sizeUsd > 0 ? (savingsVsBestSingleUsd / sizeUsd) * 10_000 : 0;
+    const savingsVsWorstSingleUsd = worstSingle ? Math.max(0, worstSingle.cost.totalCostUsd - totalCostUsd) : 0;
+    const savingsVsWorstSingleBps = sizeUsd > 0 ? (savingsVsWorstSingleUsd / sizeUsd) * 10_000 : 0;
+
+    const executionMode: VirtualAmmQuote["executionMode"] =
+      legs.length > 1 ? "atomic-bundle" : legs[0].synchronous ? "single-sync" : "single-keeper";
+
+    return {
+      ok: true,
+      symbol,
+      side,
+      orderType,
+      limitPrice,
+      isRestingLimit: restingLimit,
+      sizeUsd,
+      collateralUsd,
+      leverage,
+      holdHours,
+      referenceMid,
+      legs,
+      isSplit,
+      forcedSplit,
+      blendedEntry,
+      bestSingleVenue: bestSingle?.curve.venue ?? null,
+      bestSingleEntry: bestSingle?.cost.estEntry ?? null,
+      bestSingleCostUsd: bestSingle?.cost.totalCostUsd ?? null,
+      worstSingleVenue: worstSingle?.curve.venue ?? null,
+      worstSingleEntry: worstSingle?.cost.estEntry ?? null,
+      savingsVsBestSingleUsd,
+      savingsVsBestSingleBps,
+      savingsVsWorstSingleUsd,
+      savingsVsWorstSingleBps,
+      totalCostUsd,
+      totalFeeUsd,
+      totalCarryUsd,
+      totalFixedGasUsd,
+      totalAvailableUsd,
+      perVenueAvailableUsd,
+      executionMode,
+      standalone: standaloneSummary,
+    };
+  };
+
+  if (orderType === "limit" && limitPrice) {
+    const immediate = runPass(false);
+    if (immediate.ok) return immediate;
+    return runPass(true);
   }
 
-  // Sort legs largest share first (Phoenix sync first on tie)
-  chosenLegs.sort((a, b) => b.sizeUsd - a.sizeUsd || (a.synchronous ? -1 : 1));
-
-  const legs: VirtualAmmLeg[] = chosenLegs.map((c) => ({
-    venue: c.venue,
-    marketId: c.marketId,
-    share: c.sizeUsd / sizeUsd,
-    sizeUsd: c.sizeUsd,
-    collateralUsd: c.sizeUsd / leverage,
-    estEntry: c.estEntry,
-    impactBps: c.impactBps,
-    feeUsd: c.feeUsd,
-    carryUsd: c.carryUsd,
-    fixedGasUsd: c.fixedGasUsd,
-    totalCostUsd: c.totalCostUsd,
-    synchronous: c.synchronous,
-    hasRebate: c.hasRebate,
-  }));
-
-  // Harmonic blended entry price
-  const baseQty = legs.reduce((s, l) => s + (l.estEntry > 0 ? l.sizeUsd / l.estEntry : 0), 0);
-  const blendedEntry = baseQty > 0 ? sizeUsd / baseQty : referenceMid;
-  const totalCostUsd = legs.reduce((s, l) => s + l.totalCostUsd, 0);
-  const totalFeeUsd = legs.reduce((s, l) => s + l.feeUsd, 0);
-  const totalCarryUsd = legs.reduce((s, l) => s + l.carryUsd, 0);
-  const totalFixedGasUsd = legs.reduce((s, l) => s + l.fixedGasUsd, 0);
-
-  const savingsVsBestSingleUsd = bestSingle ? Math.max(0, bestSingle.cost.totalCostUsd - totalCostUsd) : 0;
-  const savingsVsBestSingleBps = sizeUsd > 0 ? (savingsVsBestSingleUsd / sizeUsd) * 10_000 : 0;
-  const savingsVsWorstSingleUsd = worstSingle ? Math.max(0, worstSingle.cost.totalCostUsd - totalCostUsd) : 0;
-  const savingsVsWorstSingleBps = sizeUsd > 0 ? (savingsVsWorstSingleUsd / sizeUsd) * 10_000 : 0;
-
-  const executionMode: VirtualAmmQuote["executionMode"] =
-    legs.length > 1 ? "atomic-bundle" : legs[0].synchronous ? "single-sync" : "single-keeper";
-
-  return {
-    ok: true,
-    symbol,
-    side,
-    sizeUsd,
-    collateralUsd,
-    leverage,
-    holdHours,
-    referenceMid,
-    legs,
-    isSplit,
-    forcedSplit,
-    blendedEntry,
-    bestSingleVenue: bestSingle?.curve.venue ?? null,
-    bestSingleEntry: bestSingle?.cost.estEntry ?? null,
-    bestSingleCostUsd: bestSingle?.cost.totalCostUsd ?? null,
-    worstSingleVenue: worstSingle?.curve.venue ?? null,
-    worstSingleEntry: worstSingle?.cost.estEntry ?? null,
-    savingsVsBestSingleUsd,
-    savingsVsBestSingleBps,
-    savingsVsWorstSingleUsd,
-    savingsVsWorstSingleBps,
-    totalCostUsd,
-    totalFeeUsd,
-    totalCarryUsd,
-    totalFixedGasUsd,
-    totalAvailableUsd,
-    perVenueAvailableUsd,
-    executionMode,
-    standalone: standaloneSummary,
-  };
+  return runPass(false);
 }
 
 function computeReferenceMid(venues: VenueDepthInput[]): number {
@@ -732,6 +825,8 @@ export interface BundleAuditInput {
   opening: boolean;
   requestedSizeUsd: number;
   slippageBps: number;
+  /** Optional explicit user limit price so marketable limits bounded by `limitPrice` pass worst-price check */
+  limitPrice?: number;
   legs: AuditLegInput[];
   jitoTipLamports?: number;
   /** Optional override for SOL price in USD to compute dynamic notional drain ceiling (default: 100) */
@@ -898,10 +993,12 @@ export function auditVirtualAmmBundle(input: BundleAuditInput): BundleAuditResul
       : `Wallet SOL transfer ${(totalSolTransferLamports / 1e9).toFixed(5)} SOL exceeds safety cap ${(dynamicCapLamports / 1e9).toFixed(5)} SOL`,
   });
 
-  // 4. Notional conservation (±3% tolerance for lot rounding & fee adjustment)
+  // 4. Notional conservation (±3.5% tolerance, or ±$0.25 cent-rounding cushion on sub-$8 micro orders)
   const builtNotional = input.legs.reduce((s, l) => s + (Number.isFinite(l.sizeUsd) ? l.sizeUsd : 0), 0);
-  const diffRatio = input.requestedSizeUsd > 0 ? Math.abs(builtNotional - input.requestedSizeUsd) / input.requestedSizeUsd : 1;
-  const notionalOk = input.legs.length > 0 && builtNotional > 0 && diffRatio <= 0.035;
+  const absDelta = Math.abs(builtNotional - input.requestedSizeUsd);
+  const diffRatio = input.requestedSizeUsd > 0 ? absDelta / input.requestedSizeUsd : 1;
+  const microOk = input.requestedSizeUsd > 0 && input.requestedSizeUsd < 8 && absDelta <= 0.25 && diffRatio <= 0.25;
+  const notionalOk = input.legs.length > 0 && builtNotional > 0 && (diffRatio <= 0.035 || microOk);
   checks.push({
     id: "notional_conservation",
     pass: notionalOk,
@@ -940,12 +1037,18 @@ export function auditVirtualAmmBundle(input: BundleAuditInput): BundleAuditResul
       : `Bundle bounds violated (legs=${input.legs.length}, oversized=${oversized}, tip=${tip})`,
   });
 
-  // 7. Worst-price slippage bound (+30 bps bounded keeper cushion max)
+  // 7. Worst-price slippage bound (+30 bps bounded keeper cushion max, or explicit user limitPrice bound)
   const maxAllowedBps = Math.max(10, Math.min(1000, input.slippageBps)) + 30;
   const slipBad: string[] = [];
   const buying = (input.side === "long") === input.opening;
   input.legs.forEach((l, i) => {
     if (l.entryPrice && l.entryPrice > 0 && l.worstPrice && l.worstPrice > 0) {
+      if (input.limitPrice && input.limitPrice > 0) {
+        const withinExplicitLimit = buying
+          ? l.worstPrice <= input.limitPrice * (1 + maxAllowedBps / 10_000)
+          : l.worstPrice >= input.limitPrice * (1 - maxAllowedBps / 10_000);
+        if (withinExplicitLimit) return;
+      }
       const slipBps = buying
         ? ((l.worstPrice / l.entryPrice) - 1) * 10_000
         : (1 - (l.worstPrice / l.entryPrice)) * 10_000;

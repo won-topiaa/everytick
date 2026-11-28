@@ -64,9 +64,10 @@ async function triggersFor(subs: ChainSub[], addressOf: (sub: number) => string)
   const out = new Map<number, ChainTrigger[]>();
   const asks: { sub: number; kind: "collection" | "stops"; address: Promise<string> }[] = [];
   for (const s of subs) {
+    if (!s.positions.length) continue;
     const held = s.positions.filter((p) => Number(p.baseLots) !== 0);
-    if (!held.length) continue;
     const trader = addressOf(s.sub);
+    // Read conditional-order collection whenever the subaccount has any market entry (including unfilled limit orders with attached TP/SL)
     asks.push({ sub: s.sub, kind: "collection", address: derive("c:" + trader, () => getPhoenixConditionalOrdersAddress({ traderAccount: trader as never })) });
     for (const p of held) asks.push({ sub: s.sub, kind: "stops", address: derive("s:" + trader + ":" + p.assetId, () => getPhoenixStopLossAddress({ traderAccount: trader as never, assetId: BigInt(p.assetId) })) });
   }

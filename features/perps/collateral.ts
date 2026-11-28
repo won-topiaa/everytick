@@ -5,7 +5,7 @@
 import type { Transaction } from "@solana/web3.js";
 import { prepare, signAndSend } from "@/features/perps/orders";
 import { usd } from "@/lib/format";
-import { sayWhy } from "@/lib/saywhy";
+import { cancelled, sayWhy } from "@/lib/saywhy";
 import { parseAmount } from "@/lib/amount";
 import { playSound } from "@/lib/sound";
 
@@ -21,29 +21,95 @@ async function accountExists(authority: string) {
 type Registration = {
   authority: string;
   signTransaction: (tx: Transaction) => Promise<Transaction>;
+  signRaw?: (raw: Uint8Array) => Promise<Uint8Array>;
   sendRaw: (raw: Uint8Array) => Promise<string>;
   say: (title: string, body?: string) => void;
+  autoFuelForRent?: (neededSol: number) => Promise<boolean>;
 };
+
+async function runBuiltInRentFuel(authority: string, signRaw: (raw: Uint8Array) => Promise<Uint8Array>, sendRaw: (raw: Uint8Array) => Promise<string>, say: (title: string, body?: string) => void): Promise<boolean> {
+  try {
+    const stRes = await fetch("/api/swap/txf?wallet=" + encodeURIComponent(authority), { cache: "no-store" });
+    if (!stRes.ok) return false;
+    const st = (await stRes.json()) as { walletSol?: number; walletUsdc?: number };
+    if ((st.walletUsdc ?? 0) < 2.5) return false;
+    const usdcAmount = Math.min(8, Math.max(2.5, Math.ceil(Math.max(0.01, 0.032 - (st.walletSol ?? 0)) * 115 * 10) / 10));
+    if ((st.walletUsdc ?? 0) < usdcAmount) return false;
+    say("Auto-fueling SOL for Margin activation", `Converting $${usdcAmount.toFixed(2)} USDC → SOL (0% fee, refundable rent)…`);
+    const r = await fetch("/api/swap/txf", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ wallet: authority, usdcAmount }),
+    });
+    const j = (await r.json().catch(() => null)) as { ok?: boolean; tx?: string; sponsored?: boolean } | null;
+    if (!r.ok || !j?.ok || !j.tx) return false;
+    const { VersionedTransaction } = await import("@solana/web3.js");
+    const raw = Uint8Array.from(atob(j.tx), (c) => c.charCodeAt(0));
+    const decoded = VersionedTransaction.deserialize(raw);
+    const signedWire = await signRaw(raw);
+    const signedTx = VersionedTransaction.deserialize(signedWire);
+    if (j.sponsored && signedTx.signatures[0] && signedTx.signatures[0].every((b) => b === 0)) {
+      signedTx.signatures[0] = decoded.signatures[0];
+    }
+    await sendRaw(signedTx.serialize());
+    await new Promise((ok) => setTimeout(ok, 1800));
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export async function ensurePhoenixAccount(o: Registration) {
   const { authority } = o;
   if (!(await accountExists(authority))) {
     o.say("Activating Margin account", "Approve once in your wallet to enable margin trading.");
-    const reg = await prepare({ kind: "register", authority });
-    if (!reg.ok || !reg.tx) { o.say(sayWhy(reg.message, "Could not activate Margin account.")); return false; }
-    const signature = await signAndSend({
-      tx: reg.tx,
-      signTransaction: o.signTransaction,
-      sendRaw: o.sendRaw,
-      cosign: async (signed) => prepare({ kind: "submit-account", authority, tx: signed }),
-    });
-    let registered = false;
-    for (const delay of [500, 1000, 2000, 3500, 5000]) {
-      await new Promise((resolve) => setTimeout(resolve, delay));
-      if (await accountExists(authority).catch(() => false)) { registered = true; break; }
+    let reg = await prepare({ kind: "register", authority });
+    if (reg.already) {
+      if (typeof window !== "undefined") window.dispatchEvent(new Event("et-account"));
+      return true;
     }
-    if (!registered) {
-      o.say("Margin activation pending", "Try again in a moment." + (signature !== "sent" ? " Tx: " + signature : ""));
+    if ((!reg.ok || !reg.tx) && reg.code === "low-sol-register") {
+      const fueled = o.autoFuelForRent
+        ? await o.autoFuelForRent(0.032)
+        : o.signRaw
+          ? await runBuiltInRentFuel(authority, o.signRaw, o.sendRaw, o.say)
+          : false;
+      if (fueled) {
+        reg = await prepare({ kind: "register", authority });
+        if (reg.already) {
+          if (typeof window !== "undefined") window.dispatchEvent(new Event("et-account"));
+          return true;
+        }
+      }
+    }
+    if (!reg.ok || !reg.tx) { o.say(sayWhy(reg.message, "Could not activate Margin account.")); return false; }
+    try {
+      const signature = await signAndSend({
+        tx: reg.tx,
+        signTransaction: o.signTransaction,
+        sendRaw: o.sendRaw,
+        cosign: async (signed) => prepare({ kind: "submit-account", authority, tx: signed }),
+      });
+      let registered = false;
+      for (const delay of [350, 700, 1200, 2000, 3200, 4500]) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        if (await accountExists(authority).catch(() => false)) { registered = true; break; }
+      }
+      if (!registered) {
+        o.say("Margin activation pending", "Try again in a moment." + (signature !== "sent" ? " Tx: " + signature : ""));
+        return false;
+      }
+      if (typeof window !== "undefined") window.dispatchEvent(new Event("et-account"));
+    } catch (e) {
+      if (cancelled(e)) {
+        o.say("Cancelled in your wallet.");
+        return false;
+      }
+      if (await accountExists(authority).catch(() => false)) {
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("et-account"));
+        return true;
+      }
+      o.say(sayWhy(e, "Could not activate Margin account."));
       return false;
     }
   }
@@ -58,6 +124,7 @@ export async function moveCollateral(o: {
   authority: string;
   balance: number | null;
   signTransaction: (tx: Transaction) => Promise<Transaction>;
+  signRaw?: (raw: Uint8Array) => Promise<Uint8Array>;
   sendRaw: (raw: Uint8Array) => Promise<string>;
   say: (title: string, body?: string) => void;
   silentToast?: boolean;

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  base58, decodeGmxTokenMap, fromGmxUnitPrice, fromGmxUsd, gmxMarketName, gmxUnitPrice, gmxUsd, parseGmxName, pickGmxPools, readGmxBuilderFactor, readGmxPosition,
+  base58, decodeGmxTokenMap, fromGmxUnitPrice, fromGmxUsd, gmxMarketName, gmxUnitPrice, gmxUsd, parseGmxName, pickGmxPools, readGmxBuilderFactor, readGmxOrder, readGmxPosition,
   refuseBuiltTx, refuseOpen, roughLiq, worstPrice, type GmxPool,
 } from "./venuetrade.ts";
 
@@ -36,6 +36,11 @@ test("an open request is refused before any venue sees it", () => {
   assert.match(refuseOpen({ ...ok, leverage: 0.5 }, m, 20)!, /1×/);
   assert.match(refuseOpen({ ...ok, slippageBps: 5000 }, m, 20)!, /Slippage/);
   assert.match(refuseOpen({ ...ok, amount: 5 }, m, 5)!, /\$10/);
+  assert.match(refuseOpen({ ...ok, orderType: "limit" }, m, 20)!, /limit price/i);
+  assert.equal(refuseOpen({ ...ok, orderType: "limit", limitPrice: 95 }, m, 20), null);
+  const microGmx = { maxLeverage: 50, minCollateralUsd: 0.1, pay: ["USDC" as const] };
+  assert.equal(refuseOpen({ ...ok, amount: 0.1 }, microGmx, 0.1), null);
+  assert.match(refuseOpen({ ...ok, amount: 0.05 }, microGmx, 0.05)!, /\$0\.10/);
 });
 
 test("GMX dollars and unit prices round-trip", () => {
@@ -119,4 +124,60 @@ test("GMX builder factors: 1 bp is 1e16 at 20 decimals, both ways", async () => 
   assert.equal(gmxFactorOfBps(0), 0n);
   assert.equal(bpsOfGmxFactor(20_000_000_000_000_000n), 2);
   assert.equal(bpsOfGmxFactor(gmxFactorOfBps(0.5)), 0.5);
+});
+
+test("readGmxOrder decodes resting LimitIncrease and StopLossDecrease orders and ignores market orders", () => {
+  const buf = new Uint8Array(2472);
+  buf.fill(3, 88, 120);   // owner
+  buf.fill(4, 528, 560);  // marketToken
+  buf.fill(5, 560, 592);  // initialCollateralToken (set on Increase orders, 0s on Decrease orders)
+  buf.fill(7, 688, 720);  // longToken
+  buf.fill(8, 752, 784);  // shortToken
+  buf[2104] = 6;          // LimitIncrease (GMX OrderKind = 6)
+  buf[2105] = 0;          // Long (0 = Long, 1 = Short)
+  buf[2106] = 1;          // shouldUnwrapNativeToken
+  buf.fill(5, 2112, 2144); // collateralToken
+  const writeU128 = (b: Uint8Array, off: number, val: bigint) => {
+    let cur = val;
+    for (let i = 0; i < 16; i++) {
+      b[off + i] = Number(cur & 0xffn);
+      cur >>= 8n;
+    }
+  };
+  writeU128(buf, 2184, gmxUsd(2.5));              // $2.50 micro limit order!
+  writeU128(buf, 2216, gmxUnitPrice(58_000, 8));  // trigger $58,000 BTC
+  writeU128(buf, 2232, gmxUnitPrice(58_290, 8));  // acceptable $58,290
+
+  const parsed = readGmxOrder(buf)!;
+  assert.ok(parsed);
+  assert.equal(parsed.owner, base58(new Uint8Array(32).fill(3)));
+  assert.equal(parsed.receiver, base58(new Uint8Array(32).fill(3)));
+  assert.equal(parsed.rentReceiver, base58(new Uint8Array(32).fill(3)));
+  assert.equal(parsed.marketToken, base58(new Uint8Array(32).fill(4)));
+  assert.equal(parsed.initialCollateralToken, base58(new Uint8Array(32).fill(5)));
+  assert.equal(parsed.finalOutputToken, undefined);
+  assert.equal(parsed.longToken, base58(new Uint8Array(32).fill(7)));
+  assert.equal(parsed.shortToken, base58(new Uint8Array(32).fill(8)));
+  assert.equal(parsed.shouldUnwrapNativeToken, true);
+  assert.equal(parsed.side, "long");
+  assert.equal(parsed.kind, "limit");
+  assert.equal(fromGmxUsd(parsed.sizeUsd), 2.5);
+  assert.ok(Math.abs(fromGmxUnitPrice(parsed.triggerPrice, 8) - 58_000) < 1e-4);
+
+  // StopLossDecrease Short (actionKind = 8, sideByte = 1, initialCollateralToken = None, finalOutputToken = 6)
+  buf.fill(0, 560, 592);
+  buf.fill(6, 624, 656);
+  buf[2104] = 8;
+  buf[2105] = 1;
+  buf[2106] = 0;
+  const stopOrd = readGmxOrder(buf)!;
+  assert.equal(stopOrd.side, "short");
+  assert.equal(stopOrd.kind, "stop");
+  assert.equal(stopOrd.initialCollateralToken, undefined);
+  assert.equal(stopOrd.finalOutputToken, base58(new Uint8Array(32).fill(6)));
+  assert.equal(stopOrd.shouldUnwrapNativeToken, false);
+
+  // Market order (triggerPrice === 0n) returns null so transient keeper orders don't clutter resting orders
+  writeU128(buf, 2216, 0n);
+  assert.equal(readGmxOrder(buf), null);
 });
