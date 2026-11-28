@@ -24,7 +24,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
   const closed = alphaRefuse(req);
   if (closed) return closed;
   const { action } = await ctx.params;
-  if (!allow("txo:" + clientIp(req), 1, 1, 12)) return no("Too many requests. Wait a moment.", 429);
+  if (!allow("txo:" + clientIp(req), 1, 3, 24)) return no("Too many requests. Wait a moment.", 429);
   let b: Record<string, unknown>;
   try { b = await req.json(); } catch { return no("bad json"); }
   try {

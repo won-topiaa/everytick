@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SOL_MINT, atMarket, levelAt, listed, plainPrice, cleanCraft, cleanCreate, intentWords, kindOf, limitIntent, limitProblem, orderFrom, receiveAtLevel, sessionFrom, sessionState, stateWords } from "./limit.ts";
+import { SOL_MINT, USDC_MINT, atMarket, levelAt, listed, plainPrice, cleanCraft, cleanCreate, intentWords, kindOf, limitIntent, limitProblem, orderFrom, receiveAtLevel, sessionFrom, sessionState, stateWords } from "./limit.ts";
 
 const TOK = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", W = "3xdWc8XWw7jhn95yinAuBYKN4XAzFkqKQtWGca179HNS";
 
@@ -117,4 +117,55 @@ test("the field opens on the price now, rounded: that is not 'above the market'"
   assert.equal(limitIntent("buy", TOK, SOL_MINT, 1.0002, 1).kind, "buy_below");     // a hair over, from rounding
   assert.equal(limitIntent("sell", TOK, SOL_MINT, 0.9998, 1).kind, "take_profit");
   assert.match(intentWords("buy_below", "BONK", "$1", true), /would fill right away/);
+});
+
+test("USDC-quoted spot limit orders check USDC balance directly and price without needing SOL USD", () => {
+  assert.deepEqual(limitIntent("buy", TOK, USDC_MINT, 0.9, 1), {
+    inputMint: USDC_MINT,
+    outputMint: TOK,
+    triggerMint: TOK,
+    triggerCondition: "below",
+    kind: "buy_below",
+  });
+  assert.deepEqual(limitIntent("sell", TOK, USDC_MINT, 1.25, 1), {
+    inputMint: TOK,
+    outputMint: USDC_MINT,
+    triggerMint: TOK,
+    triggerCondition: "above",
+    kind: "take_profit",
+  });
+
+  // Trader with 100 USDC and 0.02 SOL for gas can place a $50 USDC limit buy without needing 0.35 SOL
+  assert.equal(
+    limitProblem({
+      side: "buy",
+      amount: 50,
+      priceUsd: 2,
+      marketUsd: 2.5,
+      inputUsd: 50,
+      solBalance: 0.02,
+      usdcBalance: 100,
+      tokenBalance: 0,
+      quoteAsset: "USDC",
+    }),
+    null,
+  );
+  assert.match(
+    limitProblem({
+      side: "buy",
+      amount: 150,
+      priceUsd: 2,
+      marketUsd: 2.5,
+      inputUsd: 150,
+      solBalance: 0.02,
+      usdcBalance: 100,
+      tokenBalance: 0,
+      quoteAsset: "USDC",
+    })!,
+    /Not enough USDC/,
+  );
+
+  // receiveAtLevel works for USDC even when solUsd is null
+  assert.equal(receiveAtLevel("buy", 50, 2, null, "USDC"), 25);
+  assert.equal(receiveAtLevel("sell", 25, 2, null, "USDC"), 50);
 });

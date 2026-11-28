@@ -28,7 +28,7 @@ export async function signFunded(
   const original = decoded.message.serialize(), returned = signed.message.serialize();
   const identical = original.length === returned.length && original.every((byte, i) => byte === returned[i]);
   if (!identical) {
-    if (sponsor) throw Error("The wallet modified a gas-sponsored transaction. Try again.");
+    if (sponsor) throw Object.assign(new Error("The wallet modified a gas-sponsored transaction. Try again."), { code: "sponsored-mutated" });
     // Wallets (Phantom, Backpack, Solflare) routinely adjust ComputeBudget or append Lighthouse guard instructions.
     const retKeys = signed.message.staticAccountKeys.map(k => k.toBase58());
     if (retKeys[0] !== owner) throw Error("The wallet returned a different transaction.");

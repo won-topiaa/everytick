@@ -16,6 +16,8 @@
  * placed, what the server lets through, and how an order reads on screen.
  */
 export const SOL_MINT = "So11111111111111111111111111111111111111112";
+export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+export type LimitQuoteAsset = "SOL" | "USDC";
 export const MIN_USD = 10;
 /** SOL kept back for the deposit's own fee and the accounts it opens */
 export const SOL_RESERVE = 0.006;
@@ -63,20 +65,41 @@ export function intentWords(kind: LimitKind, symbol: string, price: string, now 
 }
 
 /** Why this order cannot be placed, or null. `inputUsd`: what is being sold, in dollars, as well as we know it. */
-export function limitProblem(o: { side: LimitSide; amount: number; priceUsd: number; marketUsd: number | null; inputUsd: number | null; solBalance: number | null; tokenBalance: number | null }): string | null {
+export function limitProblem(o: {
+  side: LimitSide;
+  amount: number;
+  priceUsd: number;
+  marketUsd: number | null;
+  inputUsd: number | null;
+  solBalance: number | null;
+  tokenBalance: number | null;
+  quoteAsset?: LimitQuoteAsset;
+  usdcBalance?: number | null;
+}): string | null {
+  const quote = o.quoteAsset ?? "SOL";
   if (!(o.priceUsd > 0) || !Number.isFinite(o.priceUsd)) return "Set the price to trade at.";
-  if (!(o.amount > 0)) return o.side === "buy" ? "Set how much SOL to spend." : "Nothing to sell.";
+  if (!(o.amount > 0)) return o.side === "buy" ? `Set how much ${quote} to spend.` : "Nothing to sell.";
   if (!o.marketUsd || !(o.marketUsd > 0)) return "Waiting for the price now.";
   if (o.inputUsd != null && o.inputUsd < MIN_USD) return `The least a limit order can be is $${MIN_USD}.`;
-  if (o.side === "buy" && o.solBalance != null && o.amount > o.solBalance - SOL_RESERVE) return "Not enough SOL (a little is kept for the fee).";
+  if (o.side === "buy") {
+    if (quote === "USDC") {
+      if (o.usdcBalance != null && o.amount > o.usdcBalance + 1e-6) return "Not enough USDC in your wallet.";
+    } else if (o.solBalance != null && o.amount > o.solBalance - SOL_RESERVE) {
+      return "Not enough SOL (a little is kept for the fee).";
+    }
+  }
   if (o.side === "sell" && o.tokenBalance != null && o.amount > o.tokenBalance) return "More than the wallet holds.";
   if (o.solBalance != null && o.solBalance < 0.003) return "The wallet needs a little SOL for the fee.";
   return null;
 }
 
-/** About what the order gives when it fills at its level: tokens for a buy, SOL for a sale. Null without SOL's price. */
-export function receiveAtLevel(side: LimitSide, amount: number, priceUsd: number, solUsd: number | null): number | null {
-  if (!solUsd || !(solUsd > 0) || !(priceUsd > 0) || !(amount > 0)) return null;
+/** About what the order gives when it fills at its level: tokens for a buy, SOL or USDC for a sale. */
+export function receiveAtLevel(side: LimitSide, amount: number, priceUsd: number, solUsd: number | null, quoteAsset: LimitQuoteAsset = "SOL"): number | null {
+  if (!(priceUsd > 0) || !(amount > 0)) return null;
+  if (quoteAsset === "USDC") {
+    return side === "buy" ? amount / priceUsd : amount * priceUsd;
+  }
+  if (!solUsd || !(solUsd > 0)) return null;
   return side === "buy" ? (amount * solUsd) / priceUsd : (amount * priceUsd) / solUsd;
 }
 
