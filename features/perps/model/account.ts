@@ -23,7 +23,7 @@ export interface Pos {
 }
 export interface Resting {
   symbol: string; side: string; price: number; size: number; filled: number; id: string; sequence: string; sub: number;
-  tp?: number | null; sl?: number | null;
+  tp?: number | null; sl?: number | null; intentKind?: "limit" | "stop";
 }
 export interface CollateralAsset {
   symbol: string; amount: number; usd: number | null; isolated?: boolean;

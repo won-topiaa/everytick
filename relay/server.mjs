@@ -106,13 +106,15 @@ async function walletLamportsCached(wallet) {
   } catch { return Number.POSITIVE_INFINITY; }
 }
 
-async function pickSponsor(authority, kind, feePayer, ixs, gasless) {
-  if (!sponsorKp || gasless === false || feePayer !== authority || !SPONSORABLE_KINDS.has(kind)) return null;
+async function pickSponsor(authority, kind, feePayer, ixs, gasless, positionAuthority) {
+  const allowedPayer = feePayer === authority || (Boolean(positionAuthority) && feePayer === positionAuthority);
+  if (!sponsorKp || gasless === false || !allowedPayer || !SPONSORABLE_KINDS.has(kind)) return null;
   if (!isRelaySponsorSafe(ixs, sponsorKp.publicKey)) return null;
   if (!sponsorCanSpend(authority, SPONSOR_EST_GAS)) return null;
-  const [sBal, wBal] = await Promise.all([sponsorBalance(), gasless === true ? Promise.resolve(0) : walletLamportsCached(authority)]);
+  const threshold = feePayer === authority ? SPONSOR_WALLET_LOW_SOL : 1_200_000;
+  const [sBal, wBal] = await Promise.all([sponsorBalance(), gasless === true ? Promise.resolve(0) : walletLamportsCached(feePayer)]);
   if (sBal < SPONSOR_MIN_BAL) return null;
-  if (gasless !== true && wBal >= SPONSOR_WALLET_LOW_SOL) return null;
+  if (gasless !== true && wBal >= threshold) return null;
   return sponsorKp;
 }
 
@@ -1946,7 +1948,7 @@ async function buildWith(body, active) {
   }
   const refillIx = await autoPhoenixSolGasRefillIx(authority, feePayer, kind);
   const candidateIxs = refillIx ? [refillIx, ...ixs] : ixs;
-  const sponsor = await pickSponsor(authority, kind, feePayer, candidateIxs, body.gasless);
+  const sponsor = await pickSponsor(authority, kind, feePayer, candidateIxs, body.gasless, positionAuthority);
   const effectivePayer = sponsor ? sponsor.publicKey.toBase58() : feePayer;
   let tx;
   let gasRefilled = false;
