@@ -1,14 +1,28 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `5aa9b71`, release
-  20261128080723 (line widths below, merged with canonical `eecb0ec`); later commits (script editor, order ticket) are not live.
-  Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (with AWS auth).
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `3a09711`, release
+  20261128134112 (script editor and order ticket below, merged with canonical `80eda49`); later commits on this branch
+  are this file only. Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
+- Script editor step 1 + order ticket (base `877baf4`): done and live. Deployed on the owner's request on 28 Nov 2026
+  (owner chose to include the TP/SL fallback block). Canonical had moved 7 commits (everytick-ops: Phoenix routing,
+  TP/SL lines for isolated positions…); merged as `3a09711` with one conflict in `Ticket.tsx`
+  `tryResilientPerpFallback` (kept their market-or-limit condition and our `if (tpOn) return false;`). Gate 1,244
+  tests + tsc; guarded switch Frankfurt then Tokyo, CloudFront invalidated; both regions on `3a09711`, services active,
+  public 200, and `scripts/check-script-editor.mjs` passed against https://everytick.xyz (desktop and phone). The
+  ticket changes were not tried with a real order (needs a wallet).
+- Open question from the owner: why Phoenix orders fail often. Not measured: reading the Frankfurt journal was denied
+  by the session's permission check, and the relay does not log `ok:false` reasons anyway (only thrown errors, as
+  "order prepare failed"). Causes seen in code: isolated margin takes only USDC (relay "Isolated margin needs USDC
+  collateral"), wallet-funded orders pack deposit, registration, subaccount transfer, order and TP/SL into one
+  transaction (1232-byte limit), first orders open the Phoenix account ("Phoenix is busy opening accounts"),
+  simulation rejections. Proposed: log failure reasons with counts, split deposit and order into two transactions,
+  warn before an isolated order that needs more USDC than the wallet has.
 - Line widths (base `c0c55a2`): done and live. Deployed on the owner's request on 28 Nov 2026: canonical `eecb0ec`
   merged as `5aa9b71`, gate 1,226 tests + tsc, guarded switch Frankfurt then Tokyo (fresh primary check delivered,
   locks released), CloudFront invalidated; both regions on `5aa9b71` / 20261128080723, the three services active,
   public `/`, `/os`, `/api/health`, `/api/ping` 200, and `scripts/check-line-width.mjs` passed against
   https://everytick.xyz (trend 4 px painted 4.0 px, EMA 3 px and back, desktop panel/fullscreen and phone).
-- Current task (base `877baf4`, not deployed): the script editor, step 1 (owner, 28 Nov 2026: "like TradingView's
+- Script editor step 1 (base `877baf4`, live since `3a09711`) (owner, 28 Nov 2026: "like TradingView's
   Pine editor", step 1 = indicators; owner accepted: Pine v5/v6 subset, indicators only, kept in this browser, panel
   under the chart / full screen on a phone). Done, checked locally, pushed. Also, from the owner's questions about the
   order ticket: the ticket now clears after an order lands, and an order with TP/SL never falls back to a venue without
