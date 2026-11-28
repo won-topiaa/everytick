@@ -16,6 +16,7 @@ import {
   VersionedTransaction,
 } from "@solana/web3.js";
 import { canon, unitScaleOf } from "@/features/perps/model/venues";
+import { parseAccount } from "@/features/perps/model/account";
 import { minOrderBaseFor } from "@/features/perps/model/ticketsize";
 import { isAddress, worstPrice, type Built, type Side, type TradeVenue } from "@/features/perps/model/venuetrade";
 import {
@@ -134,19 +135,23 @@ async function readPhoenixBook(symbol: string): Promise<PhxBookSnap | null> {
   }
 }
 
-async function readPhoenixCrossMarginUsd(wallet: string): Promise<number | null> {
+async function readPhoenixCrossMarginUsd(wallet: string, isolatedOnly = false): Promise<number | null> {
   try {
-    const r = await fetch(WEB_URL + "/api/live/account?light=1&authority=" + encodeURIComponent(wallet), {
-      cache: "no-store",
-      signal: AbortSignal.timeout(2500),
-    });
+    const [r, markets] = await Promise.all([
+      fetch(WEB_URL + "/api/live/account?authority=" + encodeURIComponent(wallet), {
+        cache: "no-store",
+        signal: AbortSignal.timeout(2500),
+      }),
+      readPhoenixMarkets(),
+    ]);
     if (!r.ok) return null;
-    const j = (await r.json()) as {
-      state?: { snapshot?: { subaccounts?: { index?: number; freeCollateral?: number; availableMargin?: number }[] } };
-    };
-    const sub0 = j.state?.snapshot?.subaccounts?.find((s) => (s.index ?? 0) === 0);
-    const val = sub0?.freeCollateral ?? sub0?.availableMargin;
-    return typeof val === "number" && Number.isFinite(val) ? val : null;
+    const j = await r.json();
+    const parsed = parseAccount(j, markets as never);
+    if (parsed.available == null || !Number.isFinite(parsed.available)) return null;
+    // Isolated subaccounts receive USDC via buildTransferCollateral from subaccount 0 (cannot transfer posted SOL),
+    // whereas cross orders on subaccount 0 size against total available cross margin (USDC + counted SOL/LST).
+    const free = isolatedOnly ? Math.min(parsed.available, parsed.usdc ?? 0) : parsed.available;
+    return Math.max(0, free);
   } catch {
     return null;
   }
@@ -594,7 +599,7 @@ export async function buildVirtualAmmOpen(params: {
   const bhRes = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }], 6000);
   const sharedBlockhash = bhRes.value.blockhash;
   const needsPhx = quote.legs.some((l) => l.venue === "phoenix");
-  const freeCross = needsPhx ? await readPhoenixCrossMarginUsd(params.wallet) : null;
+  const freeCross = needsPhx ? await readPhoenixCrossMarginUsd(params.wallet, phxIsolatedOnly) : null;
 
   // Keeper legs get +15 bps cushion (within audit +30 bps cap) on multi-leg splits to keep fill rate >99%
   const keeperSlipBps = isMulti ? Math.min(500, slipBps + 15) : slipBps;
