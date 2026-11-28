@@ -194,3 +194,17 @@ test("checkRegisterBalance requires ~0.028 SOL refundable rent for new Trader PD
   assert.match(low.message, /0\.029 SOL/);
   assert.match(low.message, /0\.0150 SOL/);
 });
+
+test("parseLamportShortfall and reasonOf distinguish refundable TP/SL and subaccount deposits from small network fees", async () => {
+  const { parseLamportShortfall, reasonOf } = await import("./server.mjs");
+  const tpslLogs = ["Transfer: insufficient lamports 13511149, need 19308480"];
+  assert.deepEqual(parseLamportShortfall({}, tpslLogs), { haveLamports: 13511149, needLamports: 19308480 });
+  const tpslMsg = reasonOf({}, tpslLogs);
+  assert.match(tpslMsg, /First-time TP\/SL setup requires 0\.0193 SOL refundable account deposit/);
+  assert.doesNotMatch(tpslMsg, /network fees/);
+
+  const isoLogs = ["Transfer: insufficient lamports 13511149, need 27879040"];
+  const isoMsg = reasonOf({}, isoLogs);
+  assert.match(isoMsg, /Opening a new Margin subaccount requires 0\.0279 SOL refundable account deposit/);
+  assert.doesNotMatch(isoMsg, /network fees/);
+});

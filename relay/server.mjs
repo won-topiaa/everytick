@@ -475,6 +475,19 @@ function isMissingTraderAccount(logs = [], msg = "") {
   return /Open your Phoenix account|Trader.*not (found|initialized)|AccountNotInitialized|custom program error: 0xbc4/i.test(combined);
 }
 
+/** Extract exact wallet lamport shortfall from Solana simulation logs when an instruction lacks native SOL. */
+function parseLamportShortfall(err, logs = []) {
+  const text = Array.isArray(logs) ? logs.join("\n") : "";
+  const lam = /Transfer: insufficient lamports (\d+), need (\d+)/i.exec(text);
+  if (lam) {
+    return { haveLamports: Number(lam[1]), needLamports: Number(lam[2]) };
+  }
+  if (/insufficient (funds|lamports)|Attempt to debit an account but found no record of a prior credit/i.test(text) || err === "AccountNotFound") {
+    return { haveLamports: 0, needLamports: 2_500_000 };
+  }
+  return null;
+}
+
 /** Readable reason from a failed simulation (program logs). */
 function reasonOf(err, logs = []) {
   const text = logs.join("\n");
@@ -488,8 +501,16 @@ function reasonOf(err, logs = []) {
   }
   const lam = /Transfer: insufficient lamports (\d+), need (\d+)/i.exec(text);
   if (lam) {
-    const have = (Number(lam[1]) / 1e9).toFixed(4);
-    const need = (Number(lam[2]) / 1e9).toFixed(4);
+    const haveNum = Number(lam[1]);
+    const needNum = Number(lam[2]);
+    const have = (haveNum / 1e9).toFixed(4);
+    const need = (needNum / 1e9).toFixed(4);
+    if (needNum >= 24_000_000) {
+      return `Opening a new Margin subaccount requires ${need} SOL refundable account deposit (${have} SOL in wallet). Swap $2.50 USDC to SOL or use Cross margin.`;
+    }
+    if (needNum >= 10_000_000) {
+      return `First-time TP/SL setup requires ${need} SOL refundable account deposit (${have} SOL in wallet). Swap $1.50 USDC to SOL or place the order without TP/SL.`;
+    }
     return `Your wallet needs a little SOL for network fees (${have} SOL in wallet, needs ${need} SOL). SOL inside Phoenix cannot pay wallet fees.`;
   }
   if (/insufficient (funds|lamports)|Attempt to debit an account but found no record of a prior credit/i.test(text) || err === "AccountNotFound") {
@@ -562,16 +583,27 @@ async function pack(feePayer, ixs, extra = [], opts = {}) {
     } catch { v = null; /* simulation unavailable: fall through with a fixed budget */ }
     if (v?.err) {
       const logs = v.logs || [];
-      const text = logs.join("\n");
-      const isSolShort = /insufficient (funds|lamports)|Attempt to debit an account but found no record of a prior credit/i.test(text) || v.err === "AccountNotFound";
+      const shortfall = parseLamportShortfall(v.err, logs);
+      const isSolShort = shortfall !== null;
       const msg = isSolShort && opts.sessionPayer
         ? "Your one-click order key is out of SOL for network fees. Turn one-click off to trade with your wallet, or re-enable it."
         : reasonOf(v.err, logs);
       const e = new Error(msg);
       e.simulated = true;
       e.flightFee = isFlightFeeFailure(logs);
-      if (isSolShort && opts.sessionPayer) e.code = "session-low-sol";
-      else if (isMissingTraderAccount(logs, msg)) e.code = "account";
+      if (isSolShort && opts.sessionPayer) {
+        e.code = "session-low-sol";
+        if (shortfall) {
+          e.haveLamports = shortfall.haveLamports;
+          e.needLamports = shortfall.needLamports;
+        }
+      } else if (isMissingTraderAccount(logs, msg)) {
+        e.code = "account";
+      } else if (shortfall) {
+        e.code = "low-sol";
+        e.haveLamports = shortfall.haveLamports;
+        e.needLamports = shortfall.needLamports;
+      }
       e.logs = logs;
       throw e;
     }
@@ -984,9 +1016,11 @@ async function packFunded(authority, delegate, instructions, speed, sponsor = nu
       throw e;
     }
     const message = sim?.value?.err ? reasonOf(sim.value.err, logs) : "Could not verify the combined transaction. Try again.";
+    const missingAcct = isMissingTraderAccount(logs, message);
+    const shortfall = !missingAcct && sim?.value?.err ? parseLamportShortfall(sim.value.err, logs) : null;
     return {
       ok: false,
-      ...(isMissingTraderAccount(logs, message) ? { code: "account" } : {}),
+      ...(missingAcct ? { code: "account" } : shortfall ? { code: "low-sol", haveLamports: shortfall.haveLamports, needLamports: shortfall.needLamports } : {}),
       message,
     };
   }
@@ -1772,16 +1806,35 @@ async function buildWith(body, active) {
       });
     }
   } else {
-    const fastSkipSim = body.fast === true && feePayer !== authority && !sponsor && Object.prototype.hasOwnProperty.call(FAST_CU_BUDGET, kind);
-    tx = await pack(effectivePayer, ixs, [], {
-      speed: body.speed,
-      symbol,
-      sessionPayer: feePayer !== authority,
-      skipSimulation: fastSkipSim,
-      cuBudget: fastSkipSim ? FAST_CU_BUDGET[kind] : undefined,
-      sponsorKp: sponsor,
-      sponsorFor: sponsor ? authority : null,
-    });
+    const hasConditionals = tp > 0 || sl > 0 || kind === "bracket";
+    const fastSkipSim = body.fast === true && !hasConditionals && feePayer !== authority && !sponsor && Object.prototype.hasOwnProperty.call(FAST_CU_BUDGET, kind);
+    try {
+      tx = await pack(effectivePayer, ixs, [], {
+        speed: body.speed,
+        symbol,
+        sessionPayer: feePayer !== authority,
+        skipSimulation: fastSkipSim,
+        cuBudget: fastSkipSim ? FAST_CU_BUDGET[kind] : undefined,
+        sponsorKp: sponsor,
+        sponsorFor: sponsor ? authority : null,
+      });
+    } catch (packErr) {
+      if (packErr?.code === "low-sol" && feePayer === authority && !sponsor && Number(packErr.needLamports) > 0) {
+        const rentRefillIx = await autoPhoenixSolGasRefillIx(authority, feePayer, kind, Number(packErr.needLamports) + 2_500_000);
+        if (rentRefillIx) {
+          tx = await pack(effectivePayer, [rentRefillIx, ...ixs], [], {
+            speed: body.speed,
+            symbol,
+            sessionPayer: false,
+          });
+          gasRefilled = true;
+        } else {
+          throw packErr;
+        }
+      } else {
+        throw packErr;
+      }
+    }
   }
   return {
     ok: true,
@@ -1800,15 +1853,16 @@ const GAS_REFILL_TARGET_LAMPORTS = 10_000_000n; // withdraw up to 0.01 SOL into 
  * atomically withdraw up to 0.01 SOL back to their wallet inside the same order transaction so
  * gas seamlessly comes out of their Phoenix SOL balance.
  */
-async function autoPhoenixSolGasRefillIx(authority, feePayer, kind) {
+async function autoPhoenixSolGasRefillIx(authority, feePayer, kind, minWalletLamports = GAS_REFILL_TRIGGER_LAMPORTS) {
   if (feePayer !== authority || !GAS_REFILL_KINDS.has(kind)) return null;
   try {
     const wBal = await walletLamportsCached(authority);
-    if (wBal >= GAS_REFILL_TRIGGER_LAMPORTS) return null;
+    if (wBal >= minWalletLamports) return null;
     const mine = await nativeSolOf(authority);
     if (!mine.known || mine.lamports < 5_000_000n) return null;
-    const withdrawLamports = mine.lamports > GAS_REFILL_TARGET_LAMPORTS + 1_000_000n
-      ? GAS_REFILL_TARGET_LAMPORTS
+    const desired = BigInt(Math.max(Number(GAS_REFILL_TARGET_LAMPORTS), Math.ceil(minWalletLamports - wBal + 2_000_000)));
+    const withdrawLamports = mine.lamports > desired + 1_000_000n
+      ? desired
       : mine.lamports - 1_000_000n;
     if (withdrawLamports < 3_000_000n) return null;
     const ixc = ixClient();
@@ -1895,7 +1949,7 @@ export function checkRegisterBalance(walletLamports) {
   };
 }
 
-export { exitProblem, units, reasonOf, solDepositPlan, ixClient, build, parseSourceIps, isolatedLiquidation, pickIsolatedSlot, isFlightFeeFailure, matchesCollateralAsset, needsAuthorityReclaim, sideOf, snapToTick, isMissingTraderAccount };
+export { exitProblem, units, reasonOf, parseLamportShortfall, solDepositPlan, ixClient, build, parseSourceIps, isolatedLiquidation, pickIsolatedSlot, isFlightFeeFailure, matchesCollateralAsset, needsAuthorityReclaim, sideOf, snapToTick, isMissingTraderAccount };
 
 /** The lane: a JSON-RPC body passed to the endpoints in turn, from the last one that answered; a 429 (as a status or
  * in the body), a 5xx, a timeout or a refused connection moves on to the next. When every endpoint is busy it waits
@@ -1980,7 +2034,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (error?.simulated) {
       res.writeHead(400, { "content-type": "application/json", "cache-control": "no-store" });
-      res.end(JSON.stringify({ ok: false, code: error.code || "rejected", message: error.message }));
+      res.end(JSON.stringify({
+        ok: false,
+        code: error.code || "rejected",
+        ...(error.haveLamports != null ? { haveLamports: error.haveLamports, needLamports: error.needLamports } : {}),
+        message: error.message,
+      }));
       return;
     }
     console.error("order prepare failed", error?.message || error);
