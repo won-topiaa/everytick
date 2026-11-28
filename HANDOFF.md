@@ -1,11 +1,16 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `eecb0ec`, release
-  20261128072836: everytick-ops's commit directly on top of this branch's merge `c0c55a2`, so the Fibonacci level
-  colours and legend change below are live; the line widths below are not. Current branch tip: run
-  `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (with AWS auth).
-- Current task (base `c0c55a2`, not deployed): the owner asked (28 Nov 2026) for a width on trend lines and on
-  indicators such as moving averages. Status: done, checked locally, pushed; not live until the owner asks.
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `5aa9b71`, release
+  20261128080723 (line widths below, merged with canonical `eecb0ec`); later commits on this branch are this file only.
+  Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (with AWS auth).
+- Line widths (base `c0c55a2`): done and live. Deployed on the owner's request on 28 Nov 2026: canonical `eecb0ec`
+  merged as `5aa9b71`, gate 1,226 tests + tsc, guarded switch Frankfurt then Tokyo (fresh primary check delivered,
+  locks released), CloudFront invalidated; both regions on `5aa9b71` / 20261128080723, the three services active,
+  public `/`, `/os`, `/api/health`, `/api/ping` 200, and `scripts/check-line-width.mjs` passed against
+  https://everytick.xyz (trend 4 px painted 4.0 px, EMA 3 px and back, desktop panel/fullscreen and phone).
+- Next (owner, 28 Nov 2026): discuss a script editor like TradingView's Pine editor (proposal: our own interpreter of
+  a Pine v5/v6 subset in the indicator worker, no JS eval since wallets share the origin; phase 1 indicators and plots,
+  phase 2 alerts / other timeframes / drawing objects, phase 3 strategies and sharing). Nothing built yet.
 - Fibonacci colours + legend change: deployed on the owner's request on 28 Nov 2026. Canonical had moved to `b619901`
   (everytick-ops), merged (not rebased) as `c0c55a2`; gate 1,221 tests + tsc; the guarded deploy switched Frankfurt
   to `c0c55a2` / 20261128072240, then everytick-ops pushed `eecb0ec` and deployed it at the same moment: the switch
