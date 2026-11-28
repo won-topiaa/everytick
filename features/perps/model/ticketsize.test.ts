@@ -2,11 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   computeMaxOrderBase,
+  effectiveAvailableForShortfall,
   levStopFraction,
   levToSliderPos,
   leverageStops,
+  minOrderBaseFor,
   resolveUnifiedCollateral,
   sliderPosToLev,
+  snapOrderPrice,
 } from "./ticketsize.ts";
 
 test("leverageStops aligns every tick mark 1:1 with piecewise slider coordinates", () => {
@@ -108,4 +111,19 @@ test("computeMaxOrderBase respects chosen 3x leverage instead of jumping to 25x 
     isolated: true,
   });
   assert.ok(isoLimit.costRate > 0.101);
+});
+
+test("minOrderBaseFor, snapOrderPrice, and effectiveAvailableForShortfall guard sub-lot and race edge cases", () => {
+  assert.equal(minOrderBaseFor(4), 0.0001);
+  assert.equal(minOrderBaseFor(2), 0.01);
+  assert.equal(minOrderBaseFor(0), 1);
+
+  assert.equal(snapOrderPrice(145.126, 0.01, 2), 145.13);
+  assert.equal(snapOrderPrice(95123.4, 0.5, 1), 95123.5);
+  assert.equal(snapOrderPrice(0.00001236, 0.0000001, 7), 0.0000124);
+
+  // While initial account read is still pending, shortfall stays null; once grace expires with wallet power > 0, falls back to 0 so order funds from wallet
+  assert.equal(effectiveAvailableForShortfall(null, 50, true), null);
+  assert.equal(effectiveAvailableForShortfall(null, 50, false), 0);
+  assert.equal(effectiveAvailableForShortfall(12.5, 50, false), 12.5);
 });

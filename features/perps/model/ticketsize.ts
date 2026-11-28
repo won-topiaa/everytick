@@ -270,3 +270,39 @@ export function computeMaxOrderBase(opts: {
   const maxBase = maxNotionalUsd / opts.priceUsd;
   return { costRate, maxBase, maxNotionalUsd };
 }
+
+/** Minimum executable base lot size for a market (`10 ** -baseLotsDecimals`). */
+export function minOrderBaseFor(baseLotsDecimals?: number | null): number {
+  const dec = Math.max(0, Math.min(12, Math.floor(Number.isFinite(baseLotsDecimals) ? (baseLotsDecimals as number) : 4)));
+  return Number((10 ** -dec).toFixed(dec));
+}
+
+/**
+ * Snaps an order or trigger price to the market's tick increment without IEEE-754 float tails.
+ */
+export function snapOrderPrice(price: number, tick?: number | null, dp?: number | null): number {
+  if (!(price > 0) || !Number.isFinite(price)) return 0;
+  const fallbackStep = dp != null && Number.isFinite(dp) && dp >= 0 ? 10 ** -Math.min(10, Math.floor(dp)) : 0;
+  const step = tick != null && Number.isFinite(tick) && tick > 0 ? tick : fallbackStep;
+  if (!(step > 0)) return price;
+  const inv = Math.round(1 / step);
+  if (inv > 0 && Math.abs(1 / inv - step) < step * 1e-9) {
+    return Math.max(step, Math.round(price * inv) / inv);
+  }
+  return Math.max(step, Number((Math.round(price / step) * step).toFixed(10)));
+}
+
+/**
+ * When `/api/wallet/holdings` has loaded (`walletPowerUsd > 0`) while `/api/live/account` timed out (`available == null`),
+ * treat `effectiveAvailable` as `0` once the initial account read grace window expires so `shortfall` funds from wallet
+ * instead of submitting an unfunded order that fails with HTTP 400.
+ */
+export function effectiveAvailableForShortfall(
+  available: number | null,
+  walletPowerUsd: number,
+  accountReadPending: boolean,
+): number | null {
+  if (available != null) return available;
+  if (!accountReadPending && walletPowerUsd > 0) return 0;
+  return null;
+}

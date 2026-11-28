@@ -76,3 +76,21 @@ test("applyOptimistic previews new market opens and partial/full closes and drop
   assert.equal(expired.positions.length, 1);
   assert.equal(expired.positions[0].size, 2);
 });
+
+test("applyOptimistic deduplicates landed limit orders and previews inline replace edits at t=0ms", () => {
+  const now = 1_700_000_000_000;
+  const landedChainOrder = mkOrder({ id: "chain-99", symbol: "SOL", side: "Ask", price: 155, size: 2, filled: 0, sub: 0 });
+  const optSell: OptimisticAction = {
+    id: "l2", owner: "W", kind: "limit", symbol: "SOL", side: "short", size: 2, price: 155, sub: 0, createdAt: now, state: "landed", landedAt: now + 200,
+  };
+  const deduped = applyOptimistic({ positions: [], orders: [landedChainOrder] }, [optSell], [{ symbol: "SOL", mark: 152 }], now + 300);
+  assert.equal(deduped.orders.length, 1, "should not duplicate Pending row once matching order is on chain");
+  assert.equal(deduped.orders[0].id, "chain-99");
+
+  const replaceEdit: OptimisticAction = {
+    id: "r1", owner: "W", kind: "replace", symbol: "SOL", sub: 0, orderId: "chain-99", price: 156.5, size: 2, createdAt: now + 400, state: "submitting",
+  };
+  const replaced = applyOptimistic({ positions: [], orders: [landedChainOrder] }, [replaceEdit], [{ symbol: "SOL", mark: 152 }], now + 450);
+  assert.equal(replaced.orders.length, 1);
+  assert.equal(replaced.orders[0].price, 156.5);
+});

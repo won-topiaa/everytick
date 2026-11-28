@@ -156,3 +156,22 @@ test("needsAuthorityReclaim reclaims stale delegated cross authority only on wal
   assert.equal(needsAuthorityReclaim(0, undefined, owner, owner), false);
   assert.equal(needsAuthorityReclaim(97, undefined, staleSession, owner), false);
 });
+
+test("sideOf maps both lowercase and capitalized Phoenix side names accurately", async () => {
+  const venue = await import("@ellipsis-labs/rise");
+  const { sideOf } = await import("./server.mjs");
+  for (const s of ["short", "Short", "ask", "Ask", "ASK", "sell", "Sell"]) {
+    assert.equal(sideOf(s), venue.Side.Ask, `expected Ask for ${s}`);
+  }
+  for (const b of ["long", "Long", "bid", "Bid", "BID", "buy", "Buy", ""]) {
+    assert.equal(sideOf(b), venue.Side.Bid, `expected Bid for ${b}`);
+  }
+});
+
+test("snapToTick rounds off-tick order prices cleanly without IEEE-754 float tails", async () => {
+  const { snapToTick } = await import("./server.mjs");
+  assert.equal(snapToTick(145.126, 0.01), 145.13);
+  assert.equal(snapToTick(95123.4, 0.5), 95123.5);
+  assert.equal(snapToTick(0.00001234, 0.0000001), 0.0000123);
+  assert.equal(snapToTick(150, 0), 150);
+});

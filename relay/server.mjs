@@ -698,13 +698,79 @@ async function conditionalAccountIx(authority, positionAuthority, payer, sub = 0
 }
 
 function sideOf(name) {
-  return name === "short" || name === "ask" || name === "sell" ? venue.Side.Ask : venue.Side.Bid;
+  return /^(short|ask|sell)$/i.test(String(name || "").trim()) ? venue.Side.Ask : venue.Side.Bid;
+}
+
+function snapToTick(price, tick) {
+  const p = Number(price);
+  const t = Number(tick);
+  if (!(p > 0) || !Number.isFinite(p)) return p;
+  if (!(t > 0) || !Number.isFinite(t)) return p;
+  const inv = Math.round(1 / t);
+  if (inv > 0 && Math.abs(1 / inv - t) < t * 1e-9) {
+    return Math.round(p * inv) / inv;
+  }
+  return Number((Math.round(p / t) * t).toFixed(10));
+}
+
+function marketTickOf(symbol) {
+  try {
+    const m = client.exchange.market(symbol);
+    const t = Number(m?.tickSize ?? m?.tickSizeInQuoteUnitsPerBaseUnit ?? m?.tick ?? 0);
+    return Number.isFinite(t) && t > 0 ? t : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function priceStr(symbol, price) {
+  const tick = marketTickOf(symbol);
+  const snapped = tick > 0 ? snapToTick(price, tick) : Number(price);
+  return units(snapped > 0 ? snapped : price);
+}
+
+async function minLotFailure(symbol) {
+  const dec = await lotDecimals(symbol);
+  const minQty = Number.isFinite(dec) && dec >= 0 ? units(10 ** -dec) + " " + symbol : "1 lot";
+  return { ok: false, message: "Minimum order size for " + symbol + " is " + minQty + "." };
+}
+
+async function buildSafeLimitPacket(active, { symbol, side, price, qty, flags }) {
+  try {
+    return await active.orderPackets.buildLimitOrderPacket({
+      symbol,
+      side,
+      priceUsd: priceStr(symbol, price),
+      baseUnits: units(qty),
+      ...(flags !== undefined ? { orderFlags: flags } : {}),
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function buildSafeMarketPacket(active, { symbol, side, qty, limit, flags }) {
+  try {
+    return await active.orderPackets.buildMarketOrderPacket({
+      symbol,
+      side,
+      baseUnits: units(qty),
+      priceLimitUsd: limit == null ? null : typeof limit === "string" ? limit : priceStr(symbol, limit),
+      ...(flags !== undefined ? { orderFlags: flags } : {}),
+    });
+  } catch {
+    return null;
+  }
 }
 
 async function ticks(symbol, side, price) {
-  const packet = await client.orderPackets.buildLimitOrderPacket({
-    symbol, side, priceUsd: String(price), baseUnits: "1",
-  });
+  const packet = await buildSafeLimitPacket(client, { symbol, side, price, qty: 1 });
+  if (!packet) {
+    const fallback = await client.orderPackets.buildLimitOrderPacket({
+      symbol, side, priceUsd: String(price), baseUnits: "1",
+    });
+    return fallback.priceInTicks;
+  }
   return packet.priceInTicks;
 }
 
@@ -1163,9 +1229,9 @@ async function buildWith(body, active) {
 
     if (kind === "market") {
       const limit = Number.isFinite(mark) && mark > 0 ? (long ? mark * (1 + slip) : mark * (1 - slip)) : null;
-      const packet = await client.orderPackets.buildMarketOrderPacket({
-        symbol, side, baseUnits: units(qtyEff), priceLimitUsd: limit, orderFlags: flags,
-      });
+      const packet = await buildSafeMarketPacket(client, { symbol, side, qty: qtyEff, limit, flags });
+      if (!packet) return { ok: false, message: "Enter a valid size for this market." };
+      if (!(Number(packet.numBaseLots) > 0)) return await minLotFailure(symbol);
       isoIxs.push(await ixsClient.buildPlaceMarketOrder({
         authority, positionAuthority, symbol, orderPacket: packet, traderPdaIndex: 0, traderSubaccountIndex: isoSub,
       }));
@@ -1178,9 +1244,9 @@ async function buildWith(body, active) {
         }));
       }
     } else if (tif === "ioc") {
-      const packet = await client.orderPackets.buildMarketOrderPacket({
-        symbol, side, baseUnits: units(qtyEff), priceLimitUsd: String(price), orderFlags: flags,
-      });
+      const packet = await buildSafeMarketPacket(client, { symbol, side, qty: qtyEff, limit: priceStr(symbol, price), flags });
+      if (!packet) return { ok: false, message: "Enter a valid limit price and size." };
+      if (!(Number(packet.numBaseLots) > 0)) return await minLotFailure(symbol);
       isoIxs.push(await ixsClient.buildPlaceMarketOrder({
         authority, positionAuthority, symbol, orderPacket: packet, traderPdaIndex: 0, traderSubaccountIndex: isoSub,
       }));
@@ -1193,9 +1259,9 @@ async function buildWith(body, active) {
         }));
       }
     } else if (tif === "post" && !(tp > 0 || sl > 0)) {
-      const packet = await client.orderPackets.buildLimitOrderPacket({
-        symbol, side, priceUsd: String(price), baseUnits: units(qtyEff), orderFlags: flags,
-      });
+      const packet = await buildSafeLimitPacket(client, { symbol, side, price, qty: qtyEff, flags });
+      if (!packet) return { ok: false, message: "Enter a valid limit price and size." };
+      if (!(Number(packet.numBaseLots) > 0)) return await minLotFailure(symbol);
       try {
         isoIxs.push(await ixsClient.buildPlacePostOnlyOrder({
           authority, positionAuthority, symbol, orderPacket: packet, traderPdaIndex: 0, traderSubaccountIndex: isoSub,
@@ -1204,9 +1270,9 @@ async function buildWith(body, active) {
         return { ok: false, message: "Post-only is not available for this order." };
       }
     } else {
-      const packet = await client.orderPackets.buildLimitOrderPacket({
-        symbol, side, priceUsd: String(price), baseUnits: units(qtyEff), orderFlags: flags,
-      });
+      const packet = await buildSafeLimitPacket(client, { symbol, side, price, qty: qtyEff, flags });
+      if (!packet) return { ok: false, message: "Enter a valid limit price and size." };
+      if (!(Number(packet.numBaseLots) > 0)) return await minLotFailure(symbol);
       const { greater, less } = body.reduceOnly ? { greater: null, less: null } : await exitTriggers(symbol, side, tp, sl);
       if (greater || less) {
         const create = await conditionalAccountIx(authority, positionAuthority, feePayer, isoSub);
@@ -1264,9 +1330,9 @@ async function buildWith(body, active) {
     const limit = Number.isFinite(mark) && mark > 0 ? (side === venue.Side.Bid ? mark * (1 + slip) : mark * (1 - slip)) : null;
     const problem = body.reduceOnly ? null : exitProblem(side === venue.Side.Bid, mark, tp, sl);
     if (problem) return { ok: false, message: problem };
-    const packet = await client.orderPackets.buildMarketOrderPacket({
-      symbol, side, baseUnits: units(qtyEff), priceLimitUsd: limit, orderFlags: flags,
-    });
+    const packet = await buildSafeMarketPacket(client, { symbol, side, qty: qtyEff, limit, flags });
+    if (!packet) return { ok: false, message: "Enter a valid size for this market." };
+    if (!(Number(packet.numBaseLots) > 0)) return await minLotFailure(symbol);
     ixs = [await ixsClient.buildPlaceMarketOrder({ authority, positionAuthority, symbol, orderPacket: packet, traderPdaIndex: 0, traderSubaccountIndex: sub })];
     if (!body.reduceOnly && (tp > 0 || sl > 0)) {
       // the exits ride in the same transaction: if the order does not fill, nothing is placed
@@ -1281,9 +1347,9 @@ async function buildWith(body, active) {
     if (!(qty > 0) || !(price > 0)) return { ok: false, message: "Enter a price and a size." };
     const problem = body.reduceOnly ? null : exitProblem(side === venue.Side.Bid, price, tp, sl);
     if (problem) return { ok: false, message: problem };
-    const packet = await client.orderPackets.buildMarketOrderPacket({
-      symbol, side, baseUnits: units(qtyEff), priceLimitUsd: String(price), orderFlags: flags,
-    });
+    const packet = await buildSafeMarketPacket(client, { symbol, side, qty: qtyEff, limit: priceStr(symbol, price), flags });
+    if (!packet) return { ok: false, message: "Enter a valid limit price and size." };
+    if (!(Number(packet.numBaseLots) > 0)) return await minLotFailure(symbol);
     ixs = [await ixsClient.buildPlaceMarketOrder({ authority, positionAuthority, symbol, orderPacket: packet, traderPdaIndex: 0, traderSubaccountIndex: sub })];
     if (!body.reduceOnly && (tp > 0 || sl > 0)) {
       const { greater, less } = await exitTriggers(symbol, side, tp, sl);
@@ -1295,9 +1361,9 @@ async function buildWith(body, active) {
     }
   } else if (tif === "post" && kind === "limit" && !(tp > 0 || sl > 0)) {
     if (!(qty > 0) || !(price > 0)) return { ok: false, message: "Enter a price and a size." };
-    const packet = await client.orderPackets.buildLimitOrderPacket({
-      symbol, side, priceUsd: String(price), baseUnits: units(qtyEff), orderFlags: flags,
-    });
+    const packet = await buildSafeLimitPacket(client, { symbol, side, price, qty: qtyEff, flags });
+    if (!packet) return { ok: false, message: "Enter a valid limit price and size." };
+    if (!(Number(packet.numBaseLots) > 0)) return await minLotFailure(symbol);
     try {
       ixs = [await ixsClient.buildPlacePostOnlyOrder({ authority, positionAuthority, symbol, orderPacket: packet, traderPdaIndex: 0, traderSubaccountIndex: sub })];
     } catch {
@@ -1305,9 +1371,9 @@ async function buildWith(body, active) {
     }
   } else if (kind === "stop") {
     if (!(qty > 0) || !(price > 0)) return { ok: false, message: "Enter a price and a size." };
-    const sample = await client.orderPackets.buildLimitOrderPacket({
-      symbol, side, priceUsd: String(price), baseUnits: units(qty),
-    });
+    const sample = await buildSafeLimitPacket(client, { symbol, side, price, qty });
+    if (!sample) return { ok: false, message: "Enter a valid stop price and size." };
+    if (!(Number(sample.numBaseLots) > 0)) return await minLotFailure(symbol);
     const direction = side === venue.Side.Bid ? venue.Direction.GreaterThan : venue.Direction.LessThan;
     const trig = trigger(direction, side, sample.priceInTicks);
     const create = await conditionalAccountIx(authority, positionAuthority, feePayer, sub);
@@ -1326,9 +1392,9 @@ async function buildWith(body, active) {
       mapped.push({ priceInTicks: await ticks(symbol, sideOf(o.side), px), orderSequenceNumber: String(o.orderSequenceNumber) });
     }
     if (!mapped.length || !(price > 0) || !(qty > 0)) return { ok: false, message: "Nothing to update." };
-    const packet = await client.orderPackets.buildLimitOrderPacket({
-      symbol, side, priceUsd: String(price), baseUnits: units(qty), orderFlags: flags,
-    });
+    const packet = await buildSafeLimitPacket(client, { symbol, side, price, qty, flags });
+    if (!packet) return { ok: false, message: "Enter a valid limit price and size." };
+    if (!(Number(packet.numBaseLots) > 0)) return await minLotFailure(symbol);
     // tif "post": the new order may only rest (a chase re-pricing itself must never become a taker)
     ixs = [
       await ixsClient.buildCancelOrdersById({ authority, positionAuthority, symbol, orders: mapped, traderPdaIndex: 0, traderSubaccountIndex: sub }),
@@ -1343,7 +1409,8 @@ async function buildWith(body, active) {
     if (levels.length < 2) return { ok: false, message: "A scale order needs at least two price levels." };
     ixs = [];
     for (const level of levels) {
-      const packet = await client.orderPackets.buildLimitOrderPacket({ symbol, side, priceUsd: String(level.price), baseUnits: units(level.quantity), orderFlags: flags });
+      const packet = await buildSafeLimitPacket(client, { symbol, side, price: level.price, qty: level.quantity, flags });
+      if (!packet) return { ok: false, message: "Enter valid ladder prices and sizes." };
       if (!(Number(packet.numBaseLots) > 0)) return { ok: false, message: "Each level must be at least one lot. Use fewer levels or a larger size." };
       ixs.push(tif === "post"
         ? await ixsClient.buildPlacePostOnlyOrder({ authority, positionAuthority, symbol, orderPacket: packet })
@@ -1351,9 +1418,9 @@ async function buildWith(body, active) {
     }
   } else if (kind === "limit" || kind === "stop") {
     if (!(qty > 0) || !(price > 0)) return { ok: false, message: "Enter a price and a size." };
-    const packet = await client.orderPackets.buildLimitOrderPacket({
-      symbol, side, priceUsd: String(price), baseUnits: units(qtyEff), orderFlags: flags,
-    });
+    const packet = await buildSafeLimitPacket(client, { symbol, side, price, qty: qtyEff, flags });
+    if (!packet) return { ok: false, message: "Enter a valid limit price and size." };
+    if (!(Number(packet.numBaseLots) > 0)) return await minLotFailure(symbol);
     const problem = body.reduceOnly ? null : exitProblem(side === venue.Side.Bid, price, tp, sl);
     if (problem) return { ok: false, message: problem };
     const { greater, less } = body.reduceOnly ? { greater: null, less: null } : await exitTriggers(symbol, side, tp, sl);
@@ -1727,7 +1794,7 @@ async function nativeSolOf(authority) {
   return { lamports: sol ? BigInt(String(sol.balance || "0")) : 0n, max: sol?.maxBalance ? BigInt(String(sol.maxBalance)) : null, known: !!st };
 }
 
-export { exitProblem, units, reasonOf, solDepositPlan, ixClient, build, parseSourceIps, isolatedLiquidation, pickIsolatedSlot, isFlightFeeFailure, matchesCollateralAsset, needsAuthorityReclaim };
+export { exitProblem, units, reasonOf, solDepositPlan, ixClient, build, parseSourceIps, isolatedLiquidation, pickIsolatedSlot, isFlightFeeFailure, matchesCollateralAsset, needsAuthorityReclaim, sideOf, snapToTick };
 
 /** The lane: a JSON-RPC body passed to the endpoints in turn, from the last one that answered; a 429 (as a status or
  * in the body), a 5xx, a timeout or a refused connection moves on to the next. When every endpoint is busy it waits
