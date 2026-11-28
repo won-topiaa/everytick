@@ -24,21 +24,21 @@ export const VENUE_ORDER: readonly TransferVenue[] = ["wallet", "margin", "earn"
 export const VENUE_META: Record<TransferVenue, VenueMeta> = {
   wallet: {
     id: "wallet",
-    label: "Spot Wallet",
+    label: "Spot",
     short: "Spot",
-    covers: "Shared across Spot, US Stocks, Jupiter/GMX Perps & Predict",
+    covers: "Spot, US equities, and prediction balances",
   },
   margin: {
     id: "margin",
-    label: "Perps Margin",
+    label: "Margin",
     short: "Margin",
-    covers: "Orderbook cross & isolated collateral (USDC & SOL)",
+    covers: "Cross and isolated perpetual margin (USDC & SOL)",
   },
   earn: {
     id: "earn",
-    label: "Earn Yield",
+    label: "Earn",
     short: "Earn",
-    covers: "Instant-liquidity yield across Kamino & Jupiter Earn",
+    covers: "Instant-liquidity supply and lending vaults",
   },
 };
 
