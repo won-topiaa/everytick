@@ -1,10 +1,14 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `cffd4be`, release
-  20261127173854 (the price-axis drag below). Current branch tip: run `git rev-parse HEAD`.
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `f2e5874`, release
+  20261128034621 (the measure tool below); later commits on this branch are this file only. Current branch tip: run
+  `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (with AWS auth).
 - Current task (base `cffd4be`): the owner found the measure tool ("재기") too like a trend line and asked for it to be
-  drawn as in their reference picture (a TradingView-style date and price range). Status: implemented and verified
-  locally, pushed to this branch, not deployed (deploy only when the owner asks).
+  drawn as in their reference picture (a TradingView-style date and price range). Status: done and live. Deployed on
+  the owner's request on 28 Nov 2026 from `cffd4be` / 20261127173854 (canonical was not ahead, so no merge): canonical
+  gate 1,200 tests + tsc, guarded switch Frankfurt then Tokyo, CloudFront invalidated; afterwards both regions on
+  `f2e5874`, the three services active, public `/`, `/os`, `/api/health`, `/api/ping` 200, and
+  `scripts/check-measure-drawing.mjs` run against https://everytick.xyz read the same labels and pixels as locally.
 - Earlier tasks on this branch (trade markers outside candle wicks `1a824eb`, channel/rectangle fill drag `869b49e`,
   price-axis drag gear `b29612c`) are complete and live; the first two's notes and checks are in this file at
   `83ddbb4`.
