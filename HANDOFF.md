@@ -1,7 +1,7 @@
 # Chart interaction handoff
 
 - Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `033bfa4`, release
-  20261128142623 (indicator legend below; canonical was not ahead); later commits on this branch are this file only.
+  20261128142623 (indicator legend below; canonical was not ahead); later commits (price-axis drag/wheel) are not live.
   Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
 - Indicator legend: deployed on the owner's request on 28 Nov 2026: gate 1,249 tests + tsc, guarded switch Frankfurt
   then Tokyo (fresh primary check delivered, locks released), CloudFront invalidated; both regions on `033bfa4`,
@@ -203,38 +203,40 @@
   arrow pixels, the arrow selects it, no page errors). Pictures from the last run: desktop and mobile panels read
   `224.14 (0.36%) 22,414` / `34 봉` and `-224.14 (-0.36%) -22,414` / `34 봉`.
 
-## Price-axis drag (`lib/chart/engine.js` `priceAxisScale`, live since 28 Nov 2026)
+## Price axis: drag and wheel (`lib/chart/engine.js` `priceAxisScale`, `priceWheelScale`)
 
-- History: `exp(dy/150)` -> `/250` -> `/500` -> Lightweight Charts' rule (`c8a23fb`/`bc41e95`), each still "too
-  sensitive". Measured cause: the Lightweight Charts rule scales inversely with pane height, and Everytick's panes are
-  short (first Trade board chart at 1280x900 = 472 px price pane), so it was about twice as touchy as the `/500` era.
-- Now: the same Lightweight Charts shape (range factor `(start + k) / (now + k)`, a press lower on the axis still
-  scales faster), but the pointer moves `now` through a gear: `now = start - gear * dy`,
-  `gear = H / max(2H, 1200)`. A pane acts like a Lightweight Charts pane twice as tall and at least 1200 px tall, so
-  a short panel is no touchier than fullscreen. Constants `PRICE_AXIS_GEAR = .5`, `PRICE_AXIS_PANE = 1200`; to tune,
-  change these and the recorded table in `lib/chart/price-axis-scale.test.ts`.
+- Current task (base `5098cb7`, not deployed): owner, 29 Nov 2026 KST: "scrolling the price axis: much less sensitive,
+  it is still too high". Both gestures were lowered:
+  - Drag gear halved: `PRICE_AXIS_GEAR = .25`, `PRICE_AXIS_PANE = 2400`. A pane now acts as a Lightweight Charts
+    pane four times as tall, at least 2,400 px (was twice as tall, at least 1,200 px).
+  - Wheel/trackpad: `priceWheelScale(deltaY, deltaMode, plotH)` = e^(0.0003 per px), at most 120 px a step; lines
+    count 33 px, pages the pane. It was 10% per wheel event whatever its size, and a trackpad sends dozens of events
+    a swipe (1.1^30 ≈ 17x). A purely sideways wheel (deltaY 0) no longer zooms.
+- History of the drag: `exp(dy/150)` -> `/250` -> `/500` -> Lightweight Charts' rule (`c8a23fb`/`bc41e95`) -> gear
+  0.5 / 1,200 px (`b29612c`, live 28 Nov) -> gear 0.25 / 2,400 px (this task). Each earlier step was still "too
+  sensitive". The Lightweight Charts rule scales inversely with pane height, which is why the gear exists.
 - Unchanged: centre-anchored scaling, return to the original range when the drag returns to the press, double-click /
-  double-tap auto-fit, price-axis wheel (10% a step), time-axis drag (`exp(dx/200)`), chart wheel/trackpad zoom,
-  pinch, chart pan (only `priceAxisScale` changed).
+  double-tap auto-fit, time-axis drag (`exp(dx/200)`, measured 1.34986), chart wheel/trackpad zoom, pinch, chart pan.
 
 Measured in the app (`scripts/check-price-axis-drag.mjs`, real mouse on desktop, CDP touch on mobile), range change
-before -> after for a press at half (`.5`) or three quarters (`.75`) down the price pane:
+gear 0.5 -> gear 0.25 for a press at half (`.5`) or three quarters (`.75`) down the price pane:
 
-| layout / stage | pane px | .5, 40 down | .5, 40 up | .75, 100 down | .75, 100 up | log change cut (12 drags) |
-|---|---|---|---|---|---|---|
-| 1280x900 small panel (8x14) | 370 | +18.3% -> +5.0% | -13.4% -> -4.5% | +125.3% -> +22.8% | -37.6% -> -15.6% | 64-75% |
-| 1280x900 Trade board chart (13x17) | 472 | +13.8% -> +5.0% | -10.8% -> -4.5% | +89.1% -> +22.8% | -32.0% -> -15.6% | 56-68% |
-| 1280x900 large panel (24x32) | 899 | +6.8% -> +3.3% | -6.0% -> -3.1% | +32.9% -> +14.1% | -19.8% -> -11.0% | 47-54% |
-| 1280x900 fullscreen | 832 | +7.4% -> +3.6% | -6.4% -> -3.3% | +36.5% -> +15.4% | -21.1% -> -11.8% | 47-54% |
-| 390x844 phone panel | 658 | +9.5% -> +4.5% | -8.0% -> -4.2% | +51.0% -> +20.3% | -25.3% -> -14.5% | 46-55% |
-| 390x844 phone fullscreen | 776 | +8.0% -> +3.8% | -6.9% -> -3.6% | +40.2% -> +16.7% | -22.3% -> -12.5% | 47-54% |
+| layout / stage | pane px | .5, 40 down | .5, 40 up | .75, 100 down | .75, 100 up |
+|---|---|---|---|---|---|
+| 1280x900 small panel (8x14) | 370 | +5.0% -> +2.4% | -4.5% -> -2.3% | +22.8% -> +10.2% | -15.6% -> -8.5% |
+| 1280x900 Trade board chart (13x17) | 472 | +5.0% -> +2.4% | -4.5% -> -2.3% | +22.8% -> +10.2% | -15.6% -> -8.5% |
+| 1280x900 large panel (24x32) | 899 | +3.3% -> +1.6% | -3.1% -> -1.6% | +14.1% -> +6.6% | -11.0% -> -5.8% |
+| 1280x900 fullscreen | 832 | +3.6% -> +1.7% | -3.3% -> -1.7% | +15.4% -> +7.2% | -11.8% -> -6.3% |
+| 390x844 phone panel | 658 | +4.5% -> +2.2% | -4.2% -> -2.1% | +20.3% -> +9.2% | -14.5% -> -7.8% |
+| 390x844 phone fullscreen | 776 | +3.8% -> +1.9% | -3.6% -> -1.8% | +16.7% -> +7.7% | -12.5% -> -6.7% |
 
-Restored (after fullscreen) measured identical to the panel in every layout. Price-axis wheel 1.1 and time-axis
-drag 1.34986 identical before and after. No page errors.
+Wheel in headless Chrome at device scale 2: Playwright's 100 px notch arrives as 50 px, so +1.5% (was +10%). 30 steps
+of 10 px (a trackpad swipe) come to +4.6% (was 17x). The check compares each with the steps the page received.
+No page errors.
 
 ## Verification
 
-- `npm test` 1,249 pass (1,244 at `3a09711` + 4 legend + 1 pane legend test), `npx tsc --noEmit` clean, `npm run build` OK (the
+- `npm test` 1,250 pass (1,249 at `033bfa4` + 1 price-axis wheel test), `npx tsc --noEmit` clean, `npm run build` OK (the
   existing `features/workspace/drawer` "Attempted import error" warnings are unrelated and pre-existing).
 - Browser: production build served with the command below, then
   `CDP_URL=http://127.0.0.1:PORT node --experimental-strip-types scripts/check-measure-drawing.mjs http://127.0.0.1:3100 OUT`
