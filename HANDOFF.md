@@ -1,20 +1,36 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Before this task live (Frankfurt + Tokyo) was `83ddbb4`,
-  release 20261127144804. Current branch tip: run `git rev-parse HEAD`.
-- Current task (base `83ddbb4`): the owner asked for a gentler price-axis (right axis) drag again: the same drag
-  distance must change the price range less. No amount was given; it was measured before and after (below).
-- Status: implemented (`b29612c`) and verified locally. Deployment requested by the owner on 28 Nov 2026: internal
-  main had moved to `1efbfc8` (everytick-ops: CEX/predict/stocks server and order-execution changes, no chart or
-  deploy files), already live in both regions as release 20261127160800 (installed outside `et-git.sh deploy`, so
-  S3 `HEAD.json` still named 20261127144804 until the next canonical push republished it). It was merged into this
-  branch (not rebased; 1,195 tests, tsc and build pass after the merge), then this branch tip was pushed to canonical
-  and deployed with the guarded wrapper to Frankfurt + Tokyo, from 1efbfc8 / 20261127160800. Check the live commit
-  with `bash deploy/et-git.sh status`.
-- Earlier tasks on this branch (trade markers outside candle wicks `1a824eb`, channel/rectangle fill drag `869b49e`)
-  are complete and live; their notes and checks are in this file at `83ddbb4`.
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `cffd4be`, release
+  20261127173854 (the price-axis drag below). Current branch tip: run `git rev-parse HEAD`.
+- Current task (base `cffd4be`): the owner found the measure tool ("재기") too like a trend line and asked for it to be
+  drawn as in their reference picture (a TradingView-style date and price range). Status: implemented and verified
+  locally, pushed to this branch, not deployed (deploy only when the owner asks).
+- Earlier tasks on this branch (trade markers outside candle wicks `1a824eb`, channel/rectangle fill drag `869b49e`,
+  price-axis drag gear `b29612c`) are complete and live; the first two's notes and checks are in this file at
+  `83ddbb4`.
 
-## Price-axis drag (`lib/chart/engine.js` `priceAxisScale`)
+## Measure tool (`lib/chart/renderer.js` `measure`, drawing and hit)
+
+- Before: a line from the first point to the second with `+7.91% · 14400m` beside it, in the drawing colour (gold by
+  default), so it read as a trend line.
+- Now: the range between the two points filled at 20 %, a vertical arrow through its middle pointing at the second
+  point's price and a horizontal one pointing at its time, and a solid label 10 px from the range, above a rise and
+  below a fall (flipped, then clamped into the plot when it does not fit), centred and kept inside the plot. Label:
+  `change (percent) steps` over `N 봉`, e.g. `13,907.01 (7.91%) 1,390,701` / `240 봉`; a fall reads
+  `-13,907.01 (-7.33%) -1,390,701`. Steps are the change over `10^-dp` (ChartPane passes `priceTick`); a chart with
+  its own format (TokenChart's market cap) has no steps. Bars are counted in chart slots (closures do not count).
+  "봉" where the browser's first language is Korean, `bars`/`bar` otherwise (the chart's other words are English).
+- New measures start in `#2962FF` (`MEASURE_COLOR`, the reference picture's blue, white text); other tools keep the
+  drawing colour, and the selection bar can still recolour a measure (label text turns dark on light colours).
+  Existing saved measures keep their colour and are now drawn the new way.
+- Picking: edges, the two arrows, the label and the two handles; the rest of the fill pans, as a rectangle's does.
+- Checks: `lib/chart/measure.test.ts` (label text, placement, painting, picking, colour) and
+  `scripts/check-measure-drawing.mjs` (real app, ko-KR browser, mouse at 1280x900 and touch at 390x844, panel /
+  fullscreen / restored: kept type and colour, label text, label blue above a rise and below a fall, fill alpha 0.2,
+  arrow pixels, the arrow selects it, no page errors). Pictures from the last run: desktop and mobile panels read
+  `224.14 (0.36%) 22,414` / `34 봉` and `-224.14 (-0.36%) -22,414` / `34 봉`.
+
+## Price-axis drag (`lib/chart/engine.js` `priceAxisScale`, live since 28 Nov 2026)
 
 - History: `exp(dy/150)` -> `/250` -> `/500` -> Lightweight Charts' rule (`c8a23fb`/`bc41e95`), each still "too
   sensitive". Measured cause: the Lightweight Charts rule scales inversely with pane height, and Everytick's panes are
@@ -45,10 +61,11 @@ drag 1.34986 identical before and after. No page errors.
 
 ## Verification
 
-- `npm test` 1,193 pass (was 1,189; 4 new price-axis tests), `npx tsc --noEmit` clean, `npm run build` OK (the
+- `npm test` 1,200 pass (1,195 at `cffd4be` + 5 measure tests), `npx tsc --noEmit` clean, `npm run build` OK (the
   existing `features/workspace/drawer` "Attempted import error" warnings are unrelated and pre-existing).
 - Browser: production build served with the command below, then
-  `CDP_URL=http://127.0.0.1:PORT node --experimental-strip-types scripts/check-price-axis-drag.mjs http://127.0.0.1:3100 OUT`
+  `CDP_URL=http://127.0.0.1:PORT node --experimental-strip-types scripts/check-measure-drawing.mjs http://127.0.0.1:3100 OUT`
+  (and `scripts/check-price-axis-drag.mjs` the same way for the price axis)
   (without `CDP_URL` it launches Playwright's own Chromium). Fixtures never contact trading services; `/api/*`
   (including `/api/points/alpha/me`) is answered locally, so the alpha gate does not redirect.
 

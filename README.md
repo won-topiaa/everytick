@@ -212,6 +212,11 @@ The local browser check is `node --experimental-strip-types scripts/check-drawin
 Drag a parallel channel's lines or a rectangle's border to move it, or drag an anchor to edit it.
 Dragging inside their filled areas moves the chart instead.
 
+The **Measure** tool (`Alt+M`) draws a date and price range: the range filled in blue, arrows through its middle
+toward the second point, and a label above a rise or below a fall reading the change, its percent and its count of
+price steps (the shown decimals), over the number of bars (`봉` in a Korean browser). Pick it by its edges, arrows or
+label. The local browser check is `node --experimental-strip-types scripts/check-measure-drawing.mjs http://127.0.0.1:PORT OUTPUT_DIR`.
+
 The chart's **Fibonacci** button opens four drawing tools. Tap anchors on mobile or click on desktop
 (dragging can also place the first two anchors); select the cursor to move a drawing or drag its handles.
 
