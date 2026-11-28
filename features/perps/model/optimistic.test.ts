@@ -94,3 +94,18 @@ test("applyOptimistic deduplicates landed limit orders and previews inline repla
   assert.equal(replaced.orders.length, 1);
   assert.equal(replaced.orders[0].price, 156.5);
 });
+
+test("applyOptimistic preserves TP and SL on both market opens and resting limit orders", () => {
+  const now = 1_700_000_000_000;
+  const mktWithTpSl: OptimisticAction = {
+    id: "m-tp", owner: "W", kind: "market", symbol: "SOL", side: "long", size: 1, price: 70, leverage: 5, tp: 78, sl: 66, sub: 0, createdAt: now, state: "sent",
+  };
+  const limWithTpSl: OptimisticAction = {
+    id: "l-tp", owner: "W", kind: "limit", symbol: "BTC", side: "short", size: 0.01, price: 62_000, tp: 59_000, sl: 63_500, sub: 0, createdAt: now, state: "sent",
+  };
+  const res = applyOptimistic({ positions: [], orders: [] }, [mktWithTpSl, limWithTpSl], [{ symbol: "SOL", mark: 70 }, { symbol: "BTC", mark: 61_000 }], now + 50);
+  assert.equal(res.positions[0].tp, 78);
+  assert.equal(res.positions[0].sl, 66);
+  assert.equal(res.orders[0].tp, 59_000);
+  assert.equal(res.orders[0].sl, 63_500);
+});

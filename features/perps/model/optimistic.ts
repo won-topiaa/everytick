@@ -10,6 +10,8 @@ export interface OptimisticAction {
   size?: number;
   price?: number;
   leverage?: number;
+  tp?: number | null;
+  sl?: number | null;
   sub: number;
   isolated?: boolean;
   reduceOnly?: boolean;
@@ -64,17 +66,21 @@ export function applyOptimistic(
     } else if ((a.kind === "limit" || a.kind === "stop") && a.size && a.size > 0 && a.price && a.price > 0 && a.side) {
       const optId = "opt:" + a.id;
       const wantBuy = a.side === "long";
-      const alreadyOnChain =
-        a.state !== "submitting" &&
-        orders.some(
-          (o) =>
-            !o.id.startsWith("opt:") &&
-            o.symbol === a.symbol &&
-            o.sub === a.sub &&
-            isBuySide(o.side) === wantBuy &&
-            Math.abs(o.price - a.price!) <= Math.max(1e-8, a.price! * 0.0005) &&
-            Math.abs(o.size + o.filled - a.size!) <= Math.max(1e-8, a.size! * 0.02),
+      const matchPred = (o: Resting) =>
+        !o.id.startsWith("opt:") &&
+        o.symbol === a.symbol &&
+        o.sub === a.sub &&
+        isBuySide(o.side) === wantBuy &&
+        Math.abs(o.price - a.price!) <= Math.max(1e-8, a.price! * 0.0005) &&
+        Math.abs(o.size + o.filled - a.size!) <= Math.max(1e-8, a.size! * 0.02);
+      const alreadyOnChain = a.state !== "submitting" && orders.some(matchPred);
+      if (alreadyOnChain && (a.tp != null || a.sl != null)) {
+        orders = orders.map((o) =>
+          matchPred(o)
+            ? { ...o, tp: o.tp ?? a.tp ?? null, sl: o.sl ?? a.sl ?? null }
+            : o,
         );
+      }
       if (!alreadyOnChain && !orders.some((o) => o.id === optId)) {
         orders = [
           {
@@ -86,6 +92,8 @@ export function applyOptimistic(
             size: a.size,
             filled: 0,
             sub: a.sub,
+            ...(a.tp != null ? { tp: a.tp } : {}),
+            ...(a.sl != null ? { sl: a.sl } : {}),
           },
           ...orders,
         ];
@@ -119,6 +127,8 @@ export function applyOptimistic(
           existing.side = nextSide;
           existing.size = nextAbs;
           existing.value = mark != null ? nextAbs * mark : existing.value;
+          if (a.tp != null) existing.tp = a.tp;
+          if (a.sl != null) existing.sl = a.sl;
         }
       } else if (entry > 0) {
         const value = mark != null ? a.size * mark : a.size * entry;
@@ -134,8 +144,8 @@ export function applyOptimistic(
             liq: null,
             margin,
             pnl: 0,
-            tp: null,
-            sl: null,
+            tp: a.tp ?? null,
+            sl: a.sl ?? null,
             sub: a.sub,
             isolated: !!a.isolated,
             value,

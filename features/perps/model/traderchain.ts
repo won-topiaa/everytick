@@ -64,7 +64,15 @@ export function triggerLists(long: boolean, assetId: number, seq: number | undef
 export interface AssetInfo { symbol: string; baseLotsDecimals: number }
 export interface ApiPosition { symbol: string; basePositionLots: string; virtualQuotePositionLots: string; entryPriceUsd: string }
 /** `spotCollaterals`: in the shape Phoenix's API answers it ({ symbol, balance in native units, decimals }) */
-export interface ApiSub { subaccountIndex: number; collateral: string; positions: ApiPosition[]; orders: unknown[]; spotCollaterals?: { symbol: string; balance: string; decimals: number }[] }
+export interface ApiPendingTrigger { symbol: string; greater: boolean; triggerTicks: string; side: "bid" | "ask" }
+export interface ApiSub {
+  subaccountIndex: number;
+  collateral: string;
+  positions: ApiPosition[];
+  orders: unknown[];
+  spotCollaterals?: { symbol: string; balance: string; decimals: number }[];
+  pendingTriggers?: ApiPendingTrigger[];
+}
 /** The asset index Phoenix gives native SOL among a trader's spot collaterals (rise: NATIVE_SOL_ASSET_INDEX, 0xFFFF0000). */
 export const NATIVE_SOL_ASSET_INDEX = 0xffff0000;
 
@@ -72,25 +80,37 @@ export function snapshotOf(subs: ChainSub[], assets: Map<number, AssetInfo>, tri
   const subaccounts = subs
     .slice()
     .sort((a, b) => a.sub - b.sub)
-    .map((s): ApiSub => ({
-      subaccountIndex: s.sub,
-      collateral: String(s.collateralLots),
-      ...(s.spotBalances?.length ? { spotCollaterals: s.spotBalances.map(row => {
-        const asset = registry.find(a => a.assetIndex === row.assetIndex);
-        if (!asset) throw Error("Unknown Phoenix collateral");
-        return { symbol: asset.symbol, decimals: asset.decimals, balance: row.balance };
-      }).concat(s.solLamports && String(s.solLamports) !== "0" ? [{ symbol: "SOL", decimals: 9, balance: String(s.solLamports) }] : []) }
-        : s.solLamports != null && String(s.solLamports) !== "0" ? { spotCollaterals: [{ symbol: "SOL", balance: String(s.solLamports), decimals: 9 }] } : {}),
-      positions: s.positions.flatMap((p) => {
+    .map((s): ApiSub => {
+      const subTriggers = triggers?.get(s.sub) || [];
+      const pendingTriggers = s.positions.flatMap((p) => {
         const a = assets.get(p.assetId);
         const lots = Number(p.baseLots);
-        if (!a || !lots) return [];
-        const size = Math.abs(lots) / 10 ** a.baseLotsDecimals;
-        const entry = Math.abs(Number(p.virtualQuoteLots)) / QUOTE_LOTS_PER_USD / size;
-        return [{ symbol: a.symbol, basePositionLots: String(p.baseLots), virtualQuotePositionLots: String(p.virtualQuoteLots), entryPriceUsd: Number.isFinite(entry) ? String(+entry.toPrecision(10)) : "0", ...triggerLists(lots > 0, p.assetId, p.seq, triggers?.get(s.sub) || []) }];
-      }),
-      orders: [],
-    }));
+        if (!a || lots !== 0 || !subTriggers.length) return [];
+        return subTriggers
+          .filter((t) => t.assetId === p.assetId && (p.seq == null || t.seq === p.seq || t.seq === 0))
+          .map((t) => ({ symbol: a.symbol, greater: t.greater, triggerTicks: t.triggerTicks, side: t.side }));
+      });
+      return {
+        subaccountIndex: s.sub,
+        collateral: String(s.collateralLots),
+        ...(s.spotBalances?.length ? { spotCollaterals: s.spotBalances.map(row => {
+          const asset = registry.find(a => a.assetIndex === row.assetIndex);
+          if (!asset) throw Error("Unknown Phoenix collateral");
+          return { symbol: asset.symbol, decimals: asset.decimals, balance: row.balance };
+        }).concat(s.solLamports && String(s.solLamports) !== "0" ? [{ symbol: "SOL", decimals: 9, balance: String(s.solLamports) }] : []) }
+          : s.solLamports != null && String(s.solLamports) !== "0" ? { spotCollaterals: [{ symbol: "SOL", balance: String(s.solLamports), decimals: 9 }] } : {}),
+        positions: s.positions.flatMap((p) => {
+          const a = assets.get(p.assetId);
+          const lots = Number(p.baseLots);
+          if (!a || !lots) return [];
+          const size = Math.abs(lots) / 10 ** a.baseLotsDecimals;
+          const entry = Math.abs(Number(p.virtualQuoteLots)) / QUOTE_LOTS_PER_USD / size;
+          return [{ symbol: a.symbol, basePositionLots: String(p.baseLots), virtualQuotePositionLots: String(p.virtualQuoteLots), entryPriceUsd: Number.isFinite(entry) ? String(+entry.toPrecision(10)) : "0", ...triggerLists(lots > 0, p.assetId, p.seq, subTriggers) }];
+        }),
+        orders: [],
+        ...(pendingTriggers.length ? { pendingTriggers } : {}),
+      };
+    });
   return { snapshot: { subaccounts }, source: "chain", splines: subs.reduce((m, s) => Math.max(m, s.splines || 0), 0) };
 }
 
