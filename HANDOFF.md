@@ -59,6 +59,52 @@
   price-axis drag gear `b29612c`) are complete and live; the first two's notes and checks are in this file at
   `83ddbb4`.
 
+## Planned, not built: orders from a drawn line (owner, 28 Nov 2026: plan A, "write it down, don't add it yet")
+
+- Ask: when price touches a trend line the owner drew, open a long or short, with settings such as R:R and SL/TP.
+- Decision: plan A. It runs in the browser while the chart tab is open, signs with the one-click session (Cross
+  margin only, as the algos do), and keeps no key on the server. Plan B (the server trading 24/7) was not chosen
+  because the server would have to hold a delegated trading key.
+- Entry point: an "Order" button on the selected drawing's toolbar, next to `DrawingAlert` (ChartPane `sel-bar`), for
+  trend, ray, extended and horizontal lines. An armed line is drawn dashed with an icon, and SL/TP preview lines are
+  drawn from the settings.
+- Runner: a pure decision module plus a runner, as `features/perps/model/algos.ts` + `algorun.ts`.
+  - The line's price at a time comes from `features/alerts/chartrules.ts` `lineAt(drawingSource(d, log), t)`
+    (log-aware, the same rule the server alerts use).
+  - Triggers: touch / cross up / cross down via `crossed()`, or a bar *close* beyond the line on a chosen timeframe
+    (filters wick fakeouts).
+  - It fires once, then disarms.
+- Execution: a Phoenix market order (later also a limit at the line). SL/TP go in the same transaction (relay
+  `takeProfit`/`stopLoss`, as the ticket sends them), signed with `activeSession` (`features/perps/orders.ts`). It
+  never falls back to another venue (same rule as `tryResilientPerpFallback`'s `tpOn` guard).
+- Horizontal lines can instead be real resting Phoenix orders (limit/stop), which keep working with the tab closed.
+- Tab closed: the existing server drawing alert (Telegram, `features/alerts/server/monitor.ts`) can say "line touched,
+  no order sent".
+- Storage: per symbol in this browser, keyed by drawing id; deleting the drawing removes its plan.
+- Settings v1 (must have):
+  - side
+  - trigger (touch / cross up / cross down / close beyond + timeframe)
+  - size ($, or risk % of the account: size = risk $ / |entry − SL|)
+  - leverage
+  - SL (price / % from entry / beyond the line by %)
+  - TP (R:R multiple of the SL distance / price / %)
+- Later (nice to have):
+  - entry type (market with max slippage, or limit at the line)
+  - validity (once / until a time)
+  - existing position (skip / add / flip)
+  - caps (max notional, fires per day, daily loss limit)
+  - confirm before sending
+  - notices (toast + Telegram)
+- Limits to state in the UI:
+  - the tab must stay open; phones pause background tabs
+  - Cross only
+  - Phoenix TP/SL always covers 100% of the position
+  - fast moves slip past the line
+- Tests when built:
+  - decisions: crossings, close confirmation, risk sizing, SL/TP from R:R
+  - the runner with a fake clock
+  - a browser check with fixtures and a mocked `/api/tx`
+
 ## Script editor (`lib/chart/script/`, `features/charts/ScriptEditor.tsx`)
 
 - Language: `lexer.js` (4-space blocks; brackets or an indent that is not a multiple of 4 continue a line),
