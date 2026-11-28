@@ -241,6 +241,12 @@ A selected drawing's toolbar sets its line width (Auto or 1-6 px; text has none)
 On chart has a width beside it for all its lines (Auto or 1-6 px; per-plot widths stay in its Settings). The local
 browser check is `node --experimental-strip-types scripts/check-line-width.mjs http://127.0.0.1:PORT OUTPUT_DIR`.
 
+**Indicator legend**: under the prices, one row per indicator on the price chart, its name and inputs (`SMA 50 close`)
+and each plot's value on the candle under the crosshair (the newest otherwise) in that plot's colour; an indicator in
+its own pane shows its values beside the pane's name. Hovering a row (tapping it on a phone) shows hide/show, settings
+and remove; a hidden indicator stays listed, greyed, with its eye; the chevron folds the legend (remembered). The
+local browser check is `node --experimental-strip-types scripts/check-study-legend.mjs http://127.0.0.1:PORT OUTPUT_DIR`.
+
 **Script editor** (the chart's `Script` / `{ }` button, or Indicators › Write your own): your own indicator in a
 subset of Pine Script v5/v6, kept in this browser and saved as you type. `indicator()`, inputs (`input.int`, `float`,
 `bool`, `string`, `source`), variables, `var`, `x[n]`, `if`/`for`/`while`/`switch`, your own functions and tuples;

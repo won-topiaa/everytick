@@ -2,7 +2,7 @@
 
 - Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `3a09711`, release
   20261128134112 (script editor and order ticket below, merged with canonical `80eda49`); later commits on this branch
-  are this file only. Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
+  (indicator legend) are not live. Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
 - Script editor step 1 + order ticket (base `877baf4`): done and live. Deployed on the owner's request on 28 Nov 2026
   (owner chose to include the TP/SL fallback block). Canonical had moved 7 commits (everytick-ops: Phoenix routing,
   TP/SL lines for isolated positions…); merged as `3a09711` with one conflict in `Ticket.tsx`
@@ -10,6 +10,16 @@
   tests + tsc; guarded switch Frankfurt then Tokyo, CloudFront invalidated; both regions on `3a09711`, services active,
   public 200, and `scripts/check-script-editor.mjs` passed against https://everytick.xyz (desktop and phone). The
   ticket changes were not tried with a real order (needs a wallet).
+- Current task (base `29b8215`, not deployed): the indicator legend (owner, 28 Nov 2026, with a TradingView picture:
+  "show the indicators in use, each moving average's value in its own colour"). Done, checked locally, pushed.
+  `features/charts/model/studylegend.ts` (rows: name + inputs, values per plot at a bar, colours from customColor /
+  per-bar colours / line / study), `boundedengine.js` `studyLegend`/`buildStudyRows` (DOM under the OHLC line, rebuilt
+  only when the rows' shape changes, values updated per frame; buttons emit `study-legend` {action, index}),
+  `panedrenderer.js` `paneLegend` (pane values on the crosshair layer beside the pane name, so pane scrolling and
+  clipping need nothing new), ChartPane handles the buttons (`withStudyHidden`, `IndicatorMenu startEdit`, remove),
+  fold state in `et-chart-legend`. Checks: `model/studylegend.test.ts`, the pane test in `interactions.test.ts`,
+  `scripts/check-study-legend.mjs` (rows and colours vs the engine's values on the newest and a hovered bar, RSI beside
+  its pane, eye, settings, remove, fold; 1280x900 and 390x844).
 - Open question from the owner: why Phoenix orders fail often. Not measured: reading the Frankfurt journal was denied
   by the session's permission check, and the relay does not log `ok:false` reasons anyway (only thrown errors, as
   "order prepare failed"). Causes seen in code: isolated margin takes only USDC (relay "Isolated margin needs USDC
@@ -175,11 +185,11 @@ drag 1.34986 identical before and after. No page errors.
 
 ## Verification
 
-- `npm test` 1,240 pass (1,226 at `877baf4` + 13 script + 1 pane test), `npx tsc --noEmit` clean, `npm run build` OK (the
+- `npm test` 1,249 pass (1,244 at `3a09711` + 4 legend + 1 pane legend test), `npx tsc --noEmit` clean, `npm run build` OK (the
   existing `features/workspace/drawer` "Attempted import error" warnings are unrelated and pre-existing).
 - Browser: production build served with the command below, then
   `CDP_URL=http://127.0.0.1:PORT node --experimental-strip-types scripts/check-measure-drawing.mjs http://127.0.0.1:3100 OUT`
-  (and `scripts/check-price-axis-drag.mjs`, `check-fib-colors.mjs`, `check-legend-change.mjs`, `check-line-width.mjs`, `check-script-editor.mjs` the same way)
+  (and `scripts/check-price-axis-drag.mjs`, `check-fib-colors.mjs`, `check-legend-change.mjs`, `check-line-width.mjs`, `check-script-editor.mjs`, `check-study-legend.mjs` the same way)
   (without `CDP_URL` it launches Playwright's own Chromium). Fixtures never contact trading services; `/api/*`
   (including `/api/points/alpha/me`) is answered locally, so the alpha gate does not redirect.
 
