@@ -1,7 +1,9 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `3f6480d`, release
-  20261129072351 (Phoenix's refusal reason shown; before it `a7129f8` the phone's first screen). Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is everytick-ops' `c530385`,
+  release 20261129083027, built on our `a24e67f` (Phoenix activation diagnostics + raw trader-account check), so all
+  of ours is live. Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
+  install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
 - Merged everytick-ops `061536c` ("deterministic Phoenix activation": finalized blockhash for the register tx,
   processed-commitment checks, retries; it kept `phoenixRefusal`) as `88606df`; conflicts in orders.ts (kept the
   wallet-change line) and the relay's refusal branch (their special cases + our log). Added `sub0Raw()`: the main
@@ -9,7 +11,7 @@
   decode, and on Phoenix's `unexpected_register_trader_instruction` an account that is there lets the order go on.
   The log line now ends "signed programs: …; trader account: open | there, not readable | none". Gate locally 1,277
   tests + tsc + build; check-phone-home and check-exit-ideas pass. The owner uses Phantom (Lighthouse guard).
-- Current task (deploy requested): the owner's retry showed "Phoenix said: unexpected_register_trader_instruction
+- Live (via c530385): the owner's retry showed "Phoenix said: unexpected_register_trader_instruction
   (HTTP 400)". Not our packing: a throwaway key's registration packed exactly as the relay does (compute budget ×2 +
   Phoenix's 2 instructions, legacy) passes Phoenix's instruction check and stops only at "AccountNotFound" (no SOL);
   the relay's account check address equals Phoenix's `traderPda`. Phoenix decides at send time whether
