@@ -36,8 +36,9 @@ function loadSponsorKeypair() {
   return null;
 }
 const sponsorKp = loadSponsorKeypair();
-const sponsorBalCache = { at: 0, lamports: 0 };
+const sponsorBalCache = { at: 0, lamports: 0, inflight: null };
 const walletBalCache = new Map();
+const walletBalInflight = new Map();
 const sponsorUse = { day: 0, total: 0, wallets: new Map() };
 
 function rollSponsorDay(now = Date.now()) {
@@ -81,29 +82,54 @@ function sponsorRecord(wallet, cost = SPONSOR_EST_GAS, now = Date.now()) {
   }
 }
 
+function refreshSponsorBalance() {
+  if (!sponsorKp) return Promise.resolve(0);
+  if (sponsorBalCache.inflight) return sponsorBalCache.inflight;
+  sponsorBalCache.inflight = rpcCall("getBalance", [sponsorKp.publicKey.toBase58(), { commitment: "confirmed" }])
+    .then((r) => {
+      sponsorBalCache.lamports = Math.max(0, Number(r?.value || 0));
+      sponsorBalCache.at = Date.now();
+      return sponsorBalCache.lamports;
+    })
+    .catch(() => sponsorBalCache.lamports)
+    .finally(() => { sponsorBalCache.inflight = null; });
+  return sponsorBalCache.inflight;
+}
+
 async function sponsorBalance() {
   if (!sponsorKp) return 0;
-  const now = Date.now();
-  if (now - sponsorBalCache.at < 30_000) return sponsorBalCache.lamports;
-  try {
-    const r = await rpcCall("getBalance", [sponsorKp.publicKey.toBase58(), { commitment: "confirmed" }]);
-    sponsorBalCache.lamports = Math.max(0, Number(r?.value || 0));
-    sponsorBalCache.at = now;
-  } catch { /* keep cached */ }
-  return sponsorBalCache.lamports;
+  const age = Date.now() - sponsorBalCache.at;
+  if (sponsorBalCache.at > 0 && age < 120_000) {
+    if (age > 20_000) void refreshSponsorBalance();
+    return sponsorBalCache.lamports;
+  }
+  return refreshSponsorBalance();
+}
+
+function refreshWalletLamports(wallet) {
+  let p = walletBalInflight.get(wallet);
+  if (p) return p;
+  p = rpcCall("getBalance", [wallet, { commitment: "processed" }])
+    .then((r) => {
+      const lamports = Math.max(0, Number(r?.value || 0));
+      if (walletBalCache.size > 5_000) walletBalCache.clear();
+      walletBalCache.set(wallet, { at: Date.now(), lamports });
+      return lamports;
+    })
+    .catch(() => walletBalCache.get(wallet)?.lamports ?? Number.POSITIVE_INFINITY)
+    .finally(() => { walletBalInflight.delete(wallet); });
+  walletBalInflight.set(wallet, p);
+  return p;
 }
 
 async function walletLamportsCached(wallet) {
   const now = Date.now();
   const hit = walletBalCache.get(wallet);
-  if (hit && now - hit.at < 5_000) return hit.lamports;
-  try {
-    const r = await rpcCall("getBalance", [wallet, { commitment: "processed" }]);
-    const lamports = Math.max(0, Number(r?.value || 0));
-    if (walletBalCache.size > 5_000) walletBalCache.clear();
-    walletBalCache.set(wallet, { at: now, lamports });
-    return lamports;
-  } catch { return Number.POSITIVE_INFINITY; }
+  if (hit && now - hit.at < 45_000) {
+    if (now - hit.at > 4_000) void refreshWalletLamports(wallet);
+    return hit.lamports;
+  }
+  return refreshWalletLamports(wallet);
 }
 
 async function pickSponsor(authority, kind, feePayer, ixs, gasless, positionAuthority) {
@@ -642,12 +668,12 @@ async function lotDecimals(symbol) {
   return Number.isFinite(d) ? d : NaN;
 }
 
-/** Server-side mark for slippage limits: read from local web process (Phoenix WS) first, API only as fallback. */
-const markCache = { at: 0, marks: new Map() };
+/** Server-side mark for slippage limits: stale-while-revalidate from local web process (0ms hot-path read), API as fallback. */
+const markCache = { at: 0, marks: new Map(), inflight: null };
 /**
- * A position's size in base lots, for capping a reduce-only order. Read from the trader account on chain (the
- * first RPC endpoint is our own node); Phoenix's API, which limits each host and answers 429 when the terminal is
- * busy, only when the chain cannot be read or the account quotes with splines. null when neither answered: "no position" must never be said then.
+ * A position's size in base lots, for capping a reduce-only order. Read from the trader account on chain at `processed`
+ * commitment (so closing immediately after opening sees the fill 1-2 slots earlier without waiting for `confirmed`);
+ * Phoenix's API only when the chain cannot be read or the account quotes with splines.
  */
 async function positionLots(authority, symbol, sub) {
   try {
@@ -655,7 +681,7 @@ async function positionLots(authority, symbol, sub) {
     const market = client.exchange.market(symbol);
     if (market && Number.isInteger(market.assetId)) {
       const address = await venue.getPhoenixTraderSubaccountAddress({ authority, traderPdaIndex: 0, subaccountIndex: sub });
-      const info = await rpcCall("getAccountInfo", [String(address), { encoding: "base64", commitment: "confirmed" }]);
+      const info = await rpcCall("getAccountInfo", [String(address), { encoding: "base64", commitment: "processed" }]);
       if (!info?.value) return 0;
       const trader = venue.decodeTrader(new Uint8Array(Buffer.from(info.value.data[0], "base64")));
       // a spline maker's fills settle into its account later: its size comes from the API below
@@ -672,8 +698,9 @@ async function positionLots(authority, symbol, sub) {
   return Number(pos?.basePositionLots || 0);
 }
 
-async function serverMark(symbol) {
-  if (Date.now() - markCache.at > 2000) {
+function refreshServerMarks() {
+  if (markCache.inflight) return markCache.inflight;
+  markCache.inflight = (async () => {
     let loaded = false;
     try {
       const r = await fetch(webUrl + "/api/live/markets", { cache: "no-store", signal: AbortSignal.timeout(1200) });
@@ -703,24 +730,32 @@ async function serverMark(symbol) {
         if (next.size) { markCache.marks = next; markCache.at = Date.now(); }
       } catch { /* use what we have */ }
     }
+  })().finally(() => { markCache.inflight = null; });
+  return markCache.inflight;
+}
+
+async function serverMark(symbol) {
+  const age = Date.now() - markCache.at;
+  if (markCache.marks.size > 0 && age < 15_000) {
+    if (age > 1200) void refreshServerMarks();
+    return markCache.marks.get(symbol) || null;
   }
+  await refreshServerMarks();
   return markCache.marks.get(symbol) || null;
 }
 
 const bookTouchCache = new Map();
-async function serverBookTouch(symbol, side, qty) {
-  const key = String(symbol || "").toUpperCase();
-  let snap = bookTouchCache.get(key);
-  if (!snap || Date.now() - snap.at > 1000) {
+const bookTouchInflight = new Map();
+function refreshBookTouch(key) {
+  let p = bookTouchInflight.get(key);
+  if (p) return p;
+  p = (async () => {
+    let snap = null;
     try {
       const r = await fetch(webUrl + "/api/live/book?symbol=" + encodeURIComponent(key), { cache: "no-store", signal: AbortSignal.timeout(800) });
       if (r.ok) {
         const j = await r.json();
-        if (j?.book) {
-          snap = { at: Date.now(), book: j.book };
-          bookTouchCache.set(key, snap);
-          if (bookTouchCache.size > 150) bookTouchCache.delete(bookTouchCache.keys().next().value);
-        }
+        if (j?.book) snap = { at: Date.now(), book: j.book };
       }
     } catch { /* fallback below */ }
     if (!snap) {
@@ -731,12 +766,21 @@ async function serverBookTouch(symbol, side, qty) {
           const b = pj?.market?.l2Orderbook;
           if (b && (Array.isArray(b.asks) || Array.isArray(b.bids))) {
             snap = { at: Date.now(), book: { asks: b.asks || [], bids: b.bids || [] } };
-            bookTouchCache.set(key, snap);
           }
         }
       } catch { /* fallback to mark */ }
     }
-  }
+    if (snap) {
+      bookTouchCache.set(key, snap);
+      if (bookTouchCache.size > 150) bookTouchCache.delete(bookTouchCache.keys().next().value);
+    }
+    return snap;
+  })().finally(() => { bookTouchInflight.delete(key); });
+  bookTouchInflight.set(key, p);
+  return p;
+}
+
+function walkBookTouch(snap, side, qty) {
   const levels = side === venue.Side.Bid ? snap?.book?.asks : snap?.book?.bids;
   if (!Array.isArray(levels) || !levels.length) return null;
   const topPx = Number(levels[0]?.[0]);
@@ -753,6 +797,38 @@ async function serverBookTouch(symbol, side, qty) {
     if (left <= 1e-12) break;
   }
   return worst;
+}
+
+export function resolveFastTouchPrice({ cachedTouch, clientTouchPrice, mark }) {
+  if (Number.isFinite(cachedTouch) && cachedTouch > 0) return cachedTouch;
+  const clientPx = Number(clientTouchPrice);
+  if (Number.isFinite(clientPx) && clientPx > 0) {
+    if (!(Number.isFinite(mark) && mark > 0) || Math.abs(clientPx / mark - 1) < 0.08) {
+      return clientPx;
+    }
+  }
+  return null;
+}
+
+async function serverBookTouch(symbol, side, qty, opts = {}) {
+  const key = String(symbol || "").toUpperCase();
+  let snap = bookTouchCache.get(key);
+  const age = snap ? Date.now() - snap.at : Infinity;
+  if (snap && age < 5000) {
+    if (age > 850) void refreshBookTouch(key);
+    return walkBookTouch(snap, side, qty);
+  }
+  const fastClient = resolveFastTouchPrice({
+    cachedTouch: null,
+    clientTouchPrice: opts.clientTouchPrice,
+    mark: opts.mark,
+  });
+  if (fastClient !== null) {
+    void refreshBookTouch(key);
+    return fastClient;
+  }
+  snap = (await refreshBookTouch(key)) || snap;
+  return walkBookTouch(snap, side, qty);
 }
 
 /**
@@ -1409,11 +1485,10 @@ async function buildWith(body, active) {
       const existingIso = await allocateIsolatedSubaccountOnChain(authority, marketMetaEarly.assetId).catch(() => null);
       if (existingIso && !existingIso.needsRegistration) checkSub = existingIso.sub;
     }
-    const lots = await positionLots(authority, symbol, checkSub);
+    const [lots, dec] = await Promise.all([positionLots(authority, symbol, checkSub), lotDecimals(symbol)]);
     if (lots == null) return { ok: false, code: "network", message: "Your position could not be read just now. Try again in a moment." };
     if (!lots) return { ok: false, message: "Reduce only is on, but you have no open position in this market. Turn off Reduce only to open a new position." };
     if ((lots > 0) !== (side === venue.Side.Ask)) return { ok: false, message: "Reduce-only: this order would open or grow a position." };
-    const dec = await lotDecimals(symbol);
     if (Number.isFinite(dec)) {
       const held = Math.abs(lots) / 10 ** dec;
       if (qty > held) qtyEff = held;
@@ -1438,7 +1513,7 @@ async function buildWith(body, active) {
     const marginUsd = (qtyEff * ref) / leverage;
     const slip = Math.min(0.05, Math.max(0.001, Number(body.slippage) || 0.01));
     const touchPx = kind === "market"
-      ? ((await serverBookTouch(symbol, side, qtyEff)) ?? (Number(body.touchPrice) > 0 ? Number(body.touchPrice) : null))
+      ? ((await serverBookTouch(symbol, side, qtyEff, { clientTouchPrice: body.touchPrice, mark })) ?? (Number(body.touchPrice) > 0 ? Number(body.touchPrice) : null))
       : null;
 
     let isoSub = sub > 0 ? sub : 0;
@@ -1594,7 +1669,7 @@ async function buildWith(body, active) {
     if (!(mark > 0)) return { ok: false, message: "No price for this market right now. Try again in a moment." };
     const slip = Math.min(0.05, Math.max(0.001, Number(body.slippage) || 0.01));
     const marketMeta = client.exchange.market(symbol);
-    const touchPx = (await serverBookTouch(symbol, side, qtyEff)) ?? (Number(body.touchPrice) > 0 ? Number(body.touchPrice) : null);
+    const touchPx = (await serverBookTouch(symbol, side, qtyEff, { clientTouchPrice: body.touchPrice, mark })) ?? (Number(body.touchPrice) > 0 ? Number(body.touchPrice) : null);
     const limit = computeMarketPriceLimit({ market: marketMeta, side, mark, touchPrice: touchPx, slip });
     const problem = body.reduceOnly ? null : exitProblem(side === venue.Side.Bid, mark, tp, sl);
     if (problem) return { ok: false, message: problem };
@@ -1912,6 +1987,11 @@ async function buildWith(body, active) {
   // Auto-reclaim cross subaccount 0 positionAuthority when the wallet itself signs (`!positionAuthority && sub === 0`)
   // while an expired, low-SOL, or another-device 1-click key is still set on chain, so Limit/Market/Cancel orders never stall.
   const RECLAIMABLE_KINDS = new Set(["market", "limit", "stop", "replace", "scale", "bracket", "cancel", "cancel-all"]);
+  const autoDelegate = sub === 0 && !positionAuthority && feePayer === authority && KEY.test(String(body.autoDelegate || "")) && body.autoDelegate !== authority
+    ? String(body.autoDelegate)
+    : null;
+  let autoDelegateIxs = null;
+  let autoDelegateExtra = [];
   if (sub === 0 && !positionAuthority && feePayer === authority && RECLAIMABLE_KINDS.has(kind) && ixs.length > 0) {
     try {
       const [c0] = await subsOnChain(authority, [0]);
@@ -1924,6 +2004,24 @@ async function buildWith(body, active) {
         });
         ixs = [reclaimIx, ...ixs];
       }
+      if (autoDelegate && c0?.positionAuthority !== autoDelegate && (kind === "market" || kind === "limit" || kind === "scale" || kind === "stop")) {
+        autoDelegateIxs = [
+          ...(c0?.swapOff ? [] : [await swapOffIx(authority, 0)]),
+          await client.ixs.buildDelegateTrader({
+            traderWallet: authority,
+            traderPdaIndex: 0,
+            traderSubaccountIndex: 0,
+            newPositionAuthority: autoDelegate,
+          }),
+        ];
+        const wBal = await walletLamportsCached(authority);
+        if (Number.isFinite(wBal) && wBal >= 18_000_000) {
+          const plan = sessionFundingLamports(3_500_000, wBal);
+          if (plan.ok && plan.lamports > 0) {
+            autoDelegateExtra = [SystemProgram.transfer({ fromPubkey: new PublicKey(authority), toPubkey: new PublicKey(autoDelegate), lamports: plan.lamports })];
+          }
+        }
+      }
     } catch { /* proceed with built instructions if chain pre-read unavailable */ }
   }
 
@@ -1931,6 +2029,14 @@ async function buildWith(body, active) {
     try {
       const deposit = await fundingInstructions(authority, body.funding);
       if (!deposit?.length || (kind !== "fund" && !ixs.length)) throw new Error("Empty Phoenix instructions");
+      if (autoDelegate && autoDelegateIxs?.length) {
+        try {
+          const withDelegate = [...deposit, ...ixs, ...autoDelegateIxs, ...autoDelegateExtra];
+          const sp = await pickSponsor(authority, kind, feePayer, withDelegate, body.gasless);
+          const out = await packFunded(authority, positionAuthority, withDelegate, body.speed, sp);
+          if (out?.ok) return { ...out, delegated: autoDelegate };
+        } catch { /* fall back to plain funded order if tx exceeds size limit */ }
+      }
       const combined = [...deposit, ...ixs];
       const sponsor = await pickSponsor(authority, kind, feePayer, combined, body.gasless);
       return await packFunded(authority, positionAuthority, combined, body.speed, sponsor);
@@ -1945,6 +2051,26 @@ async function buildWith(body, active) {
         message: safeMsg ? msg : "Could not verify the deposit and order with Phoenix. Refresh and try again.",
       };
     }
+  }
+  if (autoDelegate && autoDelegateIxs?.length) {
+    try {
+      const withDelIxs = [...ixs, ...autoDelegateIxs];
+      const sp = await pickSponsor(authority, kind, feePayer, [...withDelIxs, ...autoDelegateExtra], body.gasless, positionAuthority);
+      const effPayer = sp ? sp.publicKey.toBase58() : feePayer;
+      const delTx = await pack(effPayer, withDelIxs, sp ? [] : autoDelegateExtra, {
+        speed: body.speed,
+        symbol,
+        sessionPayer: false,
+        sponsorKp: sp,
+        sponsorFor: sp ? authority : null,
+      });
+      return {
+        ok: true,
+        tx: delTx,
+        delegated: autoDelegate,
+        ...(sp ? { sponsored: true, sponsor: sp.publicKey.toBase58() } : {}),
+      };
+    } catch { /* fall back to plain order if bundled delegate fails simulation or size */ }
   }
   const refillIx = await autoPhoenixSolGasRefillIx(authority, feePayer, kind);
   const candidateIxs = refillIx ? [refillIx, ...ixs] : ixs;
@@ -2241,14 +2367,16 @@ if (process.env.RELAY_NO_LISTEN !== "1") {
     // Proactive zero-wait background keepers: blockhash, mark prices, baseline priority fees, and Phoenix ALT.
     const warmBaseline = () => {
       void refreshBlockhash().catch(() => undefined);
-      void serverMark("SOL").catch(() => undefined);
+      void refreshServerMarks().catch(() => undefined);
       void cachedPhoenixAlts().catch(() => undefined);
+      void refreshSponsorBalance().catch(() => undefined);
       void computePriorityFee([PHOENIX_PROGRAM], "standard").then((fee) => feeCache.set("standard:global", { at: Date.now(), fee })).catch(() => undefined);
       void computePriorityFee([PHOENIX_PROGRAM], "fast").then((fee) => feeCache.set("fast:global", { at: Date.now(), fee })).catch(() => undefined);
     };
     warmBaseline();
     setInterval(() => { void refreshBlockhash().catch(() => undefined); }, 800).unref?.();
-    setInterval(() => { void serverMark("SOL").catch(() => undefined); }, 1500).unref?.();
+    setInterval(() => { void refreshServerMarks().catch(() => undefined); }, 1500).unref?.();
+    setInterval(() => { void refreshSponsorBalance().catch(() => undefined); }, 15_000).unref?.();
     setInterval(() => {
       void computePriorityFee([PHOENIX_PROGRAM], "standard").then((fee) => feeCache.set("standard:global", { at: Date.now(), fee })).catch(() => undefined);
       void computePriorityFee([PHOENIX_PROGRAM], "fast").then((fee) => feeCache.set("fast:global", { at: Date.now(), fee })).catch(() => undefined);

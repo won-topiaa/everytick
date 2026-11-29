@@ -261,5 +261,11 @@ export async function getMultiple(keys: string[], commitment = "confirmed"): Pro
 }
 export async function getProgramAccounts(program: string, filters: unknown[], dataSlice?: { offset: number; length: number }) {
   const r = await rpc<any[]>("getProgramAccounts", [program, { encoding: "base64", commitment: "confirmed", filters, ...(dataSlice ? { dataSlice } : {}) }], 30_000);
-  return r.map((x) => ({ pubkey: x.pubkey as string, data: Buffer.from(x.account.data[0], "base64") }));
+  const out = new Array<{ pubkey: string; data: Buffer }>(r.length);
+  for (let i = 0; i < r.length; i++) {
+    if ((i & 2047) === 2047) await new Promise<void>((resolve) => setImmediate(resolve));
+    const x = r[i];
+    out[i] = { pubkey: x.pubkey as string, data: Buffer.from(x.account.data[0], "base64") };
+  }
+  return out;
 }

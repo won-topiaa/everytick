@@ -57,7 +57,8 @@ export type { SendRec };
 const REBROADCAST_MS = Number(process.env.SEND_REBROADCAST_MS || 200);
 const TIMEOUT_MS = Number(process.env.SEND_TIMEOUT_MS || 20_000);
 /** how often the local 1ms node is asked about a freshly broadcast tx, and for how long before the 200 ms pace takes over */
-const WATCH_MS = Number(process.env.SEND_WATCH_MS || 45), WATCH_FOR_MS = 4000;
+const FIRST_WATCH_MS = Number(process.env.SEND_FIRST_WATCH_MS || 40);
+const WATCH_MS = Number(process.env.SEND_WATCH_MS || 25), WATCH_FOR_MS = 4000;
 
 class Sender {
   recs = new Map<string, SendRec>();
@@ -137,7 +138,7 @@ class Sender {
         this.tell(sig);
       } catch { /* the next look */ } finally { looking = false; }
     };
-    // the first seconds decide how fast a trade feels: first check right as the earliest leader slot can replay (~110ms), then every 45ms on local 1ms RPC
+    // the first seconds decide how fast a trade feels: first check right as the earliest leader slot can replay (~40ms), then every 25ms on local 1ms RPC
     let watch: ReturnType<typeof setInterval> | null = null;
     let tick: ReturnType<typeof setInterval> | null = null;
     let startWatch: ReturnType<typeof setTimeout> | null = null;
@@ -155,7 +156,7 @@ class Sender {
         void look();
       }, WATCH_MS);
       watch.unref?.();
-    }, 110);
+    }, FIRST_WATCH_MS);
     startWatch.unref?.();
     tick = setInterval(() => {
       if (rec.status !== "pending") { stopTimers(); return; }

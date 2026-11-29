@@ -257,7 +257,9 @@ class Indexer {
     const mm = new Map<string, ReturnType<typeof decodeMarket>>();
     for (const s of this.markets) if (s.m) mm.set(s.cfg.market, { markPx: BigInt(s.m.markPx), oraclePx: BigInt(s.m.oraclePx), mmrBps: BigInt(s.m.mmrBps) } as any);
     const per = new Map<string, { px: number; lots: number; side: "long" | "short" }[]>();
-    for (const u of users) {
+    for (let i = 0; i < users.length; i++) {
+      if ((i & 1023) === 1023) await new Promise<void>((resolve) => setImmediate(resolve));
+      const u = users[i];
       if (u.data.readBigUInt64LE(0) !== 0x5045525055535201n) continue;
       let du: ReturnType<typeof decodeUser>; try { du = decodeUser(u.data); } catch { continue; }
       for (const p of du.positions) {

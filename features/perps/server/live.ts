@@ -529,9 +529,10 @@ export class LiveHub {
       for (const [symbol, mid] of Object.entries(m.mids as Record<string, number>)) {
         const row = this.markets.get(symbol);
         if (!row || typeof mid !== "number") continue;
+        if (row.mid === mid && row.mark != null) continue;
         row.mid = mid;
         if (row.mark == null) row.mark = mid;
-        if (row.prev) row.change = ( (row.mark ?? mid) - row.prev ) / row.prev;
+        if (row.prev) row.change = ((row.mark ?? mid) - row.prev) / row.prev;
         changed = true;
         if (this.tickListeners.size) movedSymbols.push(symbol);
       }
