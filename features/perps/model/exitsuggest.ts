@@ -14,6 +14,8 @@ export type Side = "long" | "short";
 export interface Bar { time: number; open: number; high: number; low: number; close: number }
 export interface Idea {
   label: string;
+  /** what the idea is measured from: the recent swing, the average range (ATR), or a multiple of the stop's distance */
+  kind: "swing" | "atr" | "multiple";
   price: number;
   /** signed fraction from the entry: −0.016 is 1.6% below */
   move: number;
@@ -48,16 +50,16 @@ export function stopIdeas(o: { side: Side; entry: number; bars: readonly Bar[]; 
   const { side, entry, bars, liq, tick } = o, dir = side === "long" ? 1 : -1;
   if (!(entry > 0) || bars.length < 3) return [];
   const a = atr(bars), recent = closed(bars, SWING_BARS), ideas: Idea[] = [];
-  const add = (label: string, raw: number) => {
+  const add = (label: string, kind: Idea["kind"], raw: number) => {
     const price = onTick(raw, tick);
     if (!(price > 0) || (price - entry) * dir >= 0) return;
-    ideas.push({ label, price, move: price / entry - 1, ...(liq && liq > 0 && (price - liq) * dir <= 0 ? { pastLiq: true } : {}) });
+    ideas.push({ label, kind, price, move: price / entry - 1, ...(liq && liq > 0 && (price - liq) * dir <= 0 ? { pastLiq: true } : {}) });
   };
   if (recent.length) {
     const swing = side === "long" ? Math.min(...recent.map(b => b.low)) : Math.max(...recent.map(b => b.high));
-    if ((swing - entry) * dir < 0) add(side === "long" ? "Swing low" : "Swing high", swing - dir * (a ? a * .25 : swing * .001));
+    if ((swing - entry) * dir < 0) add(side === "long" ? "Swing low" : "Swing high", "swing", swing - dir * (a ? a * .25 : swing * .001));
   }
-  if (a) add("1.5 ATR", entry - dir * a * 1.5);
+  if (a) add("1.5 ATR", "atr", entry - dir * a * 1.5);
   return ideas.sort((x, y) => Math.abs(x.move) - Math.abs(y.move));
 }
 
@@ -66,13 +68,13 @@ export function targetIdeas(o: { side: Side; entry: number; stop: number; bars: 
   if (!(entry > 0) || !(risk > 0)) return [];
   const ideas: Idea[] = [1.5, 2, 3].map(r => {
     const price = onTick(entry + dir * r * risk, tick);
-    return { label: `${r}R`, price, move: price / entry - 1, r };
+    return { label: `${r}R`, kind: "multiple" as const, price, move: price / entry - 1, r };
   }).filter(i => i.price > 0);
   const recent = closed(bars, TARGET_BARS);
   if (recent.length) {
     const swing = side === "long" ? Math.max(...recent.map(b => b.high)) : Math.min(...recent.map(b => b.low));
     const price = onTick(swing, tick), r = (price - entry) * dir / risk;
-    if (r >= .5 && price > 0) ideas.push({ label: side === "long" ? "Swing high" : "Swing low", price, move: price / entry - 1, r: Math.round(r * 10) / 10 });
+    if (r >= .5 && price > 0) ideas.push({ label: side === "long" ? "Swing high" : "Swing low", kind: "swing", price, move: price / entry - 1, r: Math.round(r * 10) / 10 });
   }
   return ideas.sort((x, y) => Math.abs(x.move) - Math.abs(y.move));
 }

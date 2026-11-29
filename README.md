@@ -244,9 +244,13 @@ browser check is `node --experimental-strip-types scripts/check-line-width.mjs h
 **Exit ideas** (order ticket, with Take profit / Stop loss on): stop and take-profit ideas from the market's chart
 on 15m, 1H or 4H, and the reward to risk of the ticket's prices. Stops: just past the recent swing (lowest low or
 highest high of the last 20 closed bars, a quarter ATR beyond it) and 1.5 ATR from the entry; targets: 1.5R, 2R, 3R
-of the stop's distance and the swing on the other side (last 50 closed bars) with its R. A tap puts the price into
-the SL or TP field. The summary shows R:R, the dollars at risk and to win for the size (and the share of the funds),
-and the wins needed to break even, 1 / (1 + R), fees not counted; a stop past the liquidation price is flagged. Logic
+of the stop's distance and the swing on the other side (last 50 closed bars) with its R. The buttons use plain names
+("Below recent low", "Volatility stop", "2× your risk", "Recent high · 3.7×"; the method is in each button's tooltip),
+sit in a two-column grid (one column in a narrow ticket), and the idea that is in the ticket is marked. A tap puts the
+price into the SL or TP field. The summary shows risk and reward (dollars for the size, else the price move) with
+"1 : R" and a red/green bar in that proportion, "Breaks even if N% of trades like this win" (1 / (1 + R), fees not
+counted) and the share of the funds at risk (caution colour above 5%); with no stop it asks for one, and a stop past
+the liquidation price is flagged. Logic
 in `features/perps/model/exitsuggest.ts`, view in `features/perps/ExitIdeas.tsx`; the local browser check is
 `node --experimental-strip-types scripts/check-exit-ideas.mjs http://127.0.0.1:PORT OUTPUT_DIR`.
 

@@ -2,7 +2,22 @@
 
 - Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `53cac8b`, release
   20261129025216 (exit ideas, price axis a third more sensitive, on top of canonical `102b97b`). Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
-- Last task, done and live (deployed on the owner's request, 29 Nov 2026): exit ideas below and price axis a third
+- Current task (not deployed): exit ideas made friendlier (owner, 29 Nov 2026, with a screenshot of the live panel:
+  "can it be a more user-friendly screen?"). Only `ExitIdeas.tsx`, `app/os.css` `.exit-*` and the model's new
+  `Idea.kind` changed; `Ticket.tsx` untouched.
+  - Plain names instead of ATR/R: stops "Below recent low" / "Above recent high" and "Volatility stop"; targets
+    "1.5× / 2× / 3× your risk" and "Recent high" / "Recent low" with its multiple. The method is in each tooltip.
+  - Header "Suggested exits", "From the 1H chart. Tap one to use it."; sections "Stop loss" / "Take profit", the
+    latter saying which stop the risk is measured to.
+  - Ideas in a grid, `repeat(auto-fill, minmax(min(100%, 140px), 1fr))`: two columns in a normal ticket or phone
+    sheet, one in a narrow block. Each button: name, then price and % from the entry. The idea in the ticket is
+    marked (`aria-pressed`, accent border).
+  - Summary: "Risk $x   1 : R   Reward $y" (price moves when there is no size), a red/green bar in proportion,
+    "Breaks even if N% of trades like this win", "N% of your funds at risk" (caution colour above 5%). With no stop:
+    "Pick a stop loss to see what you risk and could make."
+  - `scripts/check-exit-ideas.mjs`: narrow desktop block (1 column), wide desktop block (2), phone sheet (2); plain
+    names, marking, "1 : 2", the bar, break-even 33%, no button overflow; pictures `*-picked.png`, `*-sized.png`.
+- Previous task, done and live (deployed on the owner's request, 29 Nov 2026): exit ideas below and price axis a third
   more sensitive (owner: "deploy, and raise the sensitivity a little"). Canonical gate 1,264 tests + tsc; guarded
   switch Frankfurt then Tokyo (fresh primary check delivered, locks released), CloudFront invalidated; both regions on
   `53cac8b` / 20261129025216, services active, public `/`, `/os`, `/api/health`, `/api/ping` 200;
