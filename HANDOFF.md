@@ -1,8 +1,12 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `53cac8b`, release
-  20261129025216 (exit ideas, price axis a third more sensitive, on top of canonical `102b97b`). Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
-- Current task (not deployed): exit ideas made friendlier (owner, 29 Nov 2026, with a screenshot of the live panel:
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `3b6dad8`, release
+  20261129052426 (friendlier exit ideas, on top of `53cac8b`: exit ideas, price axis a third more sensitive). Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
+- Last task, done and live (deployed on the owner's request after a local preview, 29 Nov 2026; canonical had not
+  moved, gate 1,264 tests + tsc, guarded switch Frankfurt then Tokyo, CloudFront invalidated, both regions on
+  `3b6dad8` / 20261129052426, public 200, `check-exit-ideas` passed against https://everytick.xyz at all three
+  widths). Local preview with live data: `next start` on 3100 plus a small proxy (GET `/api/*` from
+  everytick.xyz, writes refused, alpha door answered locally) on 3200. Exit ideas made friendlier (owner, 29 Nov 2026, with a screenshot of the live panel:
   "can it be a more user-friendly screen?"). Only `ExitIdeas.tsx`, `app/os.css` `.exit-*` and the model's new
   `Idea.kind` changed; `Ticket.tsx` untouched.
   - Plain names instead of ATR/R: stops "Below recent low" / "Above recent high" and "Volatility stop"; targets
@@ -17,7 +21,7 @@
     "Pick a stop loss to see what you risk and could make."
   - `scripts/check-exit-ideas.mjs`: narrow desktop block (1 column), wide desktop block (2), phone sheet (2); plain
     names, marking, "1 : 2", the bar, break-even 33%, no button overflow; pictures `*-picked.png`, `*-sized.png`.
-- Previous task, done and live (deployed on the owner's request, 29 Nov 2026): exit ideas below and price axis a third
+- Before that, done and live (deployed on the owner's request, 29 Nov 2026): exit ideas below and price axis a third
   more sensitive (owner: "deploy, and raise the sensitivity a little"). Canonical gate 1,264 tests + tsc; guarded
   switch Frankfurt then Tokyo (fresh primary check delivered, locks released), CloudFront invalidated; both regions on
   `53cac8b` / 20261129025216, services active, public `/`, `/os`, `/api/health`, `/api/ping` 200;
