@@ -136,7 +136,7 @@ async function readPhoenixBook(symbol: string): Promise<PhxBookSnap | null> {
   }
 }
 
-async function readPhoenixCrossMarginUsd(wallet: string, isolatedOnly = false): Promise<number | null> {
+async function readPhoenixAccountState(wallet: string, isolatedOnly = false): Promise<{ exists: boolean | null; freeUsd: number | null }> {
   try {
     const [r, markets] = await Promise.all([
       fetch(WEB_URL + "/api/live/account?authority=" + encodeURIComponent(wallet), {
@@ -145,16 +145,17 @@ async function readPhoenixCrossMarginUsd(wallet: string, isolatedOnly = false): 
       }),
       readPhoenixMarkets(),
     ]);
-    if (!r.ok) return null;
+    if (!r.ok) return { exists: null, freeUsd: null };
     const j = await r.json();
+    const exists = typeof j?.exists === "boolean" ? j.exists : null;
     const parsed = parseAccount(j, markets as never);
-    if (parsed.available == null || !Number.isFinite(parsed.available)) return null;
+    if (parsed.available == null || !Number.isFinite(parsed.available)) return { exists, freeUsd: null };
     // Isolated subaccounts receive USDC via buildTransferCollateral from subaccount 0 (cannot transfer posted SOL),
     // whereas cross orders on subaccount 0 size against total available cross margin (USDC + counted SOL/LST).
     const free = isolatedOnly ? Math.min(parsed.available, parsed.usdc ?? 0) : parsed.available;
-    return Math.max(0, free);
+    return { exists, freeUsd: Math.max(0, free) };
   } catch {
-    return null;
+    return { exists: null, freeUsd: null };
   }
 }
 
@@ -598,8 +599,14 @@ export async function buildVirtualAmmOpen(params: {
   const slipBps = Math.max(10, Math.min(500, Math.round(params.slippageBps || 50)));
   const isLimit = params.orderType === "limit" && typeof params.limitPrice === "number" && params.limitPrice > 0;
   const limitPrice = isLimit ? params.limitPrice : undefined;
-  const { venues, solUsd, phxSymbol, phxIsolatedOnly } = await loadVenueDepths(params.symbol);
-  const quote = await quoteVirtualAmm({
+  const [{ venues, solUsd, phxSymbol, phxIsolatedOnly }, phxAcctState, bhRes] = await Promise.all([
+    loadVenueDepths(params.symbol),
+    readPhoenixAccountState(params.wallet, false),
+    rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }], 6000),
+  ]);
+  const hasNonPhoenixVenue = venues.some((v) => v.venue !== "phoenix");
+  const baseAllowed = params.allowedVenues;
+  let quote = await quoteVirtualAmm({
     symbol: params.symbol,
     side: params.side,
     sizeUsd: params.sizeUsd,
@@ -607,17 +614,33 @@ export async function buildVirtualAmmOpen(params: {
     orderType: isLimit ? "limit" : "market",
     limitPrice,
     holdHours: params.holdHours,
-    allowedVenues: params.allowedVenues,
+    allowedVenues:
+      phxAcctState.exists === false && hasNonPhoenixVenue
+        ? (baseAllowed ?? (["jupiter", "gmx"] as TradeVenue[])).filter((v) => v !== "phoenix")
+        : baseAllowed,
   });
+  if ((!quote.ok || !quote.legs.length) && phxAcctState.exists === false && hasNonPhoenixVenue && (!baseAllowed || baseAllowed.includes("phoenix"))) {
+    quote = await quoteVirtualAmm({
+      symbol: params.symbol,
+      side: params.side,
+      sizeUsd: params.sizeUsd,
+      leverage: params.leverage,
+      orderType: isLimit ? "limit" : "market",
+      limitPrice,
+      holdHours: params.holdHours,
+      allowedVenues: baseAllowed,
+    });
+  }
   if (!quote.ok || !quote.legs.length) {
     throw new Error(quote.reason || "No route available for this order.");
   }
 
   const isMulti = quote.legs.length > 1;
-  const bhRes = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }], 6000);
   const sharedBlockhash = bhRes.value.blockhash;
   const needsPhx = quote.legs.some((l) => l.venue === "phoenix");
-  const freeCross = needsPhx ? await readPhoenixCrossMarginUsd(params.wallet, phxIsolatedOnly) : null;
+  const freeCross = needsPhx
+    ? (phxIsolatedOnly ? (await readPhoenixAccountState(params.wallet, true)).freeUsd : phxAcctState.freeUsd)
+    : null;
 
   // Keeper legs get +15 bps cushion (within audit +30 bps cap) on multi-leg splits to keep fill rate >99%
   const keeperSlipBps = isMulti ? Math.min(500, slipBps + 15) : slipBps;

@@ -74,6 +74,71 @@ export function tokenBoardIn(boards: { id: string; template?: string | null }[],
  * other board, and theirs to change from then on. One board a place is kept and reused (`placeBoardIn`).
  */
 export type Place = "home" | "spot" | "stocks" | "portfolio" | "earn" | "predict" | "points" | "news" | "agent";
+export type CoreDesk = "home" | "perps" | "predict" | "portfolio";
+export const CORE_DESKS: readonly CoreDesk[] = ["home", "perps", "predict", "portfolio"] as const;
+
+export function isCoreDesk(v: unknown): v is CoreDesk {
+  return v === "home" || v === "perps" || v === "predict" || v === "portfolio";
+}
+
+export function coreDeskOfTemplate(template?: string | null): CoreDesk | null {
+  if (template === "os-trade") return "perps";
+  if (template === "os-home") return "home";
+  if (template === "os-predict") return "predict";
+  if (template === "os-portfolio") return "portfolio";
+  return null;
+}
+
+export function buildCoreDesk(desk: CoreDesk): Workspace {
+  return desk === "perps" ? tradeBoard() : placeBoard(desk);
+}
+
+const DEFAULT_AUTO_NAMES = new Set(["Trade", "Home", "Predict", "Portfolio", "Spot", "Stocks", "Earn", "News", "Points", "Token", "Agent"]);
+
+/**
+ * Splits legacy `os-boards` into the 4 persistent core desks (`Home`, `Perps`, `Predict`, `Portfolio`) and genuinely
+ * user-created custom browser tabs. Auto-spawned duplicate place tabs from older sessions are pruned so the custom
+ * tab bar to the right of `Home · Perps · Predict · Portfolio` starts clean unless the trader added/renamed boards.
+ */
+export function migrateLegacyBoards(saved: Workspace[], lastShownId?: string | null): {
+  desks: Partial<Record<CoreDesk, Workspace>>;
+  userTabs: Workspace[];
+} {
+  const desks: Partial<Record<CoreDesk, Workspace>> = {};
+  const adoptedIds = new Set<string>();
+  for (const d of CORE_DESKS) {
+    const candidates = saved.filter((w) => coreDeskOfTemplate(w.template) === d);
+    if (!candidates.length) continue;
+    const preferred =
+      (lastShownId ? candidates.find((w) => w.id === lastShownId) : undefined) ||
+      candidates.reduce((best, cur) => ((cur.updatedAt || 0) >= (best.updatedAt || 0) ? cur : best));
+    desks[d] = preferred;
+    adoptedIds.add(preferred.id);
+  }
+  const seen = new Set<string>();
+  const userTabs: Workspace[] = [];
+  for (const w of saved) {
+    if (adoptedIds.has(w.id) || seen.has(w.id) || w.template === "os-agent") continue;
+    seen.add(w.id);
+    const tpl = w.template || "";
+    const isCustomTemplate = !tpl || tpl === "os-intent" || !tpl.startsWith("os-");
+    const isRenamed = !DEFAULT_AUTO_NAMES.has(w.name.trim());
+    if (isCustomTemplate || isRenamed) userTabs.push(w);
+  }
+  return { desks, userTabs };
+}
+
+/** Ensures a newly opened browser tab gets a distinct name ("Trade" -> "Trade 2" -> "Trade 3") when needed. */
+export function uniqueTabName(name: string, taken: string[]): string {
+  const base = name.trim() || "Untitled";
+  const has = (n: string) => taken.some((t) => t.toLowerCase() === n.toLowerCase());
+  if (!has(base)) return base;
+  const stem = base.replace(/ \d+$/, "");
+  for (let i = 2; ; i++) {
+    const candidate = `${stem} ${i}`;
+    if (!has(candidate)) return candidate;
+  }
+}
 export const PLACES: Record<Place, { name: string; hint: string }> = {
   home: { name: "Home", hint: "Live perpetuals, 24h movers, market breadth, funding rates, and macro calendar." },
   spot: { name: "Spot", hint: "Explore all Solana tokens and memecoins in one view, with instant swap beside it." },
