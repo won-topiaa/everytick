@@ -74,7 +74,7 @@ export async function ensurePhoenixAccount(o: Registration): Promise<boolean> {
     if (await accountExists(authority)) return true;
     const quiet = Boolean(o.silent || o.embedded);
     if (!quiet) {
-      o.say("Activating Margin account", "One-time setup in your wallet.");
+      o.say("Activating Margin account", "One-time setup.");
     }
     let reg = await prepare({ kind: "register", authority });
     if (reg.already) {
@@ -204,9 +204,12 @@ export async function moveCollateral(o: {
     if (!(await ensurePhoenixAccount(o))) return false;
     const dep = await prepare({ kind: sol ? "deposit-sol" : "deposit", authority, amount: usdAmt });
     if (!dep.ok || !dep.tx) { o.say(sayWhy(dep.message, "Could not prepare transfer.")); return false; }
-    if (!o.embedded) o.say("Approve in your wallet", "Moving " + what(usdAmt) + " to Perps Margin.");
+    // a sponsored Margin account is paid back once, inside this deposit; the deposit may be trimmed so both fit
+    const moved = !sol && dep.depositUsdc != null ? dep.depositUsdc : usdAmt;
+    const repayNote = dep.rentRepayUsdc ? " Includes " + usd(dep.rentRepayUsdc) + " one-time Margin account deposit." : "";
+    if (!o.embedded) o.say("Approve in your wallet", "Moving " + what(moved) + " to Perps Margin." + repayNote);
     await signAndSend({ tx: dep.tx, signTransaction: o.signTransaction, sendRaw: o.sendRaw });
-    notifyDone("Transfer complete", what(usdAmt) + " added to Perps Margin.");
+    notifyDone("Transfer complete", what(moved) + " added to Perps Margin." + repayNote);
     return true;
   } catch (e) {
     o.say(sayWhy(e, "Transfer was not completed."));

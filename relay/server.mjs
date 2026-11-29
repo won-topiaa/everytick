@@ -1,6 +1,7 @@
 /**
  * Builds unsigned transactions and returns them to the browser.
- * This process never holds a secret key and never submits an order.
+ * It never submits an order. Its only key is the gas sponsor's, which pays fees, and Margin account rent that the
+ * trader pays back from their first deposit (relay/rentsponsor.mjs).
  */
 import { readFileSync } from "node:fs";
 import http from "node:http";
@@ -8,6 +9,7 @@ import https from "node:https";
 import { AddressLookupTableAccount, Keypair, TransactionMessage, VersionedTransaction, ComputeBudgetProgram, PublicKey, SystemProgram, Transaction, TransactionInstruction } from "@solana/web3.js";
 import { AccountRole } from "@solana/kit";
 import * as venue from "@ellipsis-labs/rise";
+import { RENT_SPONSOR_MAX_LAMPORTS, ataOf, createAtaIdempotentIx, createRentLedger, fitDepositWithRepay, repayAtoms, usdcTransferIx } from "./rentsponsor.mjs";
 
 // ---- Isolated Gasless Sponsor Fee-Payer (zero-drain: sponsor pubkey is NEVER passed to any instruction) ----
 const SPONSORABLE_KINDS = new Set(["market", "limit", "stop", "cancel", "replace", "scale", "withdraw", "withdraw-sol", "deposit", "deposit-sol", "bracket", "fund", "close-all"]);
@@ -36,6 +38,9 @@ function loadSponsorKeypair() {
   return null;
 }
 const sponsorKp = loadSponsorKeypair();
+// Margin account activations paid by the sponsor and paid back from the first deposit (relay/rentsponsor.mjs)
+const RENT_SPONSOR_DAILY = Math.max(0, Math.floor(Number(process.env.RENT_SPONSOR_DAILY ?? 20)));
+const rentLedger = createRentLedger(process.env.RENT_LEDGER_FILE || "/var/lib/everytick/rent-sponsor.json");
 const sponsorBalCache = { at: 0, lamports: 0, inflight: null };
 const walletBalCache = new Map();
 const walletBalInflight = new Map();
@@ -1355,6 +1360,211 @@ async function fundingInstructions(authority, funding) {
   return flow.instructions;
 }
 
+/**
+ * Hands a registration transaction (signed by its fee payer) to Phoenix, which adds its onboarder's signature and
+ * sends it. Transient refusals are retried; an account that turns out to be there already counts as success.
+ */
+async function submitRegister(authority, signed, txFeePayer) {
+  const sendReg = () => phoenixApi("/v1/exchange/send-register-ixs", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ traderAuthority: authority, txFeePayer, transaction: signed }),
+  }, 15000);
+  let r = await sendReg();
+  let rawSendText = await r.text().catch(() => "");
+  let j = {};
+  try { j = JSON.parse(rawSendText); } catch { j = {}; }
+  for (const backoffMs of [450, 900, 1600]) {
+    if (r.ok || !isTransientRegisterError(r.status, j?.error, j?.message)) break;
+    const [alreadyThere] = await subsOnChain(authority, [0], "processed").catch(() => [null]);
+    if (alreadyThere) {
+      const confirmed = await waitForSub0Confirmed(authority, 4000);
+      return { ok: true, already: true, confirmed };
+    }
+    await new Promise((ok) => setTimeout(ok, backoffMs));
+    r = await sendReg();
+    rawSendText = await r.text().catch(() => "");
+    try { j = JSON.parse(rawSendText); } catch { j = {}; }
+  }
+  if (!r.ok) {
+    const landed = await waitForSub0Confirmed(authority, 1800);
+    if (landed) return { ok: true, already: true, confirmed: true };
+    const [proc] = await subsOnChain(authority, [0], "processed").catch(() => [null]);
+    if (proc) {
+      const confirmed = await waitForSub0Confirmed(authority, 4000);
+      return { ok: true, already: true, confirmed };
+    }
+    const reason = phoenixRefusal(r.status, j, rawSendText);
+    // what the signed transaction holds, by program, so a wallet's own inserted instructions show in the log; and
+    // whether the trader account is there at all (read raw: one that cannot be decoded still exists)
+    let shape = "?";
+    try { shape = Transaction.from(Buffer.from(signed, "base64")).instructions.map((ix) => ix.programId.toBase58().slice(0, 6)).join(","); } catch { /* not a legacy transaction */ }
+    const raw = await sub0Raw(authority).catch(() => null);
+    console.warn(`[register] Phoenix send-register-ixs refused ${shortAuthority(authority)}: ${reason}; payer: ${txFeePayer === authority ? "wallet" : "sponsor"}; signed programs: ${shape}; trader account: ${raw ? (raw.decoded ? "open" : "there, not readable") : "none"}`);
+    // Phoenix says the account already exists (register_trader not expected): when it is there, the trader can go on
+    if (j?.error === "unexpected_register_trader_instruction" && raw) return { ok: true, already: true, confirmed: true };
+    if (j?.error === "unexpected_register_trader_instruction") {
+      return { ok: false, code: "register-refused", reason, message: "Phoenix refused the Margin account opening as it was signed. Your wallet may have added its own checks to it." };
+    }
+    if (j?.error === "unexpected_register_transaction_instruction") {
+      return { ok: false, reason, message: "Your wallet modified the registration transaction. Try again or disable wallet transaction guards." };
+    }
+    if (j?.error === "missing_required_signer_signature" || /signature/i.test(String(j?.error || ""))) {
+      return { ok: false, reason, message: "Wallet signature was incomplete. Please approve once more." };
+    }
+    if (/AccountNotFound|InsufficientFunds|insufficient lamports/i.test(String(j?.message || ""))) {
+      return { ok: false, code: "low-sol-register", reason, message: "Activating your Margin account needs ~0.029 SOL in your wallet for refundable account rent." };
+    }
+    return { ok: false, code: "register-refused", reason, message: "Margin account activation could not be completed just now. Please press once more." };
+  }
+  const confirmed = await waitForSub0Confirmed(authority, 6500);
+  return { ok: true, signature: j.signature || j.txSignature || null, confirmed };
+}
+
+/** USDC atoms in `owner`'s USDC token account; 0 when it has none, null when the read failed. */
+async function walletUsdcAtoms(owner) {
+  try {
+    const r = await rpcCall("getTokenAccountBalance", [ataOf(owner).toBase58(), { commitment: "confirmed" }]);
+    return BigInt(String(r?.value?.amount ?? "0"));
+  } catch (e) {
+    if (/could not find account|Invalid param/i.test(String(e?.message || ""))) return 0n;
+    return null;
+  }
+}
+
+/** The sponsor's USDC token account, created once (by the sponsor) so repayments have somewhere to land. */
+let sponsorAtaReady = false;
+async function ensureSponsorUsdcAta() {
+  if (sponsorAtaReady) return true;
+  const ata = ataOf(sponsorKp.publicKey).toBase58();
+  const info = await rpcCall("getAccountInfo", [ata, { encoding: "base64", commitment: "confirmed" }]).catch(() => undefined);
+  if (info === undefined) return false;
+  if (info?.value) { sponsorAtaReady = true; return true; }
+  const tx = new Transaction({ feePayer: sponsorKp.publicKey, recentBlockhash: await blockhash() });
+  tx.add(createAtaIdempotentIx(sponsorKp.publicKey, sponsorKp.publicKey));
+  tx.sign(sponsorKp);
+  await rpcCall("sendTransaction", [tx.serialize().toString("base64"), { encoding: "base64", skipPreflight: false, preflightCommitment: "confirmed" }]);
+  for (let i = 0; i < 12; i++) {
+    await new Promise((ok) => setTimeout(ok, 600));
+    const again = await rpcCall("getAccountInfo", [ata, { encoding: "base64", commitment: "confirmed" }]).catch(() => null);
+    if (again?.value) { sponsorAtaReady = true; return true; }
+  }
+  return false;
+}
+
+/**
+ * Opens the trader's Margin account on the sponsor's SOL: the wallet signs nothing. Only for a wallet holding enough
+ * USDC to pay it back, never twice for one wallet, at most RENT_SPONSOR_DAILY a day, and only when simulation shows it
+ * costs the sponsor no more than RENT_SPONSOR_MAX_LAMPORTS. Anything else returns null and the wallet pays as before.
+ */
+async function trySponsoredRegister(authority) {
+  if (!sponsorKp || RENT_SPONSOR_DAILY <= 0 || process.env.ET_STANDBY === "1") return null;
+  if (!rentLedger.canSponsor(authority, RENT_SPONSOR_DAILY) || rentInflight.has(authority)) return null;
+  rentInflight.add(authority);
+  try {
+    return await sponsoredRegisterOnce(authority);
+  } finally {
+    rentInflight.delete(authority);
+  }
+}
+const rentInflight = new Set();
+
+async function sponsoredRegisterOnce(authority) {
+  const sponsor = sponsorKp.publicKey.toBase58();
+  const [sBal, solUsd, usdc] = await Promise.all([refreshSponsorBalance(), serverMark("SOL"), walletUsdcAtoms(authority)]);
+  if (!(sBal >= SPONSOR_MIN_BAL + RENT_SPONSOR_MAX_LAMPORTS) || !(solUsd > 0) || usdc == null) return null;
+  const estimate = BigInt(repayAtoms(REGISTER_MIN_LAMPORTS + 500_000, solUsd));
+  if (usdc < estimate + 1_000_000n) return null;
+  if (!(await ensureSponsorUsdcAta().catch(() => false))) return null;
+
+  const [r, regHash, regFee] = await Promise.all([
+    phoenixApi("/v1/exchange/build-register-ixs", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ traderAuthority: authority, txFeePayer: sponsor }),
+    }, 15000),
+    finalizedBlockhash(),
+    priorityFee([PHOENIX_PROGRAM], "fast").catch(() => 150_000),
+  ]);
+  if (!r.ok) return null;
+  const j = await r.json().catch(() => ({}));
+  if (!Array.isArray(j.instructions) || !j.instructions.length) return null;
+  const ixs = j.instructions.map(toIx);
+  // the wallet must not be asked to sign (that is the point), and nobody but the sponsor and Phoenix's onboarder may
+  const onboarder = typeof j.traderOnboarder === "string" ? j.traderOnboarder : null;
+  const strangers = ixs.flatMap((ix) => ix.keys.filter((k) => k.isSigner).map((k) => k.pubkey.toBase58())).filter((k) => k !== sponsor && k !== onboarder);
+  if (strangers.length) {
+    console.warn(`[rent] sponsored registration for ${shortAuthority(authority)} asked for other signers (${strangers.map(shortAuthority).join(",")}); wallet pays instead`);
+    return null;
+  }
+
+  const build = () => {
+    const tx = new Transaction({ feePayer: sponsorKp.publicKey, recentBlockhash: regHash });
+    tx.add(ComputeBudgetProgram.setComputeUnitLimit({ units: 160_000 }));
+    tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: Math.max(150_000, Math.min(800_000, Number(regFee) || 150_000)) }));
+    for (const ix of ixs) tx.add(ix);
+    return tx;
+  };
+  // what it costs the sponsor, read from a simulation: rent of every account it creates plus the fee
+  const probe = build().serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64");
+  const [pre, sim] = await Promise.all([
+    rpcCall("getBalance", [sponsor, { commitment: "processed" }]).then((x) => Number(x?.value || 0)),
+    rpcCall("simulateTransaction", [probe, { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true, commitment: "processed", accounts: { encoding: "base64", addresses: [sponsor] } }]).then((x) => x?.value),
+  ]);
+  const post = Number(sim?.accounts?.[0]?.lamports);
+  const cost = Number.isFinite(post) && pre > 0 ? pre - post : NaN;
+  if (sim?.err || !(cost > 0) || cost > RENT_SPONSOR_MAX_LAMPORTS) {
+    console.warn(`[rent] sponsored registration for ${shortAuthority(authority)} not sent: ${sim?.err ? "simulation failed " + JSON.stringify(sim.err).slice(0, 120) : "cost " + cost + " lamports"}`);
+    return null;
+  }
+
+  const tx = build();
+  tx.partialSign(sponsorKp);
+  const signed = tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64");
+  const res = await submitRegister(authority, signed, sponsor);
+  if (!res.ok) return null;
+  const atoms = repayAtoms(cost, solUsd);
+  rentLedger.recordSponsored(authority, cost, atoms, res.signature || null);
+  void refreshSponsorBalance();
+  console.log(`[rent] sponsored Margin account for ${shortAuthority(authority)}: ${cost} lamports, repaid as ${(atoms / 1e6).toFixed(2)} USDC on the first deposit`);
+  return { ...res, ok: true, already: true, sponsored: true, rentRepayUsdc: atoms / 1e6 };
+}
+
+/** Has `authority` already paid the sponsor back? Looks at the latest transfers into the sponsor's USDC account. */
+async function rentRepaidOnChain(authority, minAtoms) {
+  const ata = ataOf(sponsorKp.publicKey).toBase58();
+  const sigs = await rpcCall("getSignaturesForAddress", [ata, { limit: 25, commitment: "confirmed" }]).catch(() => null);
+  if (!Array.isArray(sigs)) return undefined;
+  for (const s of sigs) {
+    if (s?.err) continue;
+    const t = await rpcCall("getTransaction", [s.signature, { encoding: "jsonParsed", commitment: "confirmed", maxSupportedTransactionVersion: 0 }]).catch(() => null);
+    if (!t || t.meta?.err) continue;
+    const keys = (t.transaction?.message?.accountKeys || []).map((k) => (typeof k === "string" ? { pubkey: k, signer: false } : k));
+    if (!keys.some((k) => k.pubkey === authority && k.signer)) continue;
+    const at = keys.findIndex((k) => k.pubkey === ata);
+    const amt = (list) => BigInt(String((list || []).find((b) => b.accountIndex === at)?.uiTokenAmount?.amount ?? "0"));
+    if (at >= 0 && amt(t.meta?.postTokenBalances) - amt(t.meta?.preTokenBalances) >= BigInt(minAtoms)) return s.signature;
+  }
+  return null;
+}
+
+/**
+ * What the wallet still owes for a sponsored activation, as an instruction to add to a deposit it signs, or null.
+ * A repayment built before is looked for on chain first, so a wallet is never charged twice.
+ */
+async function rentRepayFor(authority) {
+  if (!sponsorKp) return null;
+  const atoms = rentLedger.owedAtoms(authority);
+  if (!(atoms > 0)) return null;
+  const entry = rentLedger.get(authority);
+  if (entry?.builtAt) {
+    const paid = await rentRepaidOnChain(authority, atoms);
+    if (paid) { rentLedger.markPaid(authority, paid); return null; }
+    if (paid === undefined) return null;
+  }
+  return { atoms, ix: usdcTransferIx(authority, sponsorKp.publicKey, atoms) };
+}
+
 let solMargin = null;
 async function build(body) {
   try {
@@ -1464,6 +1674,12 @@ async function buildWith(body, active) {
       console.warn(`[register] ${shortAuthority(authority)} has a trader account that subsOnChain could not read (decoded=${raw.decoded}, ${raw.size} bytes, owner ${String(raw.owner).slice(0, 6)}); not registering again`);
       return { ok: true, already: true, confirmed: true };
     }
+    // the sponsor opens it when it can (the wallet signs nothing, and pays it back from its first deposit)
+    const sponsoredReg = await trySponsoredRegister(authority).catch((e) => {
+      console.warn(`[rent] sponsored registration for ${shortAuthority(authority)} failed: ${String(e?.message || e).slice(0, 160)}`);
+      return null;
+    });
+    if (sponsoredReg) return sponsoredReg;
     const wLamports = await walletLamportsCached(authority);
     const rentCheck = checkRegisterBalance(wLamports);
     if (!rentCheck.ok) return rentCheck;
@@ -1498,60 +1714,7 @@ async function buildWith(body, active) {
   if (kind === "submit-account") {
     const signed = String(body.tx || "");
     if (signed.length < 32 || signed.length > 8000) return { ok: false, message: "Could not open an account." };
-    const sendReg = () => phoenixApi("/v1/exchange/send-register-ixs", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ traderAuthority: authority, txFeePayer: authority, transaction: signed }),
-    }, 15000);
-    let r = await sendReg();
-    let rawSendText = await r.text().catch(() => "");
-    let j = {};
-    try { j = JSON.parse(rawSendText); } catch { j = {}; }
-    for (const backoffMs of [450, 900, 1600]) {
-      if (r.ok || !isTransientRegisterError(r.status, j?.error, j?.message)) break;
-      const [alreadyThere] = await subsOnChain(authority, [0], "processed").catch(() => [null]);
-      if (alreadyThere) {
-        const confirmed = await waitForSub0Confirmed(authority, 4000);
-        return { ok: true, already: true, confirmed };
-      }
-      await new Promise((ok) => setTimeout(ok, backoffMs));
-      r = await sendReg();
-      rawSendText = await r.text().catch(() => "");
-      try { j = JSON.parse(rawSendText); } catch { j = {}; }
-    }
-    if (!r.ok) {
-      const landed = await waitForSub0Confirmed(authority, 1800);
-      if (landed) return { ok: true, already: true, confirmed: true };
-      const [proc] = await subsOnChain(authority, [0], "processed").catch(() => [null]);
-      if (proc) {
-        const confirmed = await waitForSub0Confirmed(authority, 4000);
-        return { ok: true, already: true, confirmed };
-      }
-      const reason = phoenixRefusal(r.status, j, rawSendText);
-      // what the signed transaction holds, by program, so a wallet's own inserted instructions show in the log; and
-      // whether the trader account is there at all (read raw: one that cannot be decoded still exists)
-      let shape = "?";
-      try { shape = Transaction.from(Buffer.from(signed, "base64")).instructions.map((ix) => ix.programId.toBase58().slice(0, 6)).join(","); } catch { /* not a legacy transaction */ }
-      const raw = await sub0Raw(authority).catch(() => null);
-      console.warn(`[register] Phoenix send-register-ixs refused ${shortAuthority(authority)}: ${reason}; signed programs: ${shape}; trader account: ${raw ? (raw.decoded ? "open" : "there, not readable") : "none"}`);
-      // Phoenix says the account already exists (register_trader not expected): when it is there, the trader can go on
-      if (j?.error === "unexpected_register_trader_instruction" && raw) return { ok: true, already: true, confirmed: true };
-      if (j?.error === "unexpected_register_trader_instruction") {
-        return { ok: false, code: "register-refused", reason, message: "Phoenix refused the Margin account opening as it was signed. Your wallet may have added its own checks to it." };
-      }
-      if (j?.error === "unexpected_register_transaction_instruction") {
-        return { ok: false, reason, message: "Your wallet modified the registration transaction. Try again or disable wallet transaction guards." };
-      }
-      if (j?.error === "missing_required_signer_signature" || /signature/i.test(String(j?.error || ""))) {
-        return { ok: false, reason, message: "Wallet signature was incomplete. Please approve once more." };
-      }
-      if (/AccountNotFound|InsufficientFunds|insufficient lamports/i.test(String(j?.message || ""))) {
-        return { ok: false, code: "low-sol-register", reason, message: "Activating your Margin account needs ~0.029 SOL in your wallet for refundable account rent." };
-      }
-      return { ok: false, code: "register-refused", reason, message: "Margin account activation could not be completed just now. Please press once more." };
-    }
-    const confirmed = await waitForSub0Confirmed(authority, 6500);
-    return { ok: true, signature: j.signature || j.txSignature || null, confirmed };
+    return submitRegister(authority, signed, authority);
   }
 
   if (kind === "preview") {
@@ -1583,6 +1746,8 @@ async function buildWith(body, active) {
   const flags = body.reduceOnly ? venue.OrderFlags.ReduceOnly : venue.OrderFlags.None;
   const tif = body.tif === "post" || body.tif === "ioc" ? body.tif : "gtc";
   let ixs = [];
+  /** what a deposit carrying an activation repayment tells the trader */
+  let rentNote = null;
 
   let sub = Math.max(0, Math.min(100, Math.floor(Number(body.subaccount) || 0)));
   const marketMetaEarly = symbol ? (() => { try { return client.exchange.market(symbol); } catch { return null; } })() : null;
@@ -2039,9 +2204,25 @@ async function buildWith(body, active) {
   } else if (kind === "deposit") {
     const usd = Number(body.amount);
     if (!(usd > 0)) return { ok: false, message: "Enter an amount." };
-    const built = await venue.buildDepositFlow({ authority, amount: BigInt(Math.round(usd * 1e6)) }, ixClient());
+    let depositAtoms = BigInt(Math.round(usd * 1e6));
+    // a sponsored activation is paid back here, in the same transaction, once
+    const repay = await rentRepayFor(authority).catch(() => null);
+    if (repay) {
+      const have = await walletUsdcAtoms(authority);
+      const fit = have == null ? { ok: true, depositAtoms, trimmed: false } : fitDepositWithRepay(depositAtoms, repay.atoms, have);
+      if (!fit.ok) {
+        return { ok: false, message: "Keep $" + (repay.atoms / 1e6).toFixed(2) + " more USDC in your wallet: your first deposit pays back the one-time Margin account deposit." };
+      }
+      depositAtoms = fit.depositAtoms;
+      rentNote = { rentRepayUsdc: repay.atoms / 1e6, depositUsdc: Number(depositAtoms) / 1e6, ...(fit.trimmed ? { depositTrimmed: true } : {}) };
+    }
+    const built = await venue.buildDepositFlow({ authority, amount: depositAtoms }, ixClient());
     ixs = built.instructions || [];
     if (!ixs.length) return { ok: false, message: "Could not prepare the deposit." };
+    if (repay) {
+      ixs = [...ixs, repay.ix];
+      rentLedger.markBuilt(authority);
+    }
   } else if (kind === "deposit-sol" || kind === "withdraw-sol") {
     // SOL as collateral (Phoenix, since 16 Sep 2026): counted at its value less Phoenix's margin discount (20% at the
     // time of writing), within per-trader and exchange-wide caps. The wallet signs; one-click cannot move collateral.
@@ -2146,17 +2327,31 @@ async function buildWith(body, active) {
     try {
       const deposit = await fundingInstructions(authority, body.funding);
       if (!deposit?.length || (kind !== "fund" && !ixs.length)) throw new Error("Empty Phoenix instructions");
+      // a sponsored activation is paid back inside the first wallet-funded order too, when the wallet has the room
+      let repayIxs = [];
+      const repay = await rentRepayFor(authority).catch(() => null);
+      if (repay) {
+        const have = await walletUsdcAtoms(authority);
+        const usdcFunding = body.funding?.asset === "USDC" || body.funding?.asset === USDC_MINT_ADDR || body.funding?.mint === USDC_MINT_ADDR;
+        const spend = usdcFunding ? BigInt(String(body.funding?.atoms ?? body.funding?.amountUnits ?? "0")) : 0n;
+        if (have != null && spend + BigInt(repay.atoms) <= have) {
+          repayIxs = [repay.ix];
+          rentNote = { rentRepayUsdc: repay.atoms / 1e6 };
+          rentLedger.markBuilt(authority);
+        }
+      }
       if (autoDelegate && autoDelegateIxs?.length) {
         try {
-          const withDelegate = [...deposit, ...ixs, ...autoDelegateIxs, ...autoDelegateExtra];
+          const withDelegate = [...deposit, ...ixs, ...autoDelegateIxs, ...autoDelegateExtra, ...repayIxs];
           const sp = await pickSponsor(authority, kind, feePayer, withDelegate, body.gasless);
           const out = await packFunded(authority, positionAuthority, withDelegate, body.speed, sp);
-          if (out?.ok) return { ...out, delegated: autoDelegate };
+          if (out?.ok) return { ...out, ...(rentNote || {}), delegated: autoDelegate };
         } catch { /* fall back to plain funded order if tx exceeds size limit */ }
       }
-      const combined = [...deposit, ...ixs];
+      const combined = [...deposit, ...ixs, ...repayIxs];
       const sponsor = await pickSponsor(authority, kind, feePayer, combined, body.gasless);
-      return await packFunded(authority, positionAuthority, combined, body.speed, sponsor);
+      const out = await packFunded(authority, positionAuthority, combined, body.speed, sponsor);
+      return out?.ok ? { ...out, ...(rentNote || {}) } : out;
     } catch (e) {
       if (e?.simulated && e?.flightFee) throw e;
       const msg = String(e.message || "");
@@ -2248,6 +2443,7 @@ async function buildWith(body, active) {
     ok: true,
     tx,
     ...(gasRefilled ? { gasRefilled: true } : {}),
+    ...(rentNote || {}),
     ...(sponsor ? { sponsored: true, sponsor: sponsor.publicKey.toBase58() } : {}),
   };
 }

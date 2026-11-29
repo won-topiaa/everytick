@@ -278,3 +278,61 @@ test("isTransientRegisterError retries cross-region BlockhashNotFound, rate limi
   assert.equal(isTransientRegisterError(400, "unexpected_register_transaction_instruction", ""), false);
   assert.equal(isTransientRegisterError(400, "transaction_simulation_failed", "UiTransactionError(AccountNotFound)"), false);
 });
+
+test("a sponsored activation is paid back to the cent, in a USDC transfer the wallet signs", async () => {
+  const { repayAtoms, usdcTransferIx, ataOf, TOKEN_PROGRAM_ID, USDC_MINT } = await import("./rentsponsor.mjs");
+  // 0.02788 SOL at $69.95 = $1.9502… → $1.96
+  assert.equal(repayAtoms(27_880_000, 69.95), 1_960_000);
+  assert.equal(repayAtoms(28_000_000, 70), 1_960_000);
+  assert.equal(repayAtoms(0, 70), 0);
+  assert.equal(repayAtoms(28_000_000, null), 0);
+  const wallet = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
+  const sponsor = "Vote111111111111111111111111111111111111111";
+  const ix = usdcTransferIx(wallet, sponsor, 1_960_000);
+  assert.equal(ix.programId.toBase58(), TOKEN_PROGRAM_ID.toBase58());
+  assert.equal(ix.data[0], 12, "TransferChecked");
+  assert.equal(ix.data.readBigUInt64LE(1), 1_960_000n);
+  assert.equal(ix.data[9], 6, "USDC decimals");
+  assert.equal(ix.keys[0].pubkey.toBase58(), ataOf(wallet).toBase58());
+  assert.equal(ix.keys[1].pubkey.toBase58(), USDC_MINT.toBase58());
+  assert.equal(ix.keys[2].pubkey.toBase58(), ataOf(sponsor).toBase58());
+  assert.equal(ix.keys[3].pubkey.toBase58(), wallet);
+  assert.deepEqual(ix.keys.filter((k) => k.isSigner).map((k) => k.pubkey.toBase58()), [wallet], "only the wallet signs, the sponsor key is never in it");
+  assert.throws(() => usdcTransferIx(wallet, sponsor, 0));
+});
+
+test("a deposit is trimmed so the repayment fits the wallet, and refused when under a dollar would be left", async () => {
+  const { fitDepositWithRepay } = await import("./rentsponsor.mjs");
+  assert.deepEqual(fitDepositWithRepay(100_000_000n, 1_960_000, 200_000_000n), { ok: true, depositAtoms: 100_000_000n, trimmed: false });
+  assert.deepEqual(fitDepositWithRepay(100_000_000n, 1_960_000, 100_000_000n), { ok: true, depositAtoms: 98_040_000n, trimmed: true });
+  assert.deepEqual(fitDepositWithRepay(5_000_000n, 1_960_000, 2_500_000n), { ok: false });
+  assert.deepEqual(fitDepositWithRepay(5_000_000n, 0, 1n), { ok: true, depositAtoms: 5_000_000n, trimmed: false });
+});
+
+test("the rent ledger sponsors a wallet once, caps a day, survives a restart and forgets a debt only when paid", async () => {
+  const { createRentLedger } = await import("./rentsponsor.mjs");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(tmpdir() + "/rent-");
+  const file = dir + "/ledger.json";
+  let t = Date.UTC(2026, 10, 29, 10);
+  const a = createRentLedger(file, () => t);
+  assert.equal(a.canSponsor("W1", 2), true);
+  a.recordSponsored("W1", 27_880_000, 1_960_000, "sig1");
+  assert.equal(a.canSponsor("W1", 2), false, "never twice for one wallet");
+  a.recordSponsored("W2", 27_880_000, 1_960_000, "sig2");
+  assert.equal(a.canSponsor("W3", 2), false, "daily cap");
+  t += 86_400_000;
+  assert.equal(a.canSponsor("W3", 2), true, "a new day");
+  assert.equal(a.owedAtoms("W1"), 1_960_000);
+  const b = createRentLedger(file, () => t);
+  assert.equal(b.owedAtoms("W1"), 1_960_000, "kept across a restart");
+  b.markBuilt("W1");
+  assert.ok(b.get("W1").builtAt);
+  assert.equal(b.owedAtoms("W1"), 1_960_000, "built is not paid");
+  b.markPaid("W1", "paysig");
+  assert.equal(b.owedAtoms("W1"), 0);
+  assert.equal(createRentLedger(file, () => t).owedAtoms("W1"), 0);
+  assert.equal(b.owedAtoms("nobody"), 0);
+  rmSync(dir, { recursive: true, force: true });
+});
