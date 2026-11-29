@@ -1,10 +1,13 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `59f695d`, release
-  20261128162806 (price axis below, plus the restore described next); later commits on this branch
-  (exit ideas) are not live. Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
-- Current task (deploy requested 29 Nov 2026): exit ideas below and price axis a third more sensitive (owner: "deploy,
-  and raise the sensitivity a little"). Canonical had moved to `102b97b` (everytick-ops: off-chain intents, built on
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `53cac8b`, release
+  20261129025216 (exit ideas, price axis a third more sensitive, on top of canonical `102b97b`). Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
+- Last task, done and live (deployed on the owner's request, 29 Nov 2026): exit ideas below and price axis a third
+  more sensitive (owner: "deploy, and raise the sensitivity a little"). Canonical gate 1,264 tests + tsc; guarded
+  switch Frankfurt then Tokyo (fresh primary check delivered, locks released), CloudFront invalidated; both regions on
+  `53cac8b` / 20261129025216, services active, public `/`, `/os`, `/api/health`, `/api/ping` 200;
+  `check-exit-ideas` (desktop + phone) and `check-price-axis-drag` (12 stages, the new values) passed against
+  https://everytick.xyz. Canonical had moved to `102b97b` (everytick-ops: off-chain intents, built on
   `59f695d`, so nothing of ours was dropped); merged as `972d151`, one conflict in `Ticket.tsx` (their imports and
   "TP fills as reduce-only limit" hint kept, `<ExitIdeas>` above it). Gate locally 1,264 tests + tsc + build;
   `check-exit-ideas` and `check-price-axis-drag` passed on that build.
