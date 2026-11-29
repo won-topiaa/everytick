@@ -1,7 +1,16 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `3f6480d`, release
-  20261129072351 (Phoenix's refusal reason shown; before it `a7129f8` the phone's first screen). Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is everytick-ops' `c530385`,
+  release 20261129083027, built on our `a24e67f` (Phoenix activation diagnostics + raw trader-account check), so all
+  of ours is live. Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
+  install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
+- Phone loading (owner, 29 Nov 2026, with two screenshots of TradingView's app opening: "load like this"): our mark
+  (ui/Logo `Mark`) and our line ("Trade all of Solana.") bright over the watchlist's faint grey shape, the mark fading
+  after 0.7 s, grey rows (`SkeletonRows`) until the prices are in. Before the app's code runs the server-drawn
+  `PhoneSplash` (shown at 720 px and under only, `.ph-splash`) covers the old desk header that used to flash; it goes
+  in the first layout effect. `scripts/check-phone-home.mjs` covers it (splash before the code at 390 px, none at
+  1280 px; mark, grey rows, rows replacing them). Deployed alone on the owner's request (branch
+  `deploy-phone-loading` = canonical `7db8950` + this commit); the builder-paid registration (`7e5ddd4`) is not.
 - Merged everytick-ops `061536c` ("deterministic Phoenix activation": finalized blockhash for the register tx,
   processed-commitment checks, retries; it kept `phoenixRefusal`) as `88606df`; conflicts in orders.ts (kept the
   wallet-change line) and the relay's refusal branch (their special cases + our log). Added `sub0Raw()`: the main
