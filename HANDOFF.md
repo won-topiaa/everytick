@@ -2,7 +2,11 @@
 
 - Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `3b6dad8`, release
   20261129052426 (friendlier exit ideas, on top of `53cac8b`: exit ideas, price axis a third more sensitive). Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
-- Current task (not deployed): the phone's first screen (owner, 29 Nov 2026, with two screenshots of TradingView's app:
+- Current task (deploy requested 29 Nov 2026): the phone's first screen. Canonical had moved to `0d253bc`
+  (everytick-ops: 1-click trading, wallet swap, main menu without Spot/Stocks/Earn, which open as boards from "New
+  board"); built on `3b6dad8`, merged as `91e4aed` with no conflict. The phone's Menu lists the same `SITE_ORDER`, so it
+  follows that cleanup. Gate locally 1,274 tests + tsc + build; `check-phone-home` and `check-exit-ideas` passed on it.
+  Details of the phone's first screen (owner, 29 Nov 2026, with two screenshots of TradingView's app:
   "on a phone the site opens on a chart; make it like TradingView: clean, a watchlist of the markets I chose"). At
   720 px and under, `/os` opens on `features/os/PhoneHome.tsx` instead of the board:
   - Watchlist: the starred markets (`os-favorites`, the same list as the board's favourites row) with logo, name,
