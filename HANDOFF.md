@@ -4,6 +4,9 @@
   20261129100101 (phone loading on top of canonical `7db8950`). Not live: `7e5ddd4` builder-paid registration. Before:
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
+- Decision, 29 Nov 2026: the "Buy limit" line that appears with no price typed is the ticket's Limit tab filling the
+  best bid (owner's 17 Nov request) and the chart drawing that draft; the owner chose to leave it as it is. (A mouse
+  "+" at the price axis also makes one; not changed either.)
 - Phone loading (owner, 29 Nov 2026, with two screenshots of TradingView's app opening: "load like this"): our mark
   (ui/Logo `Mark`) and our line ("Trade all of Solana.") bright over the watchlist's faint grey shape, the mark fading
   after 0.7 s, grey rows (`SkeletonRows`) until the prices are in. Before the app's code runs the server-drawn
