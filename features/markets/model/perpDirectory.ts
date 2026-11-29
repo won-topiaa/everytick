@@ -1,4 +1,5 @@
 import type { MarketRow } from "../../perps/useLive";
+import type { PreIpoToken } from "./preipo";
 import { earningsSoon } from "./sectors.ts";
 
 export const marketGroups = ["All", "Featured", "Crypto", "Equities", "ETFs", "Pre-IPO", "Commodities", "FX", "Upcoming earnings"] as const;
@@ -36,6 +37,40 @@ export function marketRows(markets: MarketRow[], query: string, group: MarketGro
     const dir = order.asc ? 1 : -1;
     if (order.key === "symbol") return dir * a.symbol.localeCompare(b.symbol);
     const left = stat(a, order.key), right = stat(b, order.key);
+    if (left == null || right == null) return left == null && right == null ? a.symbol.localeCompare(b.symbol) : left == null ? 1 : -1;
+    return (left - right) * dir || a.symbol.localeCompare(b.symbol);
+  });
+}
+
+/** Filters and sorts verified PreStocks spot tokens for the Pre-IPO directory tab alongside any Pre-IPO perps. */
+export function preIpoRows(
+  preipo: readonly PreIpoToken[],
+  query: string,
+  order: Ordering,
+  existingSymbols: ReadonlySet<string> = new Set(),
+): PreIpoToken[] {
+  const q = query.trim().toLowerCase();
+  const matches = preipo.filter((p) => {
+    if (existingSymbols.has(p.symbol.toUpperCase())) return false;
+    if (q && ![p.symbol, p.company].some((s) => s?.toLowerCase().includes(q))) return false;
+    return true;
+  });
+  const dir = order.asc ? 1 : -1;
+  const val = (p: PreIpoToken): number | null => {
+    switch (order.key) {
+      case "maxLeverage": return 1;
+      case "price": return p.price;
+      case "change": return p.change24h != null ? p.change24h / 100 : null;
+      case "volume": return p.volume24h;
+      case "oi": return p.liquidity;
+      case "cap": return p.mcap;
+      case "hourly": return null;
+      default: return null;
+    }
+  };
+  return matches.sort((a, b) => {
+    if (order.key === "symbol") return dir * a.symbol.localeCompare(b.symbol);
+    const left = val(a), right = val(b);
     if (left == null || right == null) return left == null && right == null ? a.symbol.localeCompare(b.symbol) : left == null ? 1 : -1;
     return (left - right) * dir || a.symbol.localeCompare(b.symbol);
   });
