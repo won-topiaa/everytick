@@ -833,6 +833,8 @@ export interface BundleAuditInput {
   solPriceUsd?: number;
   /** Allow additional verified session key signer on Phoenix leg */
   allowedExtraSigners?: string[];
+  /** Allow verified isolated gasless sponsor feePayer when sponsor account is untouched by instructions */
+  allowedSponsorPayer?: string | null;
 }
 
 export interface BundleAuditCheck {
@@ -943,6 +945,7 @@ export function auditVirtualAmmBundle(input: BundleAuditInput): BundleAuditResul
   const checks: BundleAuditCheck[] = [];
   const solUsd = input.solPriceUsd && input.solPriceUsd > 0 ? input.solPriceUsd : 100;
   const extraSigners = new Set(input.allowedExtraSigners || []);
+  if (input.allowedSponsorPayer) extraSigners.add(input.allowedSponsorPayer);
   const tip = Math.max(0, Math.round(input.jitoTipLamports ?? 0));
 
   const decoded: (DecodedLegMeta | null)[] = input.legs.map((l) => inspectSerializedTx(l.txBase64, input.wallet));
@@ -970,7 +973,8 @@ export function auditVirtualAmmBundle(input: BundleAuditInput): BundleAuditResul
   decoded.forEach((d, i) => {
     const leg = input.legs[i];
     if (!d) { signerErrors.push(`leg[${i}]:unparseable`); return; }
-    if (d.feePayer !== input.wallet) signerErrors.push(`leg[${i}]:feePayer=${d.feePayer}`);
+    const validPayer = d.feePayer === input.wallet || (Boolean(input.allowedSponsorPayer) && d.feePayer === input.allowedSponsorPayer);
+    if (!validPayer) signerErrors.push(`leg[${i}]:feePayer=${d.feePayer}`);
     if (leg.submit === "send") {
       const unknownSigners = d.signers.filter((s) => s !== input.wallet && !extraSigners.has(s));
       if (unknownSigners.length > 0) signerErrors.push(`leg[${i}]:unexpectedSigners=${unknownSigners.join(",")}`);

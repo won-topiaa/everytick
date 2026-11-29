@@ -42,6 +42,7 @@ import { gmxDepths, gmxOpen, gmxClose, type GmxRow } from "./venuetrade/gmx";
 import { VENUE_FEE_BPS } from "./venuetrade/fee";
 import { PHOENIX_BUILDER_BPS } from "./phoenixbuilder";
 import { listMultiPoolAtomicMarkets } from "@/features/earn/server/multipool";
+import { isSponsorReady, isSponsorUntouched, sponsorBudget, sponsorKeypair } from "@/lib/server/sponsor";
 
 const RELAY_URL = (process.env.RELAY_URL || "http://127.0.0.1:" + (process.env.RELAY_PORT || "8791")).replace(/\/$/, "");
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -406,6 +407,7 @@ async function restampUnsignedTx(
   wallet: string,
   blockhash: string,
   tipLamports = 0,
+  sponsorKp: ReturnType<typeof sponsorKeypair> = null,
 ): Promise<string> {
   const raw = Buffer.from(b64, "base64");
   const tipIx =
@@ -423,6 +425,11 @@ async function restampUnsignedTx(
     if (tx.signatures.some((s) => s.signature && !s.signature.every((b) => b === 0))) return b64;
     tx.recentBlockhash = blockhash;
     if (tipIx) tx.add(tipIx);
+    if (sponsorKp && !tipIx && isSponsorUntouched(tx.instructions, sponsorKp.publicKey) && sponsorBudget.canSpend(wallet, 80_000)) {
+      tx.feePayer = sponsorKp.publicKey;
+      tx.partialSign(sponsorKp);
+      sponsorBudget.record(wallet, 80_000);
+    }
     const bytes = tx.serialize({ requireAllSignatures: false, verifySignatures: false });
     if (bytes.length <= 1232) return bytes.toString("base64");
     // Retry without tip if tip overflowed 1232B
@@ -446,7 +453,18 @@ async function restampUnsignedTx(
   const msg = TransactionMessage.decompile(vtx.message, { addressLookupTableAccounts: alts });
   msg.recentBlockhash = blockhash;
   if (tipIx) msg.instructions.push(tipIx);
-  const compiled = new VersionedTransaction(msg.compileToV0Message(alts)).serialize();
+  const useSponsor = Boolean(
+    sponsorKp && !tipIx && isSponsorUntouched(msg.instructions, sponsorKp.publicKey) && sponsorBudget.canSpend(wallet, 80_000),
+  );
+  if (useSponsor && sponsorKp) {
+    msg.payerKey = sponsorKp.publicKey;
+  }
+  const nextVtx = new VersionedTransaction(msg.compileToV0Message(alts));
+  if (useSponsor && sponsorKp) {
+    nextVtx.sign([sponsorKp]);
+    sponsorBudget.record(wallet, 80_000);
+  }
+  const compiled = nextVtx.serialize();
   if (compiled.length <= 1232) return Buffer.from(compiled).toString("base64");
   if (tipIx) {
     msg.instructions.pop();
@@ -710,13 +728,17 @@ export async function buildVirtualAmmOpen(params: {
   // Stamp all sendable unsigned legs onto sharedBlockhash & add Jito tip to final leg when bundling
   const finalizedLegs: BuiltVirtualAmmLeg[] = [];
   const auditInputs: AuditLegInput[] = [];
+  const walletLamports = await rpc<{ value: number }>("getBalance", [params.wallet, { commitment: "processed" }], 3000)
+    .then((r) => Math.max(0, Number(r?.value || 0)))
+    .catch(() => Infinity);
+  const activeSponsor = walletLamports < 2_500_000 && (await isSponsorReady()) ? sponsorKeypair() : null;
 
   for (let i = 0; i < builtRaw.length; i++) {
     const { leg, built } = builtRaw[i];
     const addTip = bundleable && i === builtRaw.length - 1 ? jitoTipLamports : 0;
     const tx =
       built.submit === "send"
-        ? await restampUnsignedTx(built.tx, params.wallet, sharedBlockhash, addTip)
+        ? await restampUnsignedTx(built.tx, params.wallet, sharedBlockhash, addTip, activeSponsor)
         : built.tx;
     const sim = await simulateLegOnAgave(tx);
     if (!sim.ok) {
@@ -762,6 +784,7 @@ export async function buildVirtualAmmOpen(params: {
     legs: auditInputs,
     jitoTipLamports,
     solPriceUsd: solUsd,
+    allowedSponsorPayer: activeSponsor?.publicKey.toBase58() ?? null,
   });
   if (!audit.ok) {
     throw new Error("Security audit blocked transaction: " + audit.reasons[0]);
@@ -883,13 +906,17 @@ export async function buildVirtualAmmClose(params: {
 
   const finalizedLegs: BuiltVirtualAmmLeg[] = [];
   const auditInputs: AuditLegInput[] = [];
+  const closeWalletLamports = await rpc<{ value: number }>("getBalance", [params.wallet, { commitment: "processed" }], 3000)
+    .then((r) => Math.max(0, Number(r?.value || 0)))
+    .catch(() => Infinity);
+  const activeCloseSponsor = closeWalletLamports < 2_500_000 && (await isSponsorReady()) ? sponsorKeypair() : null;
 
   for (let i = 0; i < builtRaw.length; i++) {
     const { item, built } = builtRaw[i];
     const addTip = bundleable && i === builtRaw.length - 1 ? jitoTipLamports : 0;
     const tx =
       built.submit === "send"
-        ? await restampUnsignedTx(built.tx, params.wallet, sharedBlockhash, addTip)
+        ? await restampUnsignedTx(built.tx, params.wallet, sharedBlockhash, addTip, activeCloseSponsor)
         : built.tx;
     const sim = await simulateLegOnAgave(tx);
     if (!sim.ok) throw new Error(`${item.leg.venue.toUpperCase()} close simulation failed: ${sim.err}`);
@@ -930,6 +957,7 @@ export async function buildVirtualAmmClose(params: {
     legs: auditInputs,
     jitoTipLamports,
     solPriceUsd: solUsd,
+    allowedSponsorPayer: activeCloseSponsor?.publicKey.toBase58() ?? null,
   });
   if (!audit.ok) throw new Error("Security audit blocked close bundle: " + audit.reasons[0]);
 

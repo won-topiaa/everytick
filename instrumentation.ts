@@ -118,6 +118,9 @@ export async function register() {
   // options & prediction: default tabs answer from pre-encoded memory (<2 ms) on the first visit
   setTimeout(() => {
     const webOrigin = `http://127.0.0.1:${process.env.PORT || 3000}`;
+    if (process.env.ET_STANDBY !== "1") {
+      fetch(`${webOrigin}/api/perps/intents?owner=11111111111111111111111111111111`, { signal: AbortSignal.timeout(5000) }).then((r) => r.arrayBuffer()).catch(() => undefined);
+    }
     import("./features/asset/server/options").then(async ({ snapshot, board }) => {
       await snapshot("BTC").catch(() => undefined);
       await board().catch(() => undefined);

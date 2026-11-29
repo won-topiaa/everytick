@@ -36,10 +36,10 @@ export function slippageFraction(pctStr: string): number {
 
 export function shouldConfirmOrder(
   prefs: Pick<TradePrefs, "confirmMarket" | "confirmLimit">,
-  orderType: "market" | "limit" | "stop" | "twap" | "scale" | "chase" | "swarm",
+  orderType: "market" | "limit" | "stop" | "stop-limit" | "trailing" | "twap" | "scale" | "chase" | "swarm",
 ): boolean {
   if (orderType === "market" || orderType === "twap") return prefs.confirmMarket;
-  if (orderType === "limit" || orderType === "stop" || orderType === "scale") return prefs.confirmLimit;
+  if (orderType === "limit" || orderType === "stop" || orderType === "stop-limit" || orderType === "trailing" || orderType === "scale") return prefs.confirmLimit;
   return false;
 }
 
