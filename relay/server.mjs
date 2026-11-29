@@ -1204,6 +1204,79 @@ async function subsOnChain(authority, indices, commitment = "confirmed") {
 }
 
 /**
+ * Opening the Margin account with the builder paying (owner, 29 Nov 2026). Phantom inserted five Lighthouse
+ * instructions into every registration the wallet paid for ("signed programs: Comput,Comput,L2TExM×4,EtrnLz,EtrnLz,
+ * L2TExM"), and Phoenix refused it (unexpected_register_trader_instruction). Phoenix's build/send register endpoints
+ * are made for a builder that controls the fee payer: with our gas sponsor as `txFeePayer`, the sponsor pays the
+ * fee and the trader account's rent (~0.028 SOL), the wallet signs nothing, and Phoenix co-signs and sends it.
+ * Bounded: behind the alpha pass and the gateway's rate limits (app/api/tx), at most REGISTER_SPONSOR_DAILY a day
+ * (default 25), two tries a wallet a day, the sponsor above its floor plus one rent, and only Phoenix's own
+ * instructions with the sponsor in no place but the payer's. Anything else: null, and the wallet pays as before.
+ */
+const REGISTER_PROGRAM = process.env.PHOENIX_REGISTER_PROGRAM_ID || "EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih";
+const REGISTER_SPONSOR_DAILY = Math.max(0, Math.floor(Number(process.env.REGISTER_SPONSOR_DAILY ?? 25)) || 0);
+const regSponsorUse = { day: 0, count: 0, wallets: new Map() };
+
+/** Phoenix's registration instructions, safe for our sponsor to pay for: its program only, the sponsor once, as payer. */
+export function sponsoredRegisterSafe(instructions, payer, program = REGISTER_PROGRAM) {
+  if (!Array.isArray(instructions) || !instructions.length || instructions.length > 2) return false;
+  let seen = 0;
+  for (const ix of instructions) {
+    if (String(ix?.programAddress || ix?.programId || "") !== program) return false;
+    for (const k of ix?.accounts || ix?.keys || []) {
+      const pk = String(k?.address || k?.pubkey || "");
+      if (pk !== payer) continue;
+      seen += 1;
+      if (!(k.isSigner && k.isWritable)) return false;
+    }
+  }
+  return seen === 1;
+}
+
+async function registerSponsored(authority) {
+  if (!sponsorKp) { console.warn("[register] sponsored: no gas sponsor key on this host (GAS_SPONSOR_SECRET / GAS_SPONSOR_KEYPAIR_FILE); the wallet pays"); return null; }
+  if (!REGISTER_SPONSOR_DAILY) return null;
+  const who = shortAuthority(authority), day = Math.floor(Date.now() / 86_400_000);
+  if (regSponsorUse.day !== day) { regSponsorUse.day = day; regSponsorUse.count = 0; regSponsorUse.wallets.clear(); }
+  if (regSponsorUse.count >= REGISTER_SPONSOR_DAILY) { console.warn(`[register] sponsored: daily limit ${REGISTER_SPONSOR_DAILY} reached (${who})`); return null; }
+  if ((regSponsorUse.wallets.get(authority) || 0) >= 2) { console.warn(`[register] sponsored: ${who} tried twice today`); return null; }
+  const bal = await sponsorBalance();
+  if (bal < SPONSOR_MIN_BAL + REGISTER_MIN_LAMPORTS + 2_000_000) { console.warn(`[register] sponsored: sponsor low (${(bal / 1e9).toFixed(4)} SOL)`); return null; }
+  const payer = sponsorKp.publicKey.toBase58(), started = Date.now();
+  const [r, hash, fee] = await Promise.all([
+    phoenixApi("/v1/exchange/build-register-ixs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ traderAuthority: authority, txFeePayer: payer }) }, 8000),
+    finalizedBlockhash(),
+    priorityFee([REGISTER_PROGRAM], "fast").catch(() => 150_000),
+  ]);
+  const builtText = await r.text().catch(() => "");
+  let j = {};
+  try { j = JSON.parse(builtText); } catch { j = {}; }
+  if (!r.ok || !Array.isArray(j.instructions)) { console.warn(`[register] sponsored build refused ${who}: ${phoenixRefusal(r.status, j, builtText)}`); return null; }
+  if (!sponsoredRegisterSafe(j.instructions, payer)) { console.warn(`[register] sponsored build for ${who} is not only Phoenix's registration; the wallet pays instead`); return null; }
+  regSponsorUse.count += 1;
+  regSponsorUse.wallets.set(authority, (regSponsorUse.wallets.get(authority) || 0) + 1);
+  const tx = new Transaction({ feePayer: sponsorKp.publicKey, recentBlockhash: hash });
+  tx.add(ComputeBudgetProgram.setComputeUnitLimit({ units: 160_000 }));
+  tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: Math.max(150_000, Math.min(800_000, Number(fee) || 150_000)) }));
+  for (const ix of j.instructions) tx.add(toIx(ix));
+  tx.partialSign(sponsorKp);
+  const wire = tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64");
+  const s = await phoenixApi("/v1/exchange/send-register-ixs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ traderAuthority: authority, txFeePayer: payer, transaction: wire }) }, 9000);
+  const sentText = await s.text().catch(() => "");
+  let sj = {};
+  try { sj = JSON.parse(sentText); } catch { sj = {}; }
+  if (!s.ok) {
+    if (await waitForSub0Confirmed(authority, 1800)) return { ok: true, already: true, confirmed: true, sponsored: true };
+    console.warn(`[register] sponsored send refused ${who}: ${phoenixRefusal(s.status, sj, sentText)}`);
+    return null;
+  }
+  const confirmed = await waitForSub0Confirmed(authority, Math.max(1500, 17_000 - (Date.now() - started)));
+  console.log(`[register] sponsored ${who}: ${String(sj.signature || sj.txSignature || "sent").slice(0, 16)}… confirmed=${confirmed}`);
+  if (confirmed) return { ok: true, already: true, confirmed: true, sponsored: true, signature: sj.signature || sj.txSignature || null };
+  return { ok: false, code: "register-pending", sponsored: true, message: "Your Margin account is opening. Place the order again in a few seconds." };
+}
+
+/**
  * The wallet's main trader account read raw (owner, 29 Nov 2026: Phoenix refused a registration as if the account
  * existed, while subsOnChain, which decodes, said there was none): null when there is no account, else whether
  * it decodes. An account that is there but does not decode is still there; registering again only fails.
@@ -1464,6 +1537,9 @@ async function buildWith(body, active) {
       console.warn(`[register] ${shortAuthority(authority)} has a trader account that subsOnChain could not read (decoded=${raw.decoded}, ${raw.size} bytes, owner ${String(raw.owner).slice(0, 6)}); not registering again`);
       return { ok: true, already: true, confirmed: true };
     }
+    // the builder pays and the wallet signs nothing (owner, 29 Nov 2026), else the wallet pays as before
+    const sponsored = await registerSponsored(authority).catch((e) => { console.warn(`[register] sponsored registration failed for ${shortAuthority(authority)}: ${String(e?.message || e).slice(0, 200)}`); return null; });
+    if (sponsored) return sponsored;
     const wLamports = await walletLamportsCached(authority);
     const rentCheck = checkRegisterBalance(wLamports);
     if (!rentCheck.ok) return rentCheck;

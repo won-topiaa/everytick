@@ -278,3 +278,18 @@ test("isTransientRegisterError retries cross-region BlockhashNotFound, rate limi
   assert.equal(isTransientRegisterError(400, "unexpected_register_transaction_instruction", ""), false);
   assert.equal(isTransientRegisterError(400, "transaction_simulation_failed", "UiTransactionError(AccountNotFound)"), false);
 });
+
+test("sponsoredRegisterSafe: our sponsor pays only for Phoenix's own registration, as its payer and nowhere else", async () => {
+  const { sponsoredRegisterSafe } = await import("./server.mjs");
+  // owner, 29 Nov 2026: Phantom's Lighthouse instructions broke every wallet-paid registration; the builder pays now
+  const P = "EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih", S = "Sponsor1111111111111111111111111111111111111", A = "Authority111111111111111111111111111111111111";
+  const meta = (pubkey, isSigner = false, isWritable = false) => ({ pubkey, isSigner, isWritable });
+  const register = { programId: P, keys: [meta(P), meta("Gdxf"), meta("2zsk"), meta(S, true, true), meta(A), meta("Trader", false, true), meta("11111111111111111111111111111111")] };
+  const onboard = { programId: P, keys: [meta(P), meta("Onboarder", true), meta("Trader", false, true)] };
+  assert.equal(sponsoredRegisterSafe([register, onboard], S, P), true);
+  assert.equal(sponsoredRegisterSafe([register, onboard, onboard], S, P), false, "a third instruction");
+  assert.equal(sponsoredRegisterSafe([{ ...register, programId: "Other" }, onboard], S, P), false, "another program");
+  assert.equal(sponsoredRegisterSafe([register, { ...onboard, keys: [...onboard.keys, meta(S, false, true)] }], S, P), false, "the sponsor twice");
+  assert.equal(sponsoredRegisterSafe([{ ...register, keys: register.keys.map((k) => (k.pubkey === S ? meta(S, false, true) : k)) }, onboard], S, P), false, "the sponsor not as a signing payer");
+  assert.equal(sponsoredRegisterSafe([onboard], S, P), false, "the sponsor not there at all");
+});

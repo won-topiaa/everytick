@@ -64,6 +64,12 @@ async function runBuiltInRentFuel(authority: string, signRaw: (raw: Uint8Array) 
 export const venueSaid = (reason: unknown) => (typeof reason === "string" && reason.trim() ? "Phoenix said: " + reason.trim().slice(0, 220) : undefined);
 
 const inflightRegistrations = new Map<string, Promise<boolean>>();
+/**
+ * Why the last activation did not go through, for a caller that ran it silently (the ticket, when another venue
+ * could take the order) and then has to say something: the plain sentence and, when Phoenix refused, its words.
+ */
+let lastActivationWhy: string | undefined;
+export const activationWhy = () => lastActivationWhy;
 
 export async function ensurePhoenixAccount(o: Registration): Promise<boolean> {
   const { authority } = o;
@@ -71,6 +77,7 @@ export async function ensurePhoenixAccount(o: Registration): Promise<boolean> {
   if (existingJob) return existingJob;
 
   const job = (async (): Promise<boolean> => {
+    lastActivationWhy = undefined;
     if (await accountExists(authority)) return true;
     const quiet = Boolean(o.silent || o.embedded);
     if (!quiet) {
@@ -97,6 +104,7 @@ export async function ensurePhoenixAccount(o: Registration): Promise<boolean> {
       }
     }
     if (!reg.ok || !reg.tx) {
+      lastActivationWhy = [sayWhy(reg.message, ""), venueSaid(reg.reason)].filter(Boolean).join(" ") || undefined;
       if (!o.silent) o.say(sayWhy(reg.message, "Could not activate Margin account."), venueSaid(reg.reason));
       return false;
     }
@@ -139,6 +147,7 @@ export async function ensurePhoenixAccount(o: Registration): Promise<boolean> {
         if (typeof window !== "undefined") window.dispatchEvent(new Event("et-account"));
         return true;
       }
+      lastActivationWhy = [sayWhy(e, ""), venueSaid((e as { reason?: unknown })?.reason)].filter(Boolean).join(" ") || undefined;
       if (!o.silent) o.say(sayWhy(e, "Could not activate Margin account."), venueSaid((e as { reason?: unknown })?.reason));
       return false;
     }

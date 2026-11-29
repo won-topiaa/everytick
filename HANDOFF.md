@@ -4,6 +4,17 @@
   release 20261129083027, built on our `a24e67f` (Phoenix activation diagnostics + raw trader-account check), so all
   of ours is live. Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
+- Phoenix activation, cause found (29 Nov 2026, the owner allowed reading only the relay's `[register]` lines in
+  Frankfurt's journal): `refused AsZP…iwD9: unexpected_register_trader_instruction (HTTP 400); signed programs:
+  Comput,Comput,L2TExM,L2TExM,L2TExM,L2TExM,EtrnLz,EtrnLz,L2TExM; trader account: none` — Phantom inserts five
+  Lighthouse instructions into the wallet-paid registration (the cosign-slot placeholder no longer stops it).
+  Owner's choice: the builder pays. `registerSponsored()` (relay): build-register-ixs with `txFeePayer` = the gas
+  sponsor (Phoenix then makes the sponsor the rent payer and the wallet signs nothing), checked by
+  `sponsoredRegisterSafe()` (tested), sponsor signs, send-register-ixs, wait for the account; caps: alpha pass +
+  gateway limits, REGISTER_SPONSOR_DAILY (25), two a wallet a day, sponsor ≥ 0.05 + 0.028 + 0.002 SOL. Falls back to
+  the wallet-paid flow, logging why ("no gas sponsor key on this host", "sponsor low", refusals). The ticket's silent
+  path now shows the reason (`activationWhy()`). Not deployed: needs the owner's go. Whether the sponsor key is set
+  on the hosts could not be checked (reading env files was refused); the `[register]` line after a retry will say.
 - Merged everytick-ops `061536c` ("deterministic Phoenix activation": finalized blockhash for the register tx,
   processed-commitment checks, retries; it kept `phoenixRefusal`) as `88606df`; conflicts in orders.ts (kept the
   wallet-change line) and the relay's refusal branch (their special cases + our log). Added `sub0Raw()`: the main
