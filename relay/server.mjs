@@ -1235,6 +1235,111 @@ export function sponsoredRegisterSafe(instructions, payer, program = REGISTER_PR
   return seen === 1;
 }
 
+/**
+ * Opening the Margin account with the trader's own SOL through a one-off payer key their browser holds (owner, 30 Nov
+ * 2026: "users paying it themselves is the norm; make it easy for first-time users"). Phantom adds Lighthouse
+ * instructions to whatever the wallet signs, and Phoenix refuses a registration that carries them. With another key
+ * as `txFeePayer` the wallet signs nothing in the registration: Phoenix's build makes that key the only signer besides
+ * its own onboarder (checked against perp-api.phoenix.trade, 30 Nov 2026, with throwaway keys; send-register-ixs took
+ * that shape and stopped only at the unfunded payer's AccountNotFound). So the wallet sends a plain transfer to the
+ * payer key (a guard may annotate that freely), the payer key pays the rent and signs, and the registration leaves it
+ * at exactly zero: the rent (5,360-byte trader account, 27,879,040 lamports on 30 Nov 2026), the base fee for its two
+ * signatures and a priority fee that takes up any small remainder. A payer left between zero and rent exemption would
+ * fail the transaction, which is why the amount is exact. More than a little extra goes back to the wallet first.
+ */
+/** the trader account's size: 240 bytes and 40 a position (32 positions: 1,520 bytes; 128: 5,360, seen on chain) */
+export const traderBytes = (maxPositions) => 240 + 40 * (Number.isInteger(maxPositions) && maxPositions > 0 && maxPositions <= 1024 ? maxPositions : 128);
+export const OPEN_CU = 200_000;
+/** the priority fee the payer is funded for, and the most of a remainder it may take up instead of sending it back */
+export const OPEN_PRIORITY = 40_000;
+export const OPEN_PRIORITY_MAX = 400_000;
+const traderRentCache = new Map();
+async function traderRent(bytes) {
+  const hit = traderRentCache.get(bytes);
+  if (hit && Date.now() - hit.at < 3_600_000) return hit.lamports;
+  const n = Number(await rpcCall("getMinimumBalanceForRentExemption", [bytes]).catch(() => 0));
+  if (n > 0) { traderRentCache.set(bytes, { at: Date.now(), lamports: n }); return n; }
+  if (hit) return hit.lamports;
+  throw new Error("Could not read the account rent. Try again in a moment.");
+}
+
+/**
+ * What to do with the payer key's balance before it can open the account. `signers` is the registration's signature
+ * count (the payer and Phoenix's onboarder). "fund": the wallet sends `lamports`; "trim": the payer sends `lamports`
+ * back to the wallet (it pays the 5,000-lamport fee itself, which is counted); "open": register now with a priority
+ * fee of `priority` lamports, which spends the payer to zero.
+ */
+export function payerPlan(balance, rent, signers = 2) {
+  const bal = Math.max(0, Math.floor(Number(balance) || 0));
+  const base = Math.max(0, Math.floor(rent)) + 5000 * Math.max(1, signers);
+  const target = base + OPEN_PRIORITY;
+  if (bal < base + OPEN_PRIORITY / 2) return { step: "fund", lamports: target - bal, target };
+  const priority = bal - base;
+  if (priority <= OPEN_PRIORITY_MAX) return { step: "open", priority, target };
+  return { step: "trim", lamports: bal - target - 5000, target };
+}
+
+/** A compute price (micro-lamports a unit) that makes the priority fee exactly `priority` lamports at OPEN_CU units. */
+export function openPrice(priority) {
+  return Math.round((Math.max(0, Math.floor(priority)) * 1_000_000) / OPEN_CU);
+}
+
+/** Phoenix's registration for a payer key: its program only, the payer once and as payer, the wallet signing nothing. */
+export function payerRegisterSafe(instructions, payer, authority, program = REGISTER_PROGRAM) {
+  if (!sponsoredRegisterSafe(instructions, payer, program)) return false;
+  return instructions.every((ix) => (ix?.accounts || ix?.keys || []).every((k) => String(k?.address || k?.pubkey || "") !== authority || !k.isSigner));
+}
+
+async function registerWithPayer(authority, payer) {
+  const who = shortAuthority(authority);
+  const [r, hash, payerBal] = await Promise.all([
+    phoenixApi("/v1/exchange/build-register-ixs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ traderAuthority: authority, txFeePayer: payer }) }, 12000),
+    finalizedBlockhash(),
+    rpcCall("getBalance", [payer, { commitment: "confirmed" }]).then((x) => Number(x?.value || 0)),
+  ]);
+  if (r.status === 429) return { ok: false, code: "phoenix_busy", message: "Account opening is busy right now. Try again in a few seconds." };
+  const builtText = await r.text().catch(() => "");
+  let j = {};
+  try { j = JSON.parse(builtText); } catch { j = {}; }
+  if (!r.ok || !Array.isArray(j.instructions)) {
+    const [recheck] = await subsOnChain(authority, [0], "processed").catch(() => [null]);
+    if (recheck) return { ok: true, already: true, confirmed: true };
+    const reason = phoenixRefusal(r.status, j, builtText);
+    console.warn(`[register] Phoenix build-register-ixs (payer key) refused ${who}: ${reason}`);
+    return { ok: false, code: "register-refused", reason, message: "Could not prepare the account opening. Try again in a moment." };
+  }
+  if (!payerRegisterSafe(j.instructions, payer, authority)) {
+    console.warn(`[register] Phoenix's registration for ${who} with a payer key is not only its own instructions; not sent`);
+    return { ok: false, code: "register-refused", message: "Phoenix's account opening came back in a form we do not send. Nothing was signed." };
+  }
+  const signers = new Set([payer, ...j.instructions.flatMap((ix) => (ix.accounts || ix.keys || []).filter((k) => k.isSigner).map((k) => String(k.address || k.pubkey)))]);
+  const rent = await traderRent(traderBytes(j.maxPositions));
+  const plan = payerPlan(payerBal, rent, signers.size);
+  if (plan.step === "fund") {
+    const wBal = await rpcCall("getBalance", [authority, { commitment: "confirmed" }]).then((x) => Number(x?.value || 0)).catch(() => Number.POSITIVE_INFINITY);
+    // the wallet keeps about 0.001 SOL: an account left between zero and rent exemption fails the transfer
+    if (wBal < plan.lamports + 1_000_000) {
+      const have = Number.isFinite(wBal) ? (wBal / 1e9).toFixed(4) : "?";
+      return { ok: false, code: "low-sol-register", message: `Opening your trading account needs about ${((plan.lamports + 1_000_000) / 1e9).toFixed(3)} SOL in your wallet (you have ${have} SOL).` };
+    }
+    const tx = new Transaction({ feePayer: new PublicKey(authority), recentBlockhash: await blockhash() });
+    tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 20_000 }));
+    tx.add(SystemProgram.transfer({ fromPubkey: new PublicKey(authority), toPubkey: new PublicKey(payer), lamports: plan.lamports }));
+    return { ok: true, code: "fund-payer", fundTx: tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"), lamports: plan.lamports, rent, payer };
+  }
+  if (plan.step === "trim") {
+    const tx = new Transaction({ feePayer: new PublicKey(payer), recentBlockhash: await blockhash() });
+    tx.add(SystemProgram.transfer({ fromPubkey: new PublicKey(payer), toPubkey: new PublicKey(authority), lamports: plan.lamports }));
+    console.log(`[register] payer key for ${who} holds ${payerBal} lamports; ${plan.lamports} go back to the wallet before opening`);
+    return { ok: true, code: "trim-payer", trimTx: tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"), lamports: plan.lamports, payer };
+  }
+  const tx = new Transaction({ feePayer: new PublicKey(payer), recentBlockhash: hash });
+  tx.add(ComputeBudgetProgram.setComputeUnitLimit({ units: OPEN_CU }));
+  tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: openPrice(plan.priority) }));
+  for (const ix of j.instructions) tx.add(toIx(ix));
+  return { ok: true, tx: tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"), payer, needsCosign: true };
+}
+
 async function registerSponsored(authority) {
   if (!REGISTER_SPONSOR_DAILY) return null;
   if (!sponsorKp) { console.warn("[register] sponsored: no gas sponsor key on this host (GAS_SPONSOR_SECRET / GAS_SPONSOR_KEYPAIR_FILE); the wallet pays"); return null; }
@@ -1528,6 +1633,17 @@ async function buildWith(body, active) {
     return { ok: true, status: j.status || "submitted" };
   }
 
+  // what is left on a one-off payer key goes back to the wallet (the account opened another way, or the trader gave up)
+  if (kind === "payer-refund") {
+    const payerKey = typeof body.payer === "string" && KEY.test(body.payer) && body.payer !== authority ? body.payer : null;
+    if (!payerKey) return { ok: false, message: "Nothing to send back." };
+    const bal = await rpcCall("getBalance", [payerKey, { commitment: "confirmed" }]).then((x) => Number(x?.value || 0));
+    if (bal <= 5000) return { ok: true, empty: true };
+    const tx = new Transaction({ feePayer: new PublicKey(payerKey), recentBlockhash: await blockhash() });
+    tx.add(SystemProgram.transfer({ fromPubkey: new PublicKey(payerKey), toPubkey: new PublicKey(authority), lamports: bal - 5000 }));
+    return { ok: true, refundTx: tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"), lamports: bal - 5000 };
+  }
+
   if (kind === "register") {
     const [existing] = await subsOnChain(authority, [0], "processed").catch(() => [null]);
     if (existing) {
@@ -1538,6 +1654,13 @@ async function buildWith(body, active) {
     if (raw) {
       console.warn(`[register] ${shortAuthority(authority)} has a trader account that subsOnChain could not read (decoded=${raw.decoded}, ${raw.size} bytes, owner ${String(raw.owner).slice(0, 6)}); not registering again`);
       return { ok: true, already: true, confirmed: true };
+    }
+    // the trader's own SOL through a one-off payer key their page holds (owner, 30 Nov 2026): the wallet signs a
+    // plain transfer only, never the registration a wallet guard would change
+    if (body.payer != null) {
+      const payerKey = typeof body.payer === "string" && KEY.test(body.payer) && body.payer !== authority ? body.payer : null;
+      if (!payerKey) return { ok: false, message: "Could not prepare the account opening." };
+      return registerWithPayer(authority, payerKey);
     }
     // the builder pays and the wallet signs nothing (owner, 29 Nov 2026), else the wallet pays as before
     const sponsored = await registerSponsored(authority).catch((e) => { console.warn(`[register] sponsored registration failed for ${shortAuthority(authority)}: ${String(e?.message || e).slice(0, 200)}`); return null; });
@@ -1576,10 +1699,12 @@ async function buildWith(body, active) {
   if (kind === "submit-account") {
     const signed = String(body.tx || "");
     if (signed.length < 32 || signed.length > 8000) return { ok: false, message: "Could not open an account." };
+    if (body.payer != null && !(typeof body.payer === "string" && KEY.test(body.payer) && body.payer !== authority)) return { ok: false, message: "Could not open an account." };
+    const txFeePayer = body.payer != null ? body.payer : authority;
     const sendReg = () => phoenixApi("/v1/exchange/send-register-ixs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ traderAuthority: authority, txFeePayer: authority, transaction: signed }),
+      body: JSON.stringify({ traderAuthority: authority, txFeePayer, transaction: signed }),
     }, 15000);
     let r = await sendReg();
     let rawSendText = await r.text().catch(() => "");

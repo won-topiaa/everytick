@@ -8,6 +8,8 @@ import { usd } from "@/lib/format";
 import { cancelled, sayWhy } from "@/lib/saywhy";
 import { parseAmount } from "@/lib/amount";
 import { playSound } from "@/lib/sound";
+import { bytesToBase64Fast } from "@/lib/eventsource-pool";
+import { forgetPayer, hasPayerKey, payerKey, signedByPayer } from "@/features/perps/openpayer";
 
 async function accountExists(authority: string) {
   const response = await fetch("/api/live/account?light=1&fresh=1&authority=" + encodeURIComponent(authority), {
@@ -27,7 +29,10 @@ type Registration = {
   autoFuelForRent?: (neededSol: number) => Promise<boolean>;
   embedded?: boolean;
   silent?: boolean;
+  /** where the opening is, for a screen that shows it (the open-account card) */
+  step?: (s: OpenStep) => void;
 };
+export type OpenStep = "approve" | "arriving" | "opening";
 
 async function runBuiltInRentFuel(authority: string, signRaw: (raw: Uint8Array) => Promise<Uint8Array>, sendRaw: (raw: Uint8Array) => Promise<string>, say: (title: string, body?: string) => void): Promise<boolean> {
   try {
@@ -78,7 +83,13 @@ export async function ensurePhoenixAccount(o: Registration): Promise<boolean> {
 
   const job = (async (): Promise<boolean> => {
     lastActivationWhy = undefined;
-    if (await accountExists(authority)) return true;
+    if (await accountExists(authority)) {
+      if (hasPayerKey(authority)) void refundPayer(authority, o.sendRaw).catch(() => undefined);
+      return true;
+    }
+    // a wallet of its own (Phantom, Solflare, Backpack): the wallet sends the rent to a one-off key that opens the
+    // account, since a wallet guard's instructions in the registration make Phoenix refuse it (owner, 30 Nov 2026)
+    if (!o.embedded) return openWithPayer(o);
     const quiet = Boolean(o.silent || o.embedded);
     if (!quiet) {
       o.say("Activating Margin account", "One-time setup in your wallet.");
@@ -157,6 +168,114 @@ export async function ensurePhoenixAccount(o: Registration): Promise<boolean> {
 
   inflightRegistrations.set(authority, job);
   return job;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const solText = (lamports: number) => String(Number((lamports / 1e9).toFixed(4)));
+const opened = () => { if (typeof window !== "undefined") window.dispatchEvent(new Event("et-account")); };
+
+/**
+ * What is left on the one-off key goes back to the wallet: nothing is asked of the wallet, the key pays its 5,000
+ * lamports itself. The key is forgotten once the relay finds it empty, not before (a send that does not land keeps it).
+ */
+async function refundPayer(authority: string, sendRaw: (raw: Uint8Array) => Promise<string>): Promise<number> {
+  const payer = await payerKey(authority);
+  const r = await prepare({ kind: "payer-refund", authority, payer: payer.publicKey.toBase58() });
+  if (r.ok && r.empty) { forgetPayer(authority); return 0; }
+  if (!r.ok || !r.refundTx) throw new Error(r.message || "Could not send it back. Try again in a moment.");
+  await sendRaw(await signedByPayer(r.refundTx, payer));
+  return r.lamports ?? 0;
+}
+
+/** SOL waiting on the one-off key from an opening that did not finish, in lamports (0: none, or no key here). */
+export async function openingSolLeft(authority: string): Promise<number> {
+  if (!hasPayerKey(authority)) return 0;
+  const payer = await payerKey(authority);
+  const r = await prepare({ kind: "payer-refund", authority, payer: payer.publicKey.toBase58() });
+  if (r.ok && r.empty) { forgetPayer(authority); return 0; }
+  return r.ok ? r.lamports ?? 0 : 0;
+}
+
+/** Sends that SOL back to the wallet; how much went, in lamports. */
+export const returnOpeningSol = refundPayer;
+
+/**
+ * The Margin account opened with the trader's SOL through the one-off key (features/perps/openpayer.ts): the relay
+ * says what the key needs ("fund-payer": the wallet approves one plain transfer), then hands over the registration,
+ * which the key signs here and Phoenix co-signs. The key ends at zero and is forgotten.
+ */
+async function openWithPayer(o: Registration): Promise<boolean> {
+  const { authority } = o;
+  const fail = (title: string, why?: string) => {
+    lastActivationWhy = [title, why].filter(Boolean).join(" ") || undefined;
+    if (!o.silent) o.say(title, why);
+    return false;
+  };
+  let payer;
+  try { payer = await payerKey(authority); } catch (e) { return fail(sayWhy(e, "Could not open your trading account.")); }
+  const pub = payer.publicKey.toBase58();
+  let sentAt = 0, fueled = false, trims = 0;
+  try {
+    for (const started = Date.now(); Date.now() - started < 120_000;) {
+      const reg = await prepare({ kind: "register", authority, payer: pub });
+      if (reg.already) {
+        void refundPayer(authority, o.sendRaw).catch(() => undefined);
+        opened();
+        return true;
+      }
+      if (!reg.ok) {
+        if (reg.code === "low-sol-register" && !fueled && !o.silent && (o.autoFuelForRent || o.signRaw)) {
+          fueled = true;
+          const fuelled = o.autoFuelForRent ? await o.autoFuelForRent(0.032) : await runBuiltInRentFuel(authority, o.signRaw!, o.sendRaw, o.say);
+          if (fuelled) continue;
+        }
+        return fail(sayWhy(reg.message, "Could not open your trading account."), venueSaid(reg.reason));
+      }
+      if (reg.code === "fund-payer" && reg.fundTx) {
+        if (sentAt) {
+          // the transfer is on its way: wait for it rather than ask for another
+          if (Date.now() - sentAt > 60_000) return fail("Your transfer has not arrived yet.", "Press again in a moment. Nothing is sent twice.");
+          await sleep(1200);
+          continue;
+        }
+        o.step?.("approve");
+        if (!o.silent) o.say("Approve in your wallet", solText(reg.lamports ?? 0) + " SOL opens your trading account. One approval.");
+        await signAndSend({ tx: reg.fundTx, signTransaction: o.signTransaction, sendRaw: o.sendRaw });
+        sentAt = Date.now();
+        o.step?.("arriving");
+        await sleep(900);
+        continue;
+      }
+      if (reg.code === "trim-payer" && reg.trimTx) {
+        if (++trims > 2) return fail("Could not open your trading account.", "Try again in a moment.");
+        await o.sendRaw(await signedByPayer(reg.trimTx, payer));
+        await sleep(1500);
+        continue;
+      }
+      if (reg.tx && reg.payer === pub) {
+        o.step?.("opening");
+        const wire = bytesToBase64Fast(await signedByPayer(reg.tx, payer));
+        const res = await prepare({ kind: "submit-account", authority, payer: pub, tx: wire });
+        if (!res.ok) return fail(sayWhy(res.message, "Could not open your trading account."), venueSaid(res.reason));
+        let there = Boolean(res.confirmed || res.already);
+        for (const delay of [300, 600, 1000, 1500, 2200, 3000]) {
+          if (there) break;
+          await sleep(delay);
+          there = await accountExists(authority).catch(() => false);
+        }
+        if (!there) return fail("Your trading account is opening.", "Try again in a few seconds.");
+        forgetPayer(authority);
+        opened();
+        return true;
+      }
+      return fail("Could not open your trading account.", "Try again in a moment.");
+    }
+    return fail("Opening is taking longer than usual.", "Press again in a moment. Nothing is sent twice.");
+  } catch (e) {
+    if (cancelled(e)) return fail("Cancelled in your wallet.");
+    if (await accountExists(authority).catch(() => false)) { opened(); return true; }
+    return fail(sayWhy(e, "Could not open your trading account."), venueSaid((e as { reason?: unknown })?.reason));
+  }
 }
 
 export async function moveCollateral(o: {

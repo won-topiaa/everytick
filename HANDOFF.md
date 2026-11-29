@@ -4,6 +4,28 @@
   20261129100101 (phone loading on top of canonical `7db8950`). Not live: `7e5ddd4` builder-paid registration. Before:
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
+- Opening the Phoenix account with the trader's own SOL (owner, 30 Nov 2026: "users paying it themselves is the norm;
+  make it easy for first-time users"; scope chosen: the card and the opening both). Not deployed. Why a one-off key:
+  Phantom adds Lighthouse instructions to whatever the wallet signs and Phoenix refuses such a registration. Checked
+  against perp-api.phoenix.trade with throwaway keys: with `txFeePayer` = another key the wallet is not a signer (payer
+  and Phoenix's onboarder are), and send-register-ixs took that shape (200k CU, any price) and stopped only at the
+  unfunded payer's AccountNotFound. Flow: relay `register` with `payer` (`registerWithPayer`) answers "fund-payer"
+  (an unsigned transfer wallet → payer key: rent + 5,000 × signers + 40,000 priority), "trim-payer" (more than
+  400,000 extra: the key sends it back first) or the registration (payer key fee payer; priority price set so the key
+  ends at exactly zero: an account left between zero and rent exemption fails the transaction). Rent from
+  getMinimumBalanceForRentExemption(240 + 40 × maxPositions); 128 → 5,360 bytes → 27,879,040 lamports (many trader
+  accounts on chain hold exactly that). Fees checked with getFeeForMessage (50,000 at 40,000 priority, exact).
+  `payer-refund` sends whatever is on the key back. Browser: features/perps/openpayer.ts keeps the key in
+  localStorage per wallet (before any SOL goes to it) until the account is open; collateral.ts `openWithPayer` (all
+  non-embedded wallets, also at order time); embedded wallets keep the old path. Screen: features/os/OpenAccount.tsx,
+  a card once a wallet with no account connects (desk: bottom right; phone: above the tabs): what it is, 0.028 SOL
+  (+ dollars), Open account / Later (hidden for the visit); a wallet short of SOL with USDC converts first (one more
+  approval); neither: "Add about 0.029 SOL". On an error with SOL left on the key: "Send back x SOL". Tests:
+  relay/rules.test.mjs (payerPlan, openPrice exactness, traderBytes, payerRegisterSafe); scripts/check-open-account.mjs
+  (fake wallet-standard wallet, fixtures: card, fund → payer-signed registration, wallet never signs it, done, Later,
+  no SOL) passed locally; the relay ran locally against Phoenix + mainnet RPC for the low-SOL, fund, trim, refund and
+  bad-key answers. Not tried with real SOL: the first real opening is the owner's, and the `[register]` log line
+  says what Phoenix answered. Off switch: none needed for the old flow (embedded unchanged); to undo, revert this commit.
 - Account-opening (Phoenix registration) decision handed to a colleague (owner, 29 Nov 2026: "users paying it
   themselves is the norm"). Write-up for them: Claude Doc "Phoenix 계정 개설비 대납 방안" (two options: selective vs
   everyone; open the account at wallet connect, not at the order). The builder-paid code (`7e5ddd4`,

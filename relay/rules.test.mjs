@@ -293,3 +293,57 @@ test("sponsoredRegisterSafe: our sponsor pays only for Phoenix's own registratio
   assert.equal(sponsoredRegisterSafe([{ ...register, keys: register.keys.map((k) => (k.pubkey === S ? meta(S, false, true) : k)) }, onboard], S, P), false, "the sponsor not as a signing payer");
   assert.equal(sponsoredRegisterSafe([onboard], S, P), false, "the sponsor not there at all");
 });
+
+test("payerPlan: the one-off payer opens the account and ends at exactly zero", async () => {
+  const { payerPlan, openPrice, OPEN_CU, OPEN_PRIORITY, OPEN_PRIORITY_MAX } = await import("./server.mjs");
+  const rent = 27_879_040, base = rent + 2 * 5000;
+  // empty: the wallet sends the rent, two signatures and the priority fee
+  assert.deepEqual(payerPlan(0, rent), { step: "fund", lamports: base + OPEN_PRIORITY, target: base + OPEN_PRIORITY });
+  // part of it there (an earlier transfer, a failed try that paid its fee): only the rest
+  assert.equal(payerPlan(base, rent).step, "fund");
+  assert.equal(payerPlan(base, rent).lamports, OPEN_PRIORITY);
+  // funded: the priority fee is what is left over the rent and the signatures, so the payer ends at zero
+  const open = payerPlan(base + OPEN_PRIORITY, rent);
+  assert.deepEqual(open, { step: "open", priority: OPEN_PRIORITY, target: base + OPEN_PRIORITY });
+  assert.equal(payerPlan(base + OPEN_PRIORITY + 1234, rent).priority, OPEN_PRIORITY + 1234);
+  // the priority fee Solana charges, ceil(units × price / 1e6), comes out at exactly that remainder
+  for (const p of [open.priority, OPEN_PRIORITY + 1234, OPEN_PRIORITY_MAX, 20_001]) {
+    assert.equal(Math.ceil((OPEN_CU * openPrice(p)) / 1_000_000), p);
+  }
+  // much more than needed (two transfers landed): the extra goes back first, the payer paying that fee itself
+  const trim = payerPlan(base + OPEN_PRIORITY + 30_000_000, rent);
+  assert.equal(trim.step, "trim");
+  assert.equal(base + OPEN_PRIORITY + 30_000_000 - trim.lamports - 5000, trim.target);
+  // three signers: one more base fee
+  assert.equal(payerPlan(0, rent, 3).lamports, rent + 15_000 + OPEN_PRIORITY);
+});
+
+test("traderBytes: the trader account's size from Phoenix's maxPositions (seen on chain: 32 → 1,520, 128 → 5,360)", async () => {
+  const { traderBytes } = await import("./server.mjs");
+  assert.equal(traderBytes(32), 1520);
+  assert.equal(traderBytes(128), 5360);
+  assert.equal(traderBytes(undefined), 5360);
+  assert.equal(traderBytes(-1), 5360);
+  assert.equal(traderBytes(1e9), 5360);
+});
+
+test("payerRegisterSafe: Phoenix's own registration, the payer key paying, the wallet signing nothing", async () => {
+  const { payerRegisterSafe } = await import("./server.mjs");
+  const prog = "EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih", payer = "Payer1111111111111111111111111111111111111", wallet = "Wallet111111111111111111111111111111111111";
+  const onboarder = "EzkM8YbCkBLaCqX2cdxtMyxfTLpKui3mWQWnhe5w2P4Z";
+  // the shape Phoenix built on 30 Nov 2026 with a throwaway payer
+  const built = [
+    { programAddress: prog, accounts: [{ address: prog }, { address: payer, isSigner: true, isWritable: true }, { address: wallet, isSigner: false, isWritable: false }] },
+    { programAddress: prog, accounts: [{ address: prog }, { address: onboarder, isSigner: true, isWritable: false }] },
+  ];
+  assert.equal(payerRegisterSafe(built, payer, wallet), true);
+  // the wallet asked to sign: no (a wallet guard would change it, and the wallet is not meant to sign here)
+  const walletSigns = JSON.parse(JSON.stringify(built));
+  walletSigns[0].accounts[2].isSigner = true;
+  assert.equal(payerRegisterSafe(walletSigns, payer, wallet), false);
+  // another program, or the payer somewhere other than as the payer: no
+  assert.equal(payerRegisterSafe([{ ...built[0], programAddress: "11111111111111111111111111111111" }], payer, wallet), false);
+  const payerTwice = JSON.parse(JSON.stringify(built));
+  payerTwice[1].accounts.push({ address: payer, isSigner: false, isWritable: true });
+  assert.equal(payerRegisterSafe(payerTwice, payer, wallet), false);
+});
