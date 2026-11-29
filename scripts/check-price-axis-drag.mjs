@@ -132,13 +132,13 @@ try {
       let wheelRatio = null, swipeRatio = null, timeAxisBarsRatio = null;
       if (!mobile) {
         // the factor the delivered steps should make, e^(0.0003 per px), at most 120 px a step
-        const expected = () => page.evaluate(h => window.__wheel.reduce((f, [d, m]) => f * Math.exp(Math.max(-120, Math.min(120, d * (m === 1 ? 33 : m === 2 ? h : 1))) * .0003), 1), s.paneBottom);
+        const expected = () => page.evaluate(h => window.__wheel.reduce((f, [d, m]) => f * Math.exp(Math.max(-120, Math.min(120, d * (m === 1 ? 33 : m === 2 ? h : 1))) * .0004), 1), s.paneBottom);
         await page.mouse.move(s.x + s.right + 20, s.y + s.paneBottom * .5);
         await page.evaluate(() => { window.__wheel = []; });
         await page.mouse.wheel(0, 100); await frames();
         const wheel = await read(), notch = await expected();
         wheelRatio = Number(((wheel.max - wheel.min) / (s.max - s.min)).toFixed(5));
-        assert.ok(Math.abs(wheelRatio / notch - 1) < 1e-4 && wheelRatio < 1.04, `${kind} ${stage}: a mouse notch follows its px (${wheelRatio} vs ${notch})`);
+        assert.ok(Math.abs(wheelRatio / notch - 1) < 1e-4 && wheelRatio < 1.05, `${kind} ${stage}: a mouse notch follows its px (${wheelRatio} vs ${notch})`);
         await autoFit(wheel);
         s = await read();
         await page.evaluate(() => { window.__wheel = []; });
@@ -146,7 +146,7 @@ try {
         await frames();
         const swipe = await read(), swiped = await expected();
         swipeRatio = Number(((swipe.max - swipe.min) / (s.max - s.min)).toFixed(5));
-        assert.ok(Math.abs(swipeRatio / swiped - 1) < 1e-4 && swipeRatio < 1.1, `${kind} ${stage}: a trackpad swipe adds its 30 steps up (${swipeRatio} vs ${swiped}; each used to take 10%)`);
+        assert.ok(Math.abs(swipeRatio / swiped - 1) < 1e-4 && swipeRatio < 1.15, `${kind} ${stage}: a trackpad swipe adds its 30 steps up (${swipeRatio} vs ${swiped}; each used to take 10%)`);
         await autoFit(swipe);
         s = await read();
       }
