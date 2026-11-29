@@ -1,8 +1,14 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `a7129f8`, release
-  20261129063437 (the phone's first screen, merged with canonical `0d253bc`; before it `3b6dad8` friendlier exit ideas). Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
-- Current task (deploy requested 29 Nov 2026): owner: "orders keep failing with Phoenix not confirming". The text is
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `3f6480d`, release
+  20261129072351 (Phoenix's refusal reason shown; before it `a7129f8` the phone's first screen). Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
+- Tokyo rollback, 29 Nov 2026: 2.5 min after `a7129f8` went live (06:39Z), Tokyo's watchdog rolled Tokyo back to
+  `0d253bc` / 20261129055201 (`/var/lib/everytick/changes.jsonl`: "rollback to 20261129055201"). Its ops engine
+  had `maker` failing ("everytick-maker (:8793) does not answer"); the maker had already been restarted by the
+  watchdog at 06:33Z, before that release, so the release was not the cause. Frankfurt kept `a7129f8`. The owner chose
+  to deploy both: the deploy's guard and checks were run per region (each server against its own live commit; scratch
+  copy `deploy11/guard-per-region.py`), watchdog untouched. The maker on the standby is everytick-ops' to look at.
+- Last task, live (deployed on the owner's request, 29 Nov 2026): owner: "orders keep failing with Phoenix not confirming". The text is
   the relay's `submit-account` answer ("Phoenix did not confirm the registration"): the first order opens the Phoenix
   Margin account (`ensurePhoenixAccount`, features/perps/collateral.ts), the wallet signs, the relay hands it to
   Phoenix `/v1/exchange/send-register-ixs`, and Phoenix refused; its reason was neither logged nor shown, so every
@@ -10,7 +16,8 @@
   Change: `phoenixRefusal(status, body, text)` (relay/server.mjs, tested in relay/rules.test.mjs) puts Phoenix's
   error and message, with the HTTP status, in the relay log (`[register] Phoenix send-register-ixs refused AbCd…WxYz:
   …`) and in the answer as `reason`; `signAndSend` carries it on the thrown error; the ticket's toast and the account
-  sheet show "Phoenix said: …" under the plain sentence (`venueSaid`). Next: the owner tries once and reads the reason.
+  sheet show "Phoenix said: …" under the plain sentence (`venueSaid`). Gate 1,274 tests + tsc, relay tests 23; both
+  regions on `3f6480d` / 20261129072351. Next: the owner tries once and reads the reason.
 - Before that, done and live (deployed on the owner's request after a local preview, 29 Nov 2026): the phone's first
   screen. Canonical gate 1,274 tests + tsc; guarded switch Frankfurt then Tokyo, CloudFront invalidated; both regions on
   `a7129f8` / 20261129063437, public 200; `check-phone-home` and `check-exit-ideas` passed against https://everytick.xyz,
