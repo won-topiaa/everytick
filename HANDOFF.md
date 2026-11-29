@@ -1,8 +1,11 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `3b6dad8`, release
-  20261129052426 (friendlier exit ideas, on top of `53cac8b`: exit ideas, price axis a third more sensitive). Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
-- Current task (deploy requested 29 Nov 2026): the phone's first screen. Canonical had moved to `0d253bc`
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `a7129f8`, release
+  20261129063437 (the phone's first screen, merged with canonical `0d253bc`; before it `3b6dad8` friendlier exit ideas). Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
+- Last task, done and live (deployed on the owner's request after a local preview, 29 Nov 2026): the phone's first
+  screen. Canonical gate 1,274 tests + tsc; guarded switch Frankfurt then Tokyo, CloudFront invalidated; both regions on
+  `a7129f8` / 20261129063437, public 200; `check-phone-home` and `check-exit-ideas` passed against https://everytick.xyz,
+  and a phone visit to the live site opens on the watchlist (4 rows, no page errors). Canonical had moved to `0d253bc`
   (everytick-ops: 1-click trading, wallet swap, main menu without Spot/Stocks/Earn, which open as boards from "New
   board"); built on `3b6dad8`, merged as `91e4aed` with no conflict. The phone's Menu lists the same `SITE_ORDER`, so it
   follows that cleanup. Gate locally 1,274 tests + tsc + build; `check-phone-home` and `check-exit-ideas` passed on it.
