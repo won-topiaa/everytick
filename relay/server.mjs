@@ -1210,11 +1210,13 @@ async function subsOnChain(authority, indices, commitment = "confirmed") {
  * are made for a builder that controls the fee payer: with our gas sponsor as `txFeePayer`, the sponsor pays the
  * fee and the trader account's rent (~0.028 SOL), the wallet signs nothing, and Phoenix co-signs and sends it.
  * Bounded: behind the alpha pass and the gateway's rate limits (app/api/tx), at most REGISTER_SPONSOR_DAILY a day
- * (default 25), two tries a wallet a day, the sponsor above its floor plus one rent, and only Phoenix's own
+ * (unset = off; 25 was the planned figure), two tries a wallet a day, the sponsor above its floor plus one rent, and only Phoenix's own
  * instructions with the sponsor in no place but the payer's. Anything else: null, and the wallet pays as before.
  */
 const REGISTER_PROGRAM = process.env.PHOENIX_REGISTER_PROGRAM_ID || "EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih";
-const REGISTER_SPONSOR_DAILY = Math.max(0, Math.floor(Number(process.env.REGISTER_SPONSOR_DAILY ?? 25)) || 0);
+// Off unless the host sets REGISTER_SPONSOR_DAILY (owner, 29 Nov 2026: users paying the rent themselves is the norm; a
+// colleague is working out the account-opening question, so this stays in the code, switched off)
+const REGISTER_SPONSOR_DAILY = Math.max(0, Math.floor(Number(process.env.REGISTER_SPONSOR_DAILY ?? 0)) || 0);
 const regSponsorUse = { day: 0, count: 0, wallets: new Map() };
 
 /** Phoenix's registration instructions, safe for our sponsor to pay for: its program only, the sponsor once, as payer. */
@@ -1234,8 +1236,8 @@ export function sponsoredRegisterSafe(instructions, payer, program = REGISTER_PR
 }
 
 async function registerSponsored(authority) {
-  if (!sponsorKp) { console.warn("[register] sponsored: no gas sponsor key on this host (GAS_SPONSOR_SECRET / GAS_SPONSOR_KEYPAIR_FILE); the wallet pays"); return null; }
   if (!REGISTER_SPONSOR_DAILY) return null;
+  if (!sponsorKp) { console.warn("[register] sponsored: no gas sponsor key on this host (GAS_SPONSOR_SECRET / GAS_SPONSOR_KEYPAIR_FILE); the wallet pays"); return null; }
   const who = shortAuthority(authority), day = Math.floor(Date.now() / 86_400_000);
   if (regSponsorUse.day !== day) { regSponsorUse.day = day; regSponsorUse.count = 0; regSponsorUse.wallets.clear(); }
   if (regSponsorUse.count >= REGISTER_SPONSOR_DAILY) { console.warn(`[register] sponsored: daily limit ${REGISTER_SPONSOR_DAILY} reached (${who})`); return null; }

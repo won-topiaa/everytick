@@ -4,6 +4,11 @@
   20261129100101 (phone loading on top of canonical `7db8950`). Not live: `7e5ddd4` builder-paid registration. Before:
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
+- Account-opening (Phoenix registration) decision handed to a colleague (owner, 29 Nov 2026: "users paying it
+  themselves is the norm"). Write-up for them: Claude Doc "Phoenix 계정 개설비 대납 방안" (two options: selective vs
+  everyone; open the account at wallet connect, not at the order). The builder-paid code (`7e5ddd4`,
+  `registerSponsored`) stays in the relay but is OFF unless the host sets `REGISTER_SPONSOR_DAILY` (default 0), so a
+  later deploy of this branch does not switch it on. `activationWhy()` (the reason in the ticket's silent path) stays on.
 - Decision, 29 Nov 2026: the "Buy limit" line that appears with no price typed is the ticket's Limit tab filling the
   best bid (owner's 17 Nov request) and the chart drawing that draft; the owner chose to leave it as it is. (A mouse
   "+" at the price axis also makes one; not changed either.)
