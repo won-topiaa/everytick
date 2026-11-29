@@ -21,6 +21,8 @@ import {
 import { live } from "./live";
 import { sender } from "./sender";
 import { traderSnapshot } from "./traderchain";
+import { BASKETS, basketBySymbol, composeBasketBook, composeBasketRow, isBasketSymbol } from "../model/baskets";
+import { buildBasketOpenTxs } from "./basket-exec";
 
 const RELAY_URL = (process.env.RELAY_URL || "http://127.0.0.1:" + (process.env.RELAY_PORT || "8791")).replace(/\/$/, "");
 const WEB_URL = (process.env.WEB_URL || "http://127.0.0.1:" + (process.env.PORT || "3110")).replace(/\/$/, "");
@@ -147,6 +149,42 @@ async function handleServerIntentTrigger(
   intent: PerpIntent,
   mark: number,
 ) {
+  if (isBasketSymbol(intent.symbol)) {
+    const kp = openSessionKeypair(owner, bucket.sealedSession);
+    if (!kp) return false;
+    const built = await buildBasketOpenTxs({
+      wallet: owner,
+      symbol: intent.symbol,
+      side: intent.side,
+      sizeUsd: intent.sizeUsd > 0 ? intent.sizeUsd : intent.size * mark,
+      leverage: intent.leverage,
+      margin: intent.margin,
+      slippageBps: intent.slippageBps || 80,
+      positionAuthority: kp.publicKey.toBase58(),
+      feePayer: kp.publicKey.toBase58(),
+    });
+    if (!built.ok || !built.legs.length) return false;
+    const signedB64 = built.legs.map((leg) => {
+      const tx = Transaction.from(Buffer.from(leg.tx, "base64"));
+      tx.partialSign(kp);
+      return tx.serialize().toString("base64");
+    });
+    let firstSig: string | undefined;
+    for (const wire of signedB64) {
+      const rec = sender().submit(wire);
+      if (!firstSig) firstSig = rec.sig;
+    }
+    bucket.intents = bucket.intents.filter((x) => x.id !== intent.id);
+    accountSnapCache.delete(owner);
+    recordServerIntentEvent(owner, {
+      symbol: intent.symbol,
+      title: `${intent.symbol} basket ${intent.kind} filled`,
+      body: `${intent.side === "long" ? "Long" : "Short"} ${built.legs.length} legs · $${built.totalUsd.toFixed(0)}`,
+      sig: firstSig,
+    });
+    return true;
+  }
+
   const hub = live();
   const mkt = hub.markets.get(intent.symbol);
   const minLot = minOrderBaseFor(mkt?.baseLotsDecimals);
@@ -303,13 +341,14 @@ async function handleServerExitTrigger(
 function evaluateSymbolTick(symbol: string) {
   if (process.env.ET_STANDBY === "1" || ROLE === "worker") return;
   const hub = live();
-  const row = hub.markets.get(symbol);
+  const bDef = basketBySymbol(symbol);
+  const row = bDef ? composeBasketRow(bDef, hub.markets) : hub.markets.get(symbol);
   const mark = row?.mark ?? row?.mid ?? null;
   if (!(mark != null && mark > 0)) return;
-  const book = hub.books.get(symbol);
+  const book = bDef ? composeBasketBook(bDef, hub.markets, hub.books) : hub.books.get(symbol);
   const bid = book?.bids?.[0]?.[0] ?? null;
   const ask = book?.asks?.[0]?.[0] ?? null;
-  const last = hub.trades.get(symbol)?.[0]?.price ?? mark;
+  const last = bDef ? mark : (hub.trades.get(symbol)?.[0]?.price ?? mark);
   const snap = { mark, bid, ask, last };
   const now = Date.now();
 
@@ -377,7 +416,14 @@ export function startServerIntentEngine() {
 
   const hub = live();
   const syncSubscriptions = (symbols: string[]) => {
-    for (const s of symbols) hub.watchSymbol(s);
+    for (const s of symbols) {
+      const bDef = basketBySymbol(s);
+      if (bDef) {
+        for (const leg of bDef.legs) hub.watchSymbol(leg.symbol);
+      } else {
+        hub.watchSymbol(s);
+      }
+    }
   };
 
   // Subscribe all existing active symbols immediately and whenever intents change
@@ -392,5 +438,8 @@ export function startServerIntentEngine() {
   // Sub-millisecond direct hook on every Phoenix WebSocket price / orderbook tick
   hub.onTick((symbol) => {
     evaluateSymbolTick(symbol);
+    for (const b of BASKETS) {
+      if (b.legs.some((l) => l.symbol === symbol)) evaluateSymbolTick(b.symbol);
+    }
   });
 }

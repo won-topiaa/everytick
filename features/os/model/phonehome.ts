@@ -15,11 +15,11 @@ export const LISTS: readonly { id: WatchList; name: string }[] = [
 ];
 /** Explore's shelves, in this order; a category with no market is left out */
 export const SHELVES: readonly { id: Category; name: string }[] = [
+  { id: "Indices", name: "Indices" },
   { id: "Crypto", name: "Crypto" },
   { id: "Stocks", name: "Stocks" },
   { id: "Commodities", name: "Commodities" },
   { id: "FX", name: "FX" },
-  { id: "Pre-IPO", name: "Pre-IPO" },
 ];
 
 /** a market that is still traded: the Legacy ones are winding down */

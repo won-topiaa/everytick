@@ -2,7 +2,7 @@ import type { MarketRow } from "../../perps/useLive";
 import type { PreIpoToken } from "./preipo";
 import { earningsSoon } from "./sectors.ts";
 
-export const marketGroups = ["All", "Featured", "Crypto", "Equities", "ETFs", "Pre-IPO", "Commodities", "FX", "Upcoming earnings"] as const;
+export const marketGroups = ["All", "Featured", "Indices", "Crypto", "Equities", "ETFs", "Commodities", "FX", "Upcoming earnings"] as const;
 export type MarketGroup = typeof marketGroups[number];
 export const marketColumns = [
   ["symbol", "Market"], ["maxLeverage", "Max lev."], ["price", "Price"], ["change", "24h change"],
