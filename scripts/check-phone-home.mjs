@@ -94,16 +94,21 @@ try {
     await page.goto(origin + "/os", { waitUntil: "domcontentloaded" });
     await page.locator(".ph").waitFor();
     assert.equal(await page.locator(".ph-splash").count(), 0, "the server's splash is gone once the code runs");
-    assert.ok(await page.locator(".ph.branding .ph-brand").isVisible(), "the mark over the list as the screen opens");
-    assert.ok(await page.locator(".ph-body .ph-skel .ph-sk-dot").count() >= 1, "grey rows while prices load");
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(out, "0-opening.png"), animations: "disabled" });
-    // then the mark goes and the grey rows stay until the prices (held back 1.8 s here) arrive
-    await page.locator(".ph-brand").waitFor({ state: "detached", timeout: 3000 });
-    assert.equal(await page.locator(".ph.branding").count(), 0);
-    assert.ok(await page.locator(".ph-body .ph-skel .ph-sk-dot").count() >= 1, "grey rows until the prices are in");
-    await page.waitForTimeout(400);
-    await page.screenshot({ path: path.join(out, "0-loading.png"), animations: "disabled" });
+    // prices may already be in when the screen opens (a live site's stream can beat the code): then no mark is needed
+    const pricedAtOpen = await page.locator(".ph-rows:not(.ph-skel) .ph-row").count() > 0 && !(await page.locator(".ph.branding").count());
+    if (!pricedAtOpen) {
+      assert.ok(await page.locator(".ph.branding .ph-brand").isVisible(), "the mark over the list as the screen opens");
+      // under the mark: grey rows while prices load, or the rows when they came in under it
+      assert.ok(await page.locator(".ph-body .ph-skel .ph-sk-dot").count() + await page.locator(".ph-rows:not(.ph-skel) .ph-row").count() >= 1, "grey rows (or the rows) under the mark");
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, "0-opening.png"), animations: "disabled" });
+      // then the mark goes and the grey rows stay until the prices arrive
+      await page.locator(".ph-brand").waitFor({ state: "detached", timeout: 3000 });
+      assert.equal(await page.locator(".ph.branding").count(), 0);
+      assert.ok(await page.locator(".ph-body .ph-skel .ph-sk-dot").count() + await page.locator(".ph-rows:not(.ph-skel) .ph-row").count() >= 1, "grey rows or the rows after the mark");
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: path.join(out, "0-loading.png"), animations: "disabled" });
+    } else console.log("prices were in when the screen opened: no mark, as meant");
     await page.locator(".ph .ph-row:not(:has(.skel))").first().waitFor();
     assert.equal(await page.locator(".ph-body .ph-skel").count(), 0, "the rows replace the grey shape");
     assert.deepEqual(errors, []);
