@@ -437,6 +437,45 @@ async function blockhash() {
 }
 
 /**
+ * Globally propagated `finalized` blockhash (~12s seasoned, ~48s remaining validity) for co-signed
+ * onboarding transactions submitted to Phoenix's cross-region `/v1/exchange/send-register-ixs` endpoint,
+ * eliminating `BlockhashNotFound` rejections when our Frankfurt Agave node leads US-East RPCs by 1-3 slots.
+ */
+const finalizedHashCache = { at: 0, hash: "", inflight: null };
+async function finalizedBlockhash() {
+  const age = Date.now() - finalizedHashCache.at;
+  if (finalizedHashCache.hash && age < 4000) {
+    if (age > 1500 && !finalizedHashCache.inflight) {
+      finalizedHashCache.inflight = rpcCall("getLatestBlockhash", [{ commitment: "finalized" }])
+        .then((res) => {
+          const h = res?.value?.blockhash;
+          if (h) { finalizedHashCache.at = Date.now(); finalizedHashCache.hash = h; }
+        })
+        .catch(() => undefined)
+        .finally(() => { finalizedHashCache.inflight = null; });
+    }
+    return finalizedHashCache.hash;
+  }
+  if (!finalizedHashCache.inflight) {
+    finalizedHashCache.inflight = rpcCall("getLatestBlockhash", [{ commitment: "finalized" }])
+      .then((res) => {
+        const h = res?.value?.blockhash;
+        if (h) { finalizedHashCache.at = Date.now(); finalizedHashCache.hash = h; }
+        return h || finalizedHashCache.hash;
+      })
+      .finally(() => { finalizedHashCache.inflight = null; });
+  }
+  const h = await finalizedHashCache.inflight.catch(() => "");
+  return h || blockhash();
+}
+
+export function isTransientRegisterError(status, errCode, message) {
+  if (status === 429 || status >= 500) return true;
+  const text = String(errCode || "") + " " + String(message || "");
+  return /rate.?limit|BlockhashNotFound|blockhash|NodeIsBehind|timeout|timed out|unavailable|try again|rpc|connection|reset|503|502|504/i.test(text);
+}
+
+/**
  * Priority fee in micro-lamports per CU: background-refreshed baseline + stale-while-revalidate per (speed, scope),
  * so order preparation reads memory in 0 ms instead of stalling on getRecentPrioritizationFees.
  */
@@ -1145,13 +1184,13 @@ async function allocateIsolatedSubaccountOnChain(authority, assetId) {
 }
 
 /** The wallet's subaccounts `indices` as the chain holds them (null where there is none). Throws when the chain cannot be read. */
-async function subsOnChain(authority, indices) {
+async function subsOnChain(authority, indices, commitment = "confirmed") {
   await venueReady();
   const addresses = await Promise.all(indices.map((i) => venue.getPhoenixTraderSubaccountAddress({ authority, traderPdaIndex: 0, subaccountIndex: i })));
   // the node takes 100 addresses a call
   const got = [];
   for (let at = 0; at < addresses.length; at += 100) {
-    const r = await rpcCall("getMultipleAccounts", [addresses.slice(at, at + 100).map(String), { encoding: "base64", commitment: "confirmed" }]);
+    const r = await rpcCall("getMultipleAccounts", [addresses.slice(at, at + 100).map(String), { encoding: "base64", commitment }]);
     if (!Array.isArray(r?.value)) throw new Error("network");
     got.push(...r.value);
   }
@@ -1162,6 +1201,18 @@ async function subsOnChain(authority, indices) {
     const held = (t.positions?.entries || []).filter((e) => String(e.value.baseLotPosition) !== "0");
     return { sub, address: String(addresses[k]), collateralUsd: Number(t.state?.quoteLotCollateral ?? 0) / 1e6, positionAuthority: String(t.positionAuthority), swapOff: !!t.disablePositionAuthoritySwap, positions: held.length, entries: (t.positions?.entries || []).length };
   });
+}
+
+async function waitForSub0Confirmed(authority, maxMs = 6000) {
+  const t0 = Date.now();
+  const delays = [0, 120, 220, 350, 500, 700, 900, 1200, 1500];
+  for (let i = 0; Date.now() - t0 < maxMs; i++) {
+    const wait = delays[Math.min(i, delays.length - 1)];
+    if (wait > 0) await new Promise((ok) => setTimeout(ok, wait));
+    const [sub0] = await subsOnChain(authority, [0], "confirmed").catch(() => [null]);
+    if (sub0) return true;
+  }
+  return false;
 }
 
 // The shared mainnet table published by Phoenix. Its entries are resolved from chain before compiling.
@@ -1387,26 +1438,39 @@ async function buildWith(body, active) {
   }
 
   if (kind === "register") {
-    const [existing] = await subsOnChain(authority, [0]).catch(() => [null]);
-    if (existing) return { ok: true, already: true };
+    const [existing] = await subsOnChain(authority, [0], "processed").catch(() => [null]);
+    if (existing) {
+      await waitForSub0Confirmed(authority, 2000);
+      return { ok: true, already: true, confirmed: true };
+    }
     const wLamports = await walletLamportsCached(authority);
     const rentCheck = checkRegisterBalance(wLamports);
     if (!rentCheck.ok) return rentCheck;
-    const r = await phoenixApi("/v1/exchange/build-register-ixs", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ traderAuthority: authority, txFeePayer: authority }),
-    }, 15000);
+    const [r, regHash, regFee] = await Promise.all([
+      phoenixApi("/v1/exchange/build-register-ixs", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ traderAuthority: authority, txFeePayer: authority }),
+      }, 15000),
+      finalizedBlockhash(),
+      priorityFee([PHOENIX_PROGRAM], "fast").catch(() => 150_000),
+    ]);
     if (r.status === 429) return { ok: false, code: "phoenix_busy", message: "Margin account activation is busy right now. Try again in a few seconds." };
-    const j = await r.json().catch(() => ({}));
+    const rawBuildText = await r.text().catch(() => "");
+    let j = {};
+    try { j = JSON.parse(rawBuildText); } catch { j = {}; }
     if (!r.ok || !Array.isArray(j.instructions)) {
-      const [recheck] = await subsOnChain(authority, [0]).catch(() => [null]);
-      if (recheck) return { ok: true, already: true };
-      const reason = phoenixRefusal(r.status, j, await r.text().catch(() => ""));
+      const [recheck] = await subsOnChain(authority, [0], "processed").catch(() => [null]);
+      if (recheck) return { ok: true, already: true, confirmed: true };
+      const reason = phoenixRefusal(r.status, j, rawBuildText);
       console.warn(`[register] Phoenix build-register-ixs refused ${shortAuthority(authority)}: ${reason}`);
       return { ok: false, code: "register-refused", reason, message: "Could not prepare Margin account activation. Try again in a moment." };
     }
-    const tx = await pack(authority, j.instructions, [], { speed: "standard", noTip: true });
+    const regTx = new Transaction({ feePayer: new PublicKey(authority), recentBlockhash: regHash });
+    regTx.add(ComputeBudgetProgram.setComputeUnitLimit({ units: 160_000 }));
+    regTx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: Math.max(150_000, Math.min(800_000, Number(regFee) || 150_000)) }));
+    for (const ix of j.instructions) regTx.add(toIx(ix));
+    const tx = regTx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64");
     return { ok: true, tx, needsCosign: true };
   }
 
@@ -1419,27 +1483,44 @@ async function buildWith(body, active) {
       body: JSON.stringify({ traderAuthority: authority, txFeePayer: authority, transaction: signed }),
     }, 15000);
     let r = await sendReg();
-    let j = await r.json().catch(() => ({}));
-    if (!r.ok && (r.status === 429 || r.status >= 500 || /rate_limited/i.test(String(j?.error || "")))) {
-      await new Promise((ok) => setTimeout(ok, 1200));
+    let rawSendText = await r.text().catch(() => "");
+    let j = {};
+    try { j = JSON.parse(rawSendText); } catch { j = {}; }
+    for (const backoffMs of [450, 900, 1600]) {
+      if (r.ok || !isTransientRegisterError(r.status, j?.error, j?.message)) break;
+      const [alreadyThere] = await subsOnChain(authority, [0], "processed").catch(() => [null]);
+      if (alreadyThere) {
+        const confirmed = await waitForSub0Confirmed(authority, 4000);
+        return { ok: true, already: true, confirmed };
+      }
+      await new Promise((ok) => setTimeout(ok, backoffMs));
       r = await sendReg();
-      j = await r.json().catch(() => ({}));
+      rawSendText = await r.text().catch(() => "");
+      try { j = JSON.parse(rawSendText); } catch { j = {}; }
     }
     if (!r.ok) {
-      const [landed] = await subsOnChain(authority, [0]).catch(() => [null]);
-      if (landed) return { ok: true, already: true };
-      if (j?.error === "unexpected_register_transaction_instruction") {
-        return { ok: false, message: "Your wallet modified the registration transaction. Try again or disable wallet transaction guards." };
+      const landed = await waitForSub0Confirmed(authority, 1800);
+      if (landed) return { ok: true, already: true, confirmed: true };
+      const [proc] = await subsOnChain(authority, [0], "processed").catch(() => [null]);
+      if (proc) {
+        const confirmed = await waitForSub0Confirmed(authority, 4000);
+        return { ok: true, already: true, confirmed };
       }
-      const reason = phoenixRefusal(r.status, j, await r.text().catch(() => ""));
+      const reason = phoenixRefusal(r.status, j, rawSendText);
       console.warn(`[register] Phoenix send-register-ixs refused ${shortAuthority(authority)}: ${reason}`);
+      if (j?.error === "unexpected_register_transaction_instruction") {
+        return { ok: false, reason, message: "Your wallet modified the registration transaction. Try again or disable wallet transaction guards." };
+      }
+      if (j?.error === "missing_required_signer_signature" || /signature/i.test(String(j?.error || ""))) {
+        return { ok: false, reason, message: "Wallet signature was incomplete. Please approve once more." };
+      }
       if (/AccountNotFound|InsufficientFunds|insufficient lamports/i.test(String(j?.message || ""))) {
         return { ok: false, code: "low-sol-register", reason, message: "Activating your Margin account needs ~0.029 SOL in your wallet for refundable account rent." };
       }
-      // Phoenix's own words go back with the answer (owner, 29 Nov 2026: orders kept stopping here with no reason)
-      return { ok: false, code: "register-refused", reason, message: "Phoenix did not confirm the registration. Check your account before signing again." };
+      return { ok: false, code: "register-refused", reason, message: "Margin account activation could not be completed just now. Please press once more." };
     }
-    return { ok: true, signature: j.signature || j.txSignature || null };
+    const confirmed = await waitForSub0Confirmed(authority, 6500);
+    return { ok: true, signature: j.signature || j.txSignature || null, confirmed };
   }
 
   if (kind === "preview") {
@@ -2233,10 +2314,6 @@ async function nativeSolOf(authority) {
 
 // RegisterTrader allocates a 5,360-byte Trader PDA (~0.02788 SOL refundable rent + base tx fee).
 export const REGISTER_MIN_LAMPORTS = 28_000_000;
-/**
- * What Phoenix said when it refused a registration, in one short line for the log and the trader: its error code and
- * message (or the start of the body it sent), with the HTTP status. Nothing of the transaction is repeated.
- */
 export function phoenixRefusal(status, body, text = "") {
   const b = body && typeof body === "object" ? body : {};
   const nested = b.error && typeof b.error === "object" ? [b.error.code, b.error.message] : [];
@@ -2386,6 +2463,7 @@ if (process.env.RELAY_NO_LISTEN !== "1") {
     // Proactive zero-wait background keepers: blockhash, mark prices, baseline priority fees, and Phoenix ALT.
     const warmBaseline = () => {
       void refreshBlockhash().catch(() => undefined);
+      void finalizedBlockhash().catch(() => undefined);
       void refreshServerMarks().catch(() => undefined);
       void cachedPhoenixAlts().catch(() => undefined);
       void refreshSponsorBalance().catch(() => undefined);

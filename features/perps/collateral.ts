@@ -25,6 +25,8 @@ type Registration = {
   sendRaw: (raw: Uint8Array) => Promise<string>;
   say: (title: string, body?: string) => void;
   autoFuelForRent?: (neededSol: number) => Promise<boolean>;
+  embedded?: boolean;
+  silent?: boolean;
 };
 
 async function runBuiltInRentFuel(authority: string, signRaw: (raw: Uint8Array) => Promise<Uint8Array>, sendRaw: (raw: Uint8Array) => Promise<string>, say: (title: string, body?: string) => void): Promise<boolean> {
@@ -59,22 +61,28 @@ async function runBuiltInRentFuel(authority: string, signRaw: (raw: Uint8Array) 
   }
 }
 
-/**
- * Phoenix's own words when it refuses to open the account, shown under the plain sentence (owner, 29 Nov 2026: orders
- * stopped at "Phoenix did not confirm the registration" with no way to tell why). The relay writes them in its log too.
- */
 export const venueSaid = (reason: unknown) => (typeof reason === "string" && reason.trim() ? "Phoenix said: " + reason.trim().slice(0, 220) : undefined);
 
-export async function ensurePhoenixAccount(o: Registration) {
+const inflightRegistrations = new Map<string, Promise<boolean>>();
+
+export async function ensurePhoenixAccount(o: Registration): Promise<boolean> {
   const { authority } = o;
-  if (!(await accountExists(authority))) {
-    o.say("Activating Margin account", "Approve once in your wallet to enable margin trading.");
+  const existingJob = inflightRegistrations.get(authority);
+  if (existingJob) return existingJob;
+
+  const job = (async (): Promise<boolean> => {
+    if (await accountExists(authority)) return true;
+    const quiet = Boolean(o.silent || o.embedded);
+    if (!quiet) {
+      o.say("Activating Margin account", "One-time setup in your wallet.");
+    }
     let reg = await prepare({ kind: "register", authority });
     if (reg.already) {
       if (typeof window !== "undefined") window.dispatchEvent(new Event("et-account"));
       return true;
     }
     if ((!reg.ok || !reg.tx) && reg.code === "low-sol-register") {
+      if (o.silent) return false;
       const fueled = o.autoFuelForRent
         ? await o.autoFuelForRent(0.032)
         : o.signRaw
@@ -88,38 +96,58 @@ export async function ensurePhoenixAccount(o: Registration) {
         }
       }
     }
-    if (!reg.ok || !reg.tx) { o.say(sayWhy(reg.message, "Could not activate Margin account."), venueSaid(reg.reason)); return false; }
+    if (!reg.ok || !reg.tx) {
+      if (!o.silent) o.say(sayWhy(reg.message, "Could not activate Margin account."), venueSaid(reg.reason));
+      return false;
+    }
     try {
+      let relayConfirmed = false;
       const signature = await signAndSend({
         tx: reg.tx,
         signTransaction: o.signTransaction,
         sendRaw: o.sendRaw,
-        cosign: async (signed) => prepare({ kind: "submit-account", authority, tx: signed }),
+        skipCosignLock: Boolean(o.embedded),
+        cosign: async (signed) => {
+          const res = await prepare({ kind: "submit-account", authority, tx: signed });
+          if (res.ok && (res.confirmed || res.already)) relayConfirmed = true;
+          return res;
+        },
       });
+      if (relayConfirmed) {
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("et-account"));
+        return true;
+      }
       let registered = false;
-      for (const delay of [350, 700, 1200, 2000, 3200, 4500]) {
+      for (const delay of [200, 350, 600, 1000, 1500, 2200, 3000, 4000]) {
         await new Promise((resolve) => setTimeout(resolve, delay));
         if (await accountExists(authority).catch(() => false)) { registered = true; break; }
       }
       if (!registered) {
-        o.say("Margin activation pending", "Try again in a moment." + (signature !== "sent" ? " Tx: " + signature : ""));
+        if (!o.silent) {
+          o.say("Margin activation pending", "Try again in a moment." + (signature !== "sent" ? " Tx: " + signature : ""));
+        }
         return false;
       }
       if (typeof window !== "undefined") window.dispatchEvent(new Event("et-account"));
+      return true;
     } catch (e) {
       if (cancelled(e)) {
-        o.say("Cancelled in your wallet.");
+        if (!o.silent) o.say("Cancelled in your wallet.");
         return false;
       }
       if (await accountExists(authority).catch(() => false)) {
         if (typeof window !== "undefined") window.dispatchEvent(new Event("et-account"));
         return true;
       }
-      o.say(sayWhy(e, "Could not activate Margin account."), venueSaid((e as { reason?: unknown })?.reason));
+      if (!o.silent) o.say(sayWhy(e, "Could not activate Margin account."), venueSaid((e as { reason?: unknown })?.reason));
       return false;
     }
-  }
-  return true;
+  })().finally(() => {
+    inflightRegistrations.delete(authority);
+  });
+
+  inflightRegistrations.set(authority, job);
+  return job;
 }
 
 export async function moveCollateral(o: {
@@ -134,6 +162,7 @@ export async function moveCollateral(o: {
   sendRaw: (raw: Uint8Array) => Promise<string>;
   say: (title: string, body?: string) => void;
   silentToast?: boolean;
+  embedded?: boolean;
 }): Promise<boolean> {
   const usdAmt = parseAmount(String(o.amount));
   if (!(usdAmt > 0)) { o.say("Enter an amount"); return false; }
@@ -155,7 +184,7 @@ export async function moveCollateral(o: {
       }
       const wd = await prepare({ kind: "withdraw-sol", authority, amount: usdAmt });
       if (!wd.ok || !wd.tx) { o.say(sayWhy(wd.message, "Could not prepare withdrawal.")); return false; }
-      o.say("Approve in your wallet", "Moving " + what(usdAmt) + " to Spot Wallet.");
+      if (!o.embedded) o.say("Approve in your wallet", "Moving " + what(usdAmt) + " to Spot Wallet.");
       await signAndSend({ tx: wd.tx, signTransaction: o.signTransaction, sendRaw: o.sendRaw });
       notifyDone("Transfer complete", what(usdAmt) + " moved to Spot Wallet.");
       return true;
@@ -167,7 +196,7 @@ export async function moveCollateral(o: {
       }
       const wd = await prepare({ kind: "withdraw", authority, amount: usdAmt });
       if (!wd.ok || !wd.tx) { o.say(sayWhy(wd.message, "Could not prepare withdrawal.")); return false; }
-      o.say("Approve in your wallet", "Moving " + usd(usdAmt) + " to Spot Wallet.");
+      if (!o.embedded) o.say("Approve in your wallet", "Moving " + usd(usdAmt) + " to Spot Wallet.");
       await signAndSend({ tx: wd.tx, signTransaction: o.signTransaction, sendRaw: o.sendRaw });
       notifyDone("Transfer complete", usd(usdAmt) + " moved to Spot Wallet.");
       return true;
@@ -175,7 +204,7 @@ export async function moveCollateral(o: {
     if (!(await ensurePhoenixAccount(o))) return false;
     const dep = await prepare({ kind: sol ? "deposit-sol" : "deposit", authority, amount: usdAmt });
     if (!dep.ok || !dep.tx) { o.say(sayWhy(dep.message, "Could not prepare transfer.")); return false; }
-    o.say("Approve in your wallet", "Moving " + what(usdAmt) + " to Perps Margin.");
+    if (!o.embedded) o.say("Approve in your wallet", "Moving " + what(usdAmt) + " to Perps Margin.");
     await signAndSend({ tx: dep.tx, signTransaction: o.signTransaction, sendRaw: o.sendRaw });
     notifyDone("Transfer complete", what(usdAmt) + " added to Perps Margin.");
     return true;
