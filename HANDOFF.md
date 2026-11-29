@@ -3,7 +3,12 @@
 - Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `59f695d`, release
   20261128162806 (price axis below, plus the restore described next); later commits on this branch
   (exit ideas) are not live. Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
-- Current task (base `1bd1328`, not deployed): exit ideas in the order ticket (owner, 29 Nov 2026: "suggest a
+- Current task (deploy requested 29 Nov 2026): exit ideas below and price axis a third more sensitive (owner: "deploy,
+  and raise the sensitivity a little"). Canonical had moved to `102b97b` (everytick-ops: off-chain intents, built on
+  `59f695d`, so nothing of ours was dropped); merged as `972d151`, one conflict in `Ticket.tsx` (their imports and
+  "TP fills as reduce-only limit" hint kept, `<ExitIdeas>` above it). Gate locally 1,264 tests + tsc + build;
+  `check-exit-ideas` and `check-price-axis-drag` passed on that build.
+- Exit ideas (base `1bd1328`): exit ideas in the order ticket (owner, 29 Nov 2026: "suggest a
   take-profit and a stop-loss when I go long or short, or work out the reward to risk"). Done, checked locally, pushed.
   - Model: `features/perps/model/exitsuggest.ts` (+ test).
   - View: `features/perps/ExitIdeas.tsx`, candles from `/api/live/candles`, kept 60 s.
@@ -232,6 +237,9 @@
 
 ## Price axis: drag and wheel (`lib/chart/engine.js` `priceAxisScale`, `priceWheelScale`)
 
+- 29 Nov 2026, later (`1d560e5`): owner: "raise the sensitivity a little". Both gestures a third more sensitive:
+  `PRICE_AXIS_GEAR = 1/3`, `PRICE_AXIS_PANE = 1800` (a pane acts three times as tall, at least 1,800 px; the 600 px
+  bend stays), wheel e^(0.0004 per px) (a 100 px notch about 4%).
 - Price axis (base `5098cb7`, live since `59f695d`): owner, 29 Nov 2026 KST: "scrolling the price axis: much less sensitive,
   it is still too high". Both gestures were lowered:
   - Drag gear halved: `PRICE_AXIS_GEAR = .25`, `PRICE_AXIS_PANE = 2400`. A pane now acts as a Lightweight Charts
@@ -240,30 +248,30 @@
     count 33 px, pages the pane. It was 10% per wheel event whatever its size, and a trackpad sends dozens of events
     a swipe (1.1^30 ≈ 17x). A purely sideways wheel (deltaY 0) no longer zooms.
 - History of the drag: `exp(dy/150)` -> `/250` -> `/500` -> Lightweight Charts' rule (`c8a23fb`/`bc41e95`) -> gear
-  0.5 / 1,200 px (`b29612c`, live 28 Nov) -> gear 0.25 / 2,400 px (this task). Each earlier step was still "too
-  sensitive". The Lightweight Charts rule scales inversely with pane height, which is why the gear exists.
+  0.5 / 1,200 px (`b29612c`, live 28 Nov) -> gear 0.25 / 2,400 px (`59f695d`) -> gear 1/3 / 1,800 px (`1d560e5`,
+  "a little higher"). Each step before the last was still "too sensitive". The Lightweight Charts rule scales inversely with pane height, which is why the gear exists.
 - Unchanged: centre-anchored scaling, return to the original range when the drag returns to the press, double-click /
   double-tap auto-fit, time-axis drag (`exp(dx/200)`, measured 1.34986), chart wheel/trackpad zoom, pinch, chart pan.
 
 Measured in the app (`scripts/check-price-axis-drag.mjs`, real mouse on desktop, CDP touch on mobile), range change
-gear 0.5 -> gear 0.25 for a press at half (`.5`) or three quarters (`.75`) down the price pane:
+gear 0.5 -> 0.25 -> 1/3 for a press at half (`.5`) or three quarters (`.75`) down the price pane:
 
 | layout / stage | pane px | .5, 40 down | .5, 40 up | .75, 100 down | .75, 100 up |
 |---|---|---|---|---|---|
-| 1280x900 small panel (8x14) | 370 | +5.0% -> +2.4% | -4.5% -> -2.3% | +22.8% -> +10.2% | -15.6% -> -8.5% |
-| 1280x900 Trade board chart (13x17) | 472 | +5.0% -> +2.4% | -4.5% -> -2.3% | +22.8% -> +10.2% | -15.6% -> -8.5% |
-| 1280x900 large panel (24x32) | 899 | +3.3% -> +1.6% | -3.1% -> -1.6% | +14.1% -> +6.6% | -11.0% -> -5.8% |
-| 1280x900 fullscreen | 832 | +3.6% -> +1.7% | -3.3% -> -1.7% | +15.4% -> +7.2% | -11.8% -> -6.3% |
-| 390x844 phone panel | 658 | +4.5% -> +2.2% | -4.2% -> -2.1% | +20.3% -> +9.2% | -14.5% -> -7.8% |
-| 390x844 phone fullscreen | 776 | +3.8% -> +1.9% | -3.6% -> -1.8% | +16.7% -> +7.7% | -12.5% -> -6.7% |
+| 1280x900 small panel (8x14) | 370 | +5.0% -> +2.4% -> +3.3% | -4.5% -> -2.3% -> -3.1% | +22.8% -> +10.2% -> +14.1% | -15.6% -> -8.5% -> -11.0% |
+| 1280x900 Trade board chart (13x17) | 472 | +5.0% -> +2.4% -> +3.3% | -4.5% -> -2.3% -> -3.1% | +22.8% -> +10.2% -> +14.1% | -15.6% -> -8.5% -> -11.0% |
+| 1280x900 large panel (24x32) | 899 | +3.3% -> +1.6% -> +2.2% | -3.1% -> -1.6% -> -2.1% | +14.1% -> +6.6% -> +9.0% | -11.0% -> -5.8% -> -7.6% |
+| 1280x900 fullscreen | 832 | +3.6% -> +1.7% -> +2.3% | -3.3% -> -1.7% -> -2.2% | +15.4% -> +7.2% -> +9.8% | -11.8% -> -6.3% -> -8.2% |
+| 390x844 phone panel | 658 | +4.5% -> +2.2% -> +3.0% | -4.2% -> -2.1% -> -2.8% | +20.3% -> +9.2% -> +12.7% | -14.5% -> -7.8% -> -10.1% |
+| 390x844 phone fullscreen | 776 | +3.8% -> +1.9% -> +2.5% | -3.6% -> -1.8% -> -2.4% | +16.7% -> +7.7% -> +10.6% | -12.5% -> -6.7% -> -8.7% |
 
-Wheel in headless Chrome at device scale 2: Playwright's 100 px notch arrives as 50 px, so +1.5% (was +10%). 30 steps
-of 10 px (a trackpad swipe) come to +4.6% (was 17x). The check compares each with the steps the page received.
-No page errors.
+Wheel in headless Chrome at device scale 2: Playwright's 100 px notch arrives as 50 px, so +2.0% (was +1.5%, and +10%
+before that). 30 steps of 10 px (a trackpad swipe) come to +6.2% (was +4.6%, and 17x before that). The check compares
+each with the steps the page received. No page errors.
 
 ## Verification
 
-- `npm test` 1,257 pass (1,253 at `59f695d` + 4 exit-idea tests), `npx tsc --noEmit` clean, `npm run build` OK (the
+- `npm test` 1,264 pass after merging `102b97b` (1,257 before it), `npx tsc --noEmit` clean, `npm run build` OK (the
   existing `features/workspace/drawer` "Attempted import error" warnings are unrelated and pre-existing).
 - Browser: production build served with the command below, then
   `CDP_URL=http://127.0.0.1:PORT node --experimental-strip-types scripts/check-measure-drawing.mjs http://127.0.0.1:3100 OUT`
