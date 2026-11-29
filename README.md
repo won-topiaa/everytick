@@ -241,6 +241,13 @@ A selected drawing's toolbar sets its line width (Auto or 1-6 px; text has none)
 On chart has a width beside it for all its lines (Auto or 1-6 px; per-plot widths stay in its Settings). The local
 browser check is `node --experimental-strip-types scripts/check-line-width.mjs http://127.0.0.1:PORT OUTPUT_DIR`.
 
+**Phone first screen** (`features/os/PhoneHome.tsx`): at 720 px and under, `/os` opens on a watchlist instead of
+the chart: the starred markets with price and the day's move (also Most traded, Gainers, Losers; Edit and ＋), an
+Explore page (category cards with the day's line, today's movers, news), the trading board's market above a tab bar
+(Watchlist, Explore, Trade, Menu). A row opens its market on the trading board; ‹ or Back returns. An address naming
+a market or board opens on the board; Menu → "Opens on" can make the board the first screen. Check:
+`node --experimental-strip-types scripts/check-phone-home.mjs http://127.0.0.1:PORT OUTPUT_DIR`.
+
 **Exit ideas** (order ticket, with Take profit / Stop loss on): stop and take-profit ideas from the market's chart
 on 15m, 1H or 4H, and the reward to risk of the ticket's prices. Stops: just past the recent swing (lowest low or
 highest high of the last 20 closed bars, a quarter ATR beyond it) and 1.5 ATR from the entry; targets: 1.5R, 2R, 3R

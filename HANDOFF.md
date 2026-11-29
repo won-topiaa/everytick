@@ -2,7 +2,24 @@
 
 - Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `3b6dad8`, release
   20261129052426 (friendlier exit ideas, on top of `53cac8b`: exit ideas, price axis a third more sensitive). Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
-- Last task, done and live (deployed on the owner's request after a local preview, 29 Nov 2026; canonical had not
+- Current task (not deployed): the phone's first screen (owner, 29 Nov 2026, with two screenshots of TradingView's app:
+  "on a phone the site opens on a chart; make it like TradingView: clean, a watchlist of the markets I chose"). At
+  720 px and under, `/os` opens on `features/os/PhoneHome.tsx` instead of the board:
+  - Watchlist: the starred markets (`os-favorites`, the same list as the board's favourites row) with logo, name,
+    price, the day's move and %; chips Most traded / Gainers / Losers; Edit removes, ＋ stars (MarketPick `adder`).
+  - Explore: category chips (Crypto, Stocks, Commodities, FX, Pre-IPO), cards with the day's line
+    (`/api/live/sparks`), Today's movers, News (`/api/worker/news/front` top stories, opened in a new tab).
+  - Above the tab bar, the trading board's market, live, with its line; tabs Watchlist / Explore / Trade / Menu
+    (Menu: the places, Docs, appearance, order sounds, "Opens on: Watchlist/Trade" kept as `os-phone-start`).
+  - A row writes its market into the board before the board is drawn (`openFromHome`; a WsCommand to a board that
+    is not mounted is dropped as "carried"), chart shown. On the board a phone shows ‹ in place of the E menu, and
+    Back (lib/backlayer) returns to the page it came from. Search on the first screen opens what it finds the same way.
+  - An address that names a board (`market`, `board`, `ws`, `add`, `token`) opens on the board (`opensOnBoard`).
+  - Desktop unchanged. Pure parts in `features/os/model/phonehome.ts` (+ test). Styles `.ph-*` in `app/os.css`.
+  - Check: `scripts/check-phone-home.mjs` (watchlist, lists, Edit, Explore, row to board, Back, ‹, Menu to
+    Portfolio, `?market=` and "Opens on: Trade", desk unchanged). The other phone checks seed
+    `os-phone-start=board` so they start on the board as before.
+- Previous task, done and live (deployed on the owner's request after a local preview, 29 Nov 2026; canonical had not
   moved, gate 1,264 tests + tsc, guarded switch Frankfurt then Tokyo, CloudFront invalidated, both regions on
   `3b6dad8` / 20261129052426, public 200, `check-exit-ideas` passed against https://everytick.xyz at all three
   widths). Local preview with live data: `next start` on 3100 plus a small proxy (GET `/api/*` from

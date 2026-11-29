@@ -37,7 +37,7 @@ try {
       const ws = { id: "ws-markers", name: "Trading", template: "os-trade", links: { a: "BTC", b: "BTC", c: "BTC", d: "BTC" }, createdAt: now * 1000, updatedAt: now * 1000,
         widgets: [{ id: "chart", kind: "chart", link: "a", x: 0, y: 0, w: kind === "large" ? 24 : 8, h: kind === "large" ? 32 : 14, props: { interval: 900 } }] };
       localStorage.setItem("et-ws:" + ws.id, JSON.stringify(ws));
-      localStorage.setItem("os-boards", JSON.stringify([ws.id])); localStorage.setItem("os-board", ws.id);
+      localStorage.setItem("os-boards", JSON.stringify([ws.id])); localStorage.setItem("os-board", ws.id); localStorage.setItem("os-phone-start", "board");
       localStorage.setItem("os-look", "night"); localStorage.setItem("et-chart-studies", '["ema:50"]');
       localStorage.setItem("et-chart-rail:block", "false");
       localStorage.setItem("et-venue-guide-v1:trade", JSON.stringify({ step: 0, closed: true }));

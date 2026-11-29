@@ -33,7 +33,7 @@ try {
       const ws = { id: "ws-check-switch", name: "Trading", template: "os-trade", links: { a: "BTC", b: "BTC", c: "BTC", d: "BTC" }, createdAt: now * 1000, updatedAt: now * 1000,
         widgets: [{ id: "chart", kind: "chart", link: "a", x: 0, y: 0, w: 18, h: 24, props: { interval: 900 } }, { id: "book", kind: "book", link: "a", x: 18, y: 0, w: 6, h: 24 }] };
       localStorage.setItem("et-ws:" + ws.id, JSON.stringify(ws));
-      localStorage.setItem("os-boards", JSON.stringify([ws.id])); localStorage.setItem("os-board", ws.id);
+      localStorage.setItem("os-boards", JSON.stringify([ws.id])); localStorage.setItem("os-board", ws.id); localStorage.setItem("os-phone-start", "board");
       localStorage.setItem("os-favorites", JSON.stringify(["ETH", "BTC", "tk:" + mint]));
       localStorage.setItem("os-look", "night"); localStorage.setItem("et-chart-studies", '["ema:50"]');
       localStorage.setItem("et-draw:BTC:ws", JSON.stringify([{ id: "btc-line", type: "horizontal", points: [{ time: now - 900, price: 88000 }], locked: false }]));
