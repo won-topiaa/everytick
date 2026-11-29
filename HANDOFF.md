@@ -2,6 +2,16 @@
 
 - Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `3f6480d`, release
   20261129072351 (Phoenix's refusal reason shown; before it `a7129f8` the phone's first screen). Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
+- Current task (pushed, not deployed): the owner's retry showed "Phoenix said: unexpected_register_trader_instruction
+  (HTTP 400)". Not our packing: a throwaway key's registration packed exactly as the relay does (compute budget ×2 +
+  Phoenix's 2 instructions, legacy) passes Phoenix's instruction check and stops only at "AccountNotFound" (no SOL);
+  the relay's account check address equals Phoenix's `traderPda`. Phoenix decides at send time whether
+  `register_trader` belongs (`SendRegisterIxsResponse.includeRegisterTrader`), and its sibling error
+  `unexpected_register_transaction_instruction` is a wallet guard's inserted instruction, so the leading cause is
+  the wallet changing what it signs. Change: `walletChange()` (features/perps/model/walletchange.ts + test) adds
+  "your wallet changed the transaction: added Lighthouse (wallet guard) ×2" (or what it was) to the reason when the
+  signed message differs from the built one; the relay logs the signed transaction's programs. Next: deploy on
+  request, the owner retries, and the reason says whether the wallet added something; ask which wallet they use.
 - Tokyo rollback, 29 Nov 2026: 2.5 min after `a7129f8` went live (06:39Z), Tokyo's watchdog rolled Tokyo back to
   `0d253bc` / 20261129055201 (`/var/lib/everytick/changes.jsonl`: "rollback to 20261129055201"). Its ops engine
   had `maker` failing ("everytick-maker (:8793) does not answer"); the maker had already been restarted by the

@@ -1432,7 +1432,10 @@ async function buildWith(body, active) {
         return { ok: false, message: "Your wallet modified the registration transaction. Try again or disable wallet transaction guards." };
       }
       const reason = phoenixRefusal(r.status, j, await r.text().catch(() => ""));
-      console.warn(`[register] Phoenix send-register-ixs refused ${shortAuthority(authority)}: ${reason}`);
+      // what the signed transaction holds, by program, so a wallet's own inserted instructions show in the log
+      let shape = "?";
+      try { shape = Transaction.from(Buffer.from(signed, "base64")).instructions.map((ix) => ix.programId.toBase58().slice(0, 6)).join(","); } catch { /* not a legacy transaction */ }
+      console.warn(`[register] Phoenix send-register-ixs refused ${shortAuthority(authority)}: ${reason}; signed programs: ${shape}`);
       if (/AccountNotFound|InsufficientFunds|insufficient lamports/i.test(String(j?.message || ""))) {
         return { ok: false, code: "low-sol-register", reason, message: "Activating your Margin account needs ~0.029 SOL in your wallet for refundable account rent." };
       }
