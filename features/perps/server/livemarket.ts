@@ -17,7 +17,7 @@ export const INTERVALS: { sec: number; tf: string | null; label: string }[] = [
   { sec: 86400, tf: "1d", label: "1D" },
 ];
 
-export type Category = "Crypto" | "Stocks" | "Commodities" | "FX" | "Pre-IPO" | "Legacy";
+export type Category = "Crypto" | "Stocks" | "Indices" | "Commodities" | "FX" | "Pre-IPO" | "Legacy";
 
 export interface MarketRow {
   symbol: string;

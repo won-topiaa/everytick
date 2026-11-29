@@ -5,6 +5,7 @@ import WebSocket from "ws";
 import { bucket, fold, preferBar, roll, upsert, type Bar, type Print } from "../../charts/server/bars";
 import type { ChartFault } from "../../charts/model/charthealth";
 import { INTERVALS, api, listed, num, sessionOf, unix, wsUrl, type MarketRow } from "./livemarket";
+import { basketBySymbol, composeAllBasketRows, composeBasketBook, composeBasketRow } from "../model/baskets";
 import { ChartRefresh } from "../model/chart-refresh";
 import { chartMethods } from "./livecharts";
 import { careMethods } from "./livecare";
@@ -199,7 +200,7 @@ export class LiveHub {
 
   list(): MarketRow[] {
     this.seal();
-    return [...this.markets.values()].sort((a, b) => (b.volume || 0) - (a.volume || 0) || a.symbol.localeCompare(b.symbol));
+    return [...this.markets.values(), ...composeAllBasketRows(this.markets)].sort((a, b) => (b.volume || 0) - (a.volume || 0) || a.symbol.localeCompare(b.symbol));
   }
 
   connect() {
@@ -741,8 +742,11 @@ export class LiveHub {
   }
 
   snapshot(symbol: string, interval: number, opts?: { bookLevels?: number }) {
-    const focus = this.markets.get(symbol) || this.list()[0] || null;
-    const fullBook = focus ? this.books.get(focus.symbol) || null : null;
+    const bDef = basketBySymbol(symbol);
+    const focus = bDef ? composeBasketRow(bDef, this.markets) : (this.markets.get(symbol) || this.list()[0] || null);
+    const fullBook = bDef
+      ? composeBasketBook(bDef, this.markets, this.books)
+      : (focus ? this.books.get(focus.symbol) || null : null);
     const lim = opts?.bookLevels && opts.bookLevels > 0 ? opts.bookLevels : 0;
     const book = fullBook && lim ? { bids: fullBook.bids.slice(0, lim), asks: fullBook.asks.slice(0, lim), mid: fullBook.mid } : fullBook;
     const bookPartial = !!(fullBook && lim && (fullBook.bids.length > lim || fullBook.asks.length > lim));
@@ -794,8 +798,48 @@ export class LiveHub {
   }
 
   subscribe(symbol: string, interval: number, send: Listener) {
+    const bDef = basketBySymbol(symbol);
     const slot = { symbol, interval, send };
     this.listeners.add(slot);
+    if (bDef) {
+      for (const leg of bDef.legs) {
+        this.watched.add(leg.symbol);
+        this.watchSymbol(leg.symbol);
+        this.hydrateSoon(leg.symbol).catch(() => undefined);
+      }
+      let bSeq = 1;
+      let lastBar: Bar | null = null;
+      const timer = setInterval(() => {
+        const row = composeBasketRow(bDef, this.markets);
+        const book = composeBasketBook(bDef, this.markets, this.books);
+        if (book) {
+          const seq = ++this.eventSeq;
+          const msg = { type: "book", symbol: bDef.symbol, bookSeq: ++bSeq, book };
+          send(streamEncoder.encode(`id: ${seq}\ndata: ${JSON.stringify(msg)}\n\n`), { type: "book", conflateKey: "book", droppable: true, seq });
+        }
+        if (row && row.mark != null && row.mark > 0) {
+          const seq = ++this.eventSeq;
+          const statsMsg = { type: "stats", symbol: bDef.symbol, market: row };
+          send(streamEncoder.encode(`id: ${seq}\ndata: ${JSON.stringify(statsMsg)}\n\n`), { type: "stats", conflateKey: "stats", droppable: true, seq });
+          const nowS = Math.floor(Date.now() / 1000);
+          const bucketT = Math.floor(nowS / Math.max(1, interval)) * Math.max(1, interval);
+          const p = row.mark;
+          if (!lastBar || lastBar.time !== bucketT) {
+            lastBar = { time: bucketT, open: p, high: p, low: p, close: p, volume: 0, baseVolume: 0, count: 1 };
+          } else {
+            lastBar = { ...lastBar, high: Math.max(lastBar.high, p), low: Math.min(lastBar.low, p), close: p };
+          }
+          const barSeq = ++this.eventSeq;
+          const barMsg = { type: "bar", symbol: bDef.symbol, sec: interval, bar: lastBar };
+          send(streamEncoder.encode(`id: ${barSeq}\ndata: ${JSON.stringify(barMsg)}\n\n`), { type: "bar", conflateKey: `bar:${interval}`, droppable: true, seq: barSeq });
+        }
+      }, 1000);
+      timer.unref?.();
+      return () => {
+        clearInterval(timer);
+        this.listeners.delete(slot);
+      };
+    }
     this.watched.add(symbol);
     if (!this.symbolReplay.has(symbol)) this.symbolReplay.set(symbol, { droppedSeq: 0, events: [] });
     this.watchSymbol(symbol);
@@ -898,6 +942,8 @@ export function matchSymbol(raw: string) {
   const want = raw.trim();
   const hub = live();
   if (!want) return "SOL";
+  const bDef = basketBySymbol(want);
+  if (bDef) return bDef.symbol;
   if (hub.markets.has(want)) return want;
   const lower = want.toLowerCase();
   for (const symbol of hub.markets.keys()) if (symbol.toLowerCase() === lower) return symbol;
