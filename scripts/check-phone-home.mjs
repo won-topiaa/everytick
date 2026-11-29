@@ -37,8 +37,8 @@ const news = { top: [
 const bars = (sec, mark) => Array.from({ length: 120 }, (_, i) => { const c = mark * (1 + .004 * Math.sin(i / 7)), o = mark * (1 + .004 * Math.sin((i - 1) / 7)); return { time: now - (119 - i) * sec, open: o, high: Math.max(o, c) * 1.001, low: Math.min(o, c) * .999, close: c, baseVolume: 5, volume: 5 * c, count: 9 }; });
 
 const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch();
-async function phone({ width = 390, height = 844, touch = true, seed } = {}) {
-  const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch, deviceScaleFactor: 2, serviceWorkers: "block" });
+async function phone({ width = 390, height = 844, touch = true, seed, marketsDelay = 0, js = true } = {}) {
+  const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch, deviceScaleFactor: 2, serviceWorkers: "block", javaScriptEnabled: js });
   await context.addInitScript((seed) => {
     if (sessionStorage.getItem("seeded")) return; sessionStorage.setItem("seeded", "1");
     localStorage.setItem("os-look", "night"); localStorage.setItem("et-chart-studies", "[]");
@@ -54,6 +54,7 @@ async function phone({ width = 390, height = 844, touch = true, seed } = {}) {
     if (p === "/api/live/stream") return route.fulfill({ contentType: "text/event-stream", body: "data: " + JSON.stringify({ type: "hello", ready: true, markets, market: btc, book, trades: [] }) + "\n\n" });
     if (p.endsWith("/stream")) return route.fulfill({ contentType: "text/event-stream", body: ": fixture\n\n" });
     const sym = u.searchParams.get("symbol") || "BTC", m = markets.find(x => x.symbol === sym) || btc, sec = Number(u.searchParams.get("interval") || 3600);
+    if (p === "/api/live/markets" && marketsDelay) await new Promise((ok) => setTimeout(ok, marketsDelay));
     const json = p === "/api/points/alpha/me" ? { seats: 200, confirmed: 0, left: 200, gate: false, me: null, pass: false }
       : p === "/api/live/markets" ? { ready: true, markets, rows: [] } : p === "/api/live/sparks" ? { rows: Object.fromEntries(markets.map(m => [m.symbol, spark(m)])), complete: true }
       : p === "/api/worker/news/front" ? news : p === "/api/live/book" ? { book, trades: [] }
@@ -68,14 +69,51 @@ async function phone({ width = 390, height = 844, touch = true, seed } = {}) {
   page.setDefaultTimeout(15000);
   return { context, page, errors };
 }
-const rowsOf = page => page.locator(".ph-row").evaluateAll(els => els.map(e => ({ id: e.querySelector(".ph-id b")?.textContent, name: e.querySelector(".ph-id small")?.textContent, price: e.querySelector(".ph-px b")?.textContent, move: e.querySelector(".ph-px small")?.textContent })));
+const rowsOf = page => page.locator(".ph-rows:not(.ph-skel) .ph-row").evaluateAll(els => els.map(e => ({ id: e.querySelector(".ph-id b")?.textContent, name: e.querySelector(".ph-id small")?.textContent, price: e.querySelector(".ph-px b")?.textContent, move: e.querySelector(".ph-px small")?.textContent })));
 const result = {};
 try {
+  // 0. loading (owner, 29 Nov 2026: "load like this when the app opens on a phone"): before the code runs the server's
+  // splash covers the phone (and nothing on a desk); then the watchlist's grey shape with the mark until prices arrive
+  {
+    for (const [w, shown] of [[390, true], [1280, false]]) {
+      // the page's own inline head script runs (it sets the look); the app's code is held back
+      const { context, page } = await phone({ width: w, height: 844, touch: w < 720 });
+      await page.route("**/_next/static/chunks/**", r => r.abort());
+      await page.goto(origin + "/os", { waitUntil: "domcontentloaded" });
+      await page.waitForTimeout(400);
+      const display = await page.locator(".ph-splash").evaluate(el => getComputedStyle(el).display).catch(() => "absent");
+      assert.equal(display !== "none" && display !== "absent", shown, `${w}px before the code: splash ${display}`);
+      if (shown) {
+        assert.equal(await page.locator(".ph-splash .ph-brand p").textContent(), "Trade all of Solana.");
+        assert.ok(await page.locator(".ph-splash .ph-sk-dot").count() >= 8, "the watchlist's shape");
+        await page.screenshot({ path: path.join(out, "0-before-code.png"), animations: "disabled", timeout: 10000 }).catch(e => console.log("before-code picture skipped:", e.message.split("\n")[0]));
+      }
+      await context.close();
+    }
+    const { context, page, errors } = await phone({ marketsDelay: 1800 });
+    await page.goto(origin + "/os", { waitUntil: "domcontentloaded" });
+    await page.locator(".ph").waitFor();
+    assert.equal(await page.locator(".ph-splash").count(), 0, "the server's splash is gone once the code runs");
+    assert.ok(await page.locator(".ph.branding .ph-brand").isVisible(), "the mark over the list as the screen opens");
+    assert.ok(await page.locator(".ph-body .ph-skel .ph-sk-dot").count() >= 1, "grey rows while prices load");
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "0-opening.png"), animations: "disabled" });
+    // then the mark goes and the grey rows stay until the prices (held back 1.8 s here) arrive
+    await page.locator(".ph-brand").waitFor({ state: "detached", timeout: 3000 });
+    assert.equal(await page.locator(".ph.branding").count(), 0);
+    assert.ok(await page.locator(".ph-body .ph-skel .ph-sk-dot").count() >= 1, "grey rows until the prices are in");
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: path.join(out, "0-loading.png"), animations: "disabled" });
+    await page.locator(".ph .ph-row:not(:has(.skel))").first().waitFor();
+    assert.equal(await page.locator(".ph-body .ph-skel").count(), 0, "the rows replace the grey shape");
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
   // 1. a phone opens on the watchlist
   {
     const { context, page, errors } = await phone();
     await page.goto(origin + "/os", { waitUntil: "domcontentloaded" });
-    await page.locator(".ph .ph-row").first().waitFor();
+    await page.locator(".ph .ph-row:not(:has(.skel))").first().waitFor();
     assert.equal(await page.locator(".ph-head h1").textContent(), "Watchlist");
     assert.equal(await page.locator(".os-bar").count(), 0, "the board is not drawn under the watchlist");
     let rows = await rowsOf(page);
