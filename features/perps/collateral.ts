@@ -59,6 +59,12 @@ async function runBuiltInRentFuel(authority: string, signRaw: (raw: Uint8Array) 
   }
 }
 
+/**
+ * Phoenix's own words when it refuses to open the account, shown under the plain sentence (owner, 29 Nov 2026: orders
+ * stopped at "Phoenix did not confirm the registration" with no way to tell why). The relay writes them in its log too.
+ */
+export const venueSaid = (reason: unknown) => (typeof reason === "string" && reason.trim() ? "Phoenix said: " + reason.trim().slice(0, 220) : undefined);
+
 export async function ensurePhoenixAccount(o: Registration) {
   const { authority } = o;
   if (!(await accountExists(authority))) {
@@ -82,7 +88,7 @@ export async function ensurePhoenixAccount(o: Registration) {
         }
       }
     }
-    if (!reg.ok || !reg.tx) { o.say(sayWhy(reg.message, "Could not activate Margin account.")); return false; }
+    if (!reg.ok || !reg.tx) { o.say(sayWhy(reg.message, "Could not activate Margin account."), venueSaid(reg.reason)); return false; }
     try {
       const signature = await signAndSend({
         tx: reg.tx,
@@ -109,7 +115,7 @@ export async function ensurePhoenixAccount(o: Registration) {
         if (typeof window !== "undefined") window.dispatchEvent(new Event("et-account"));
         return true;
       }
-      o.say(sayWhy(e, "Could not activate Margin account."));
+      o.say(sayWhy(e, "Could not activate Margin account."), venueSaid((e as { reason?: unknown })?.reason));
       return false;
     }
   }

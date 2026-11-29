@@ -258,3 +258,15 @@ test("resolveFastTouchPrice prefers warm cache, accepts in-band client touch in 
   assert.equal(resolveFastTouchPrice({ cachedTouch: null, clientTouchPrice: 190.25, mark: 190.0 }), 190.25);
   assert.equal(resolveFastTouchPrice({ cachedTouch: null, clientTouchPrice: 225.0, mark: 190.0 }), null);
 });
+
+test("phoenixRefusal: Phoenix's own words for a refused registration, short, with the status, no transaction bytes", async () => {
+  const { phoenixRefusal } = await import("./server.mjs");
+  // owner, 29 Nov 2026: orders stopped at "Phoenix did not confirm the registration" with no reason anywhere
+  assert.equal(phoenixRefusal(400, { error: "invalid_transaction", message: "Blockhash not found" }), "invalid_transaction: Blockhash not found (HTTP 400)");
+  assert.equal(phoenixRefusal(403, { error: { code: "not_allowed", message: "Trader is not on the allowlist" } }), "not_allowed: Trader is not on the allowlist (HTTP 403)");
+  assert.equal(phoenixRefusal(502, {}, "<html><body>Bad gateway</body></html>"), "Bad gateway (HTTP 502)");
+  assert.equal(phoenixRefusal(500, {}, ""), "no reason given (HTTP 500)");
+  const tx = "A".repeat(400);
+  assert.equal(phoenixRefusal(400, { message: "Simulation failed for " + tx }), "Simulation failed for … (HTTP 400)");
+  assert.ok(phoenixRefusal(400, { message: "x ".repeat(300) }).length <= 200 + " (HTTP 400)".length);
+});

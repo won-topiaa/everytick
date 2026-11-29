@@ -2,7 +2,16 @@
 
 - Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `a7129f8`, release
   20261129063437 (the phone's first screen, merged with canonical `0d253bc`; before it `3b6dad8` friendlier exit ideas). Current branch tip: run `git rev-parse HEAD`; live: `bash deploy/et-git.sh status` (AWS auth).
-- Last task, done and live (deployed on the owner's request after a local preview, 29 Nov 2026): the phone's first
+- Current task (deploy requested 29 Nov 2026): owner: "orders keep failing with Phoenix not confirming". The text is
+  the relay's `submit-account` answer ("Phoenix did not confirm the registration"): the first order opens the Phoenix
+  Margin account (`ensurePhoenixAccount`, features/perps/collateral.ts), the wallet signs, the relay hands it to
+  Phoenix `/v1/exchange/send-register-ixs`, and Phoenix refused; its reason was neither logged nor shown, so every
+  order stopped there the same way. Phoenix's `build-register-ixs` answers normally (checked with a throwaway key).
+  Change: `phoenixRefusal(status, body, text)` (relay/server.mjs, tested in relay/rules.test.mjs) puts Phoenix's
+  error and message, with the HTTP status, in the relay log (`[register] Phoenix send-register-ixs refused AbCd…WxYz:
+  …`) and in the answer as `reason`; `signAndSend` carries it on the thrown error; the ticket's toast and the account
+  sheet show "Phoenix said: …" under the plain sentence (`venueSaid`). Next: the owner tries once and reads the reason.
+- Before that, done and live (deployed on the owner's request after a local preview, 29 Nov 2026): the phone's first
   screen. Canonical gate 1,274 tests + tsc; guarded switch Frankfurt then Tokyo, CloudFront invalidated; both regions on
   `a7129f8` / 20261129063437, public 200; `check-phone-home` and `check-exit-ideas` passed against https://everytick.xyz,
   and a phone visit to the live site opens on the watchlist (4 rows, no page errors). Canonical had moved to `0d253bc`

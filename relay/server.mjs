@@ -1402,7 +1402,9 @@ async function buildWith(body, active) {
     if (!r.ok || !Array.isArray(j.instructions)) {
       const [recheck] = await subsOnChain(authority, [0]).catch(() => [null]);
       if (recheck) return { ok: true, already: true };
-      return { ok: false, message: "Could not prepare Margin account activation. Try again in a moment." };
+      const reason = phoenixRefusal(r.status, j, await r.text().catch(() => ""));
+      console.warn(`[register] Phoenix build-register-ixs refused ${shortAuthority(authority)}: ${reason}`);
+      return { ok: false, code: "register-refused", reason, message: "Could not prepare Margin account activation. Try again in a moment." };
     }
     const tx = await pack(authority, j.instructions, [], { speed: "standard", noTip: true });
     return { ok: true, tx, needsCosign: true };
@@ -1429,10 +1431,13 @@ async function buildWith(body, active) {
       if (j?.error === "unexpected_register_transaction_instruction") {
         return { ok: false, message: "Your wallet modified the registration transaction. Try again or disable wallet transaction guards." };
       }
+      const reason = phoenixRefusal(r.status, j, await r.text().catch(() => ""));
+      console.warn(`[register] Phoenix send-register-ixs refused ${shortAuthority(authority)}: ${reason}`);
       if (/AccountNotFound|InsufficientFunds|insufficient lamports/i.test(String(j?.message || ""))) {
-        return { ok: false, code: "low-sol-register", message: "Activating your Margin account needs ~0.029 SOL in your wallet for refundable account rent." };
+        return { ok: false, code: "low-sol-register", reason, message: "Activating your Margin account needs ~0.029 SOL in your wallet for refundable account rent." };
       }
-      return { ok: false, message: "Phoenix did not confirm the registration. Check your account before signing again." };
+      // Phoenix's own words go back with the answer (owner, 29 Nov 2026: orders kept stopping here with no reason)
+      return { ok: false, code: "register-refused", reason, message: "Phoenix did not confirm the registration. Check your account before signing again." };
     }
     return { ok: true, signature: j.signature || j.txSignature || null };
   }
@@ -2228,6 +2233,20 @@ async function nativeSolOf(authority) {
 
 // RegisterTrader allocates a 5,360-byte Trader PDA (~0.02788 SOL refundable rent + base tx fee).
 export const REGISTER_MIN_LAMPORTS = 28_000_000;
+/**
+ * What Phoenix said when it refused a registration, in one short line for the log and the trader: its error code and
+ * message (or the start of the body it sent), with the HTTP status. Nothing of the transaction is repeated.
+ */
+export function phoenixRefusal(status, body, text = "") {
+  const b = body && typeof body === "object" ? body : {};
+  const nested = b.error && typeof b.error === "object" ? [b.error.code, b.error.message] : [];
+  const parts = [b.error, ...nested, b.message, b.detail, b.reason].filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim());
+  const said = [...new Set(parts)].join(": ") || String(text || "").replace(/<[^>]*>/g, " ").trim();
+  const line = said.replace(/[A-Za-z0-9+/=]{80,}/g, "…").replace(/\s+/g, " ").slice(0, 200);
+  return (line || "no reason given") + (status ? ` (HTTP ${status})` : "");
+}
+const shortAuthority = (a) => (typeof a === "string" && a.length > 10 ? a.slice(0, 4) + "…" + a.slice(-4) : "?");
+
 export function checkRegisterBalance(walletLamports) {
   if (!Number.isFinite(walletLamports)) return { ok: true };
   const bal = Math.max(0, Math.floor(walletLamports));
