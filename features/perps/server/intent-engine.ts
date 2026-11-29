@@ -20,6 +20,7 @@ import {
 } from "./intents";
 import { live } from "./live";
 import { sender } from "./sender";
+import { traderSnapshot } from "./traderchain";
 
 const RELAY_URL = (process.env.RELAY_URL || "http://127.0.0.1:" + (process.env.RELAY_PORT || "8791")).replace(/\/$/, "");
 const WEB_URL = (process.env.WEB_URL || "http://127.0.0.1:" + (process.env.PORT || "3110")).replace(/\/$/, "");
@@ -35,6 +36,27 @@ const accountSnapCache = new Map<string, { at: number; positions: Pos[] }>();
 async function readCrossPositions(owner: string, fresh = false): Promise<Pos[]> {
   const hit = accountSnapCache.get(owner);
   if (!fresh && hit && Date.now() - hit.at < 2000) return hit.positions;
+  // Direct in-process chain snapshot (~1ms local Agave RPC read, skipping loopback HTTP + JSON serialization)
+  try {
+    const chain = await traderSnapshot(owner, fresh);
+    if (chain && !chain.splines) {
+      const markets = live().list();
+      const parsed = parseAccount(
+        {
+          open: true,
+          exists: chain.snapshot.subaccounts.length > 0,
+          state: chain,
+          decimals: Object.fromEntries(markets.map((m) => [m.symbol, m.baseLotsDecimals])),
+        },
+        markets,
+      );
+      accountSnapCache.set(owner, { at: Date.now(), positions: parsed.positions });
+      if (accountSnapCache.size > 1000) accountSnapCache.clear();
+      return parsed.positions;
+    }
+  } catch {
+    /* fall through to HTTP route for spline makers or transient RPC hiccup */
+  }
   try {
     const r = await fetch(`${WEB_URL}/api/live/account?authority=${encodeURIComponent(owner)}${fresh ? "&fresh=1" : ""}`, {
       cache: "no-store",
@@ -125,10 +147,13 @@ async function handleServerIntentTrigger(
   intent: PerpIntent,
   mark: number,
 ) {
-  const mkt = live().markets.get(intent.symbol);
+  const hub = live();
+  const mkt = hub.markets.get(intent.symbol);
   const minLot = minOrderBaseFor(mkt?.baseLotsDecimals);
   if (minLot > 0 && intent.size + 1e-12 < minLot) return false;
   const slipFrac = Math.max(0.002, Math.min(0.05, intent.slippageBps / 10_000));
+  const liveBook = hub.books.get(intent.symbol);
+  const touchPx = intent.side === "long" ? liveBook?.asks?.[0]?.[0] : liveBook?.bids?.[0]?.[0];
 
   let relayBody: Record<string, unknown>;
   if (intent.kind === "stop-limit" && intent.limitPrice && intent.limitPrice > 0) {
@@ -185,6 +210,7 @@ async function handleServerIntentTrigger(
       side: intent.side,
       quantity: intent.size,
       slippage: Math.max(slipFrac, 0.02),
+      ...(touchPx && touchPx > 0 ? { touchPrice: touchPx } : {}),
       reduceOnly: intent.reduceOnly,
       mark,
       margin: "cross",
@@ -242,9 +268,12 @@ async function handleServerExitTrigger(
 
   const plan = exitExecutionPlan(hit, exit);
   const closeSide = pos.side === "long" ? "short" : "long";
+  const closeBook = live().books.get(pos.symbol);
+  const closeTouch = closeSide === "long" ? closeBook?.asks?.[0]?.[0] : closeBook?.bids?.[0]?.[0];
   const res = await signAndDispatchRelayOrder(owner, bucket, {
     kind: plan.kind,
     ...(plan.price ? { price: plan.price, tif: plan.tif } : {}),
+    ...(plan.kind === "market" && closeTouch && closeTouch > 0 ? { touchPrice: closeTouch } : {}),
     symbol: pos.symbol,
     side: closeSide,
     quantity: Math.abs(pos.size),

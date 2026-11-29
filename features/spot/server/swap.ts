@@ -117,7 +117,7 @@ async function hasTreasuryUsdcAta(): Promise<boolean> {
 
 export interface Quote {
   inputMint: string; outputMint: string; inAmount: string; outAmount: string; otherAmountThreshold: string;
-  slippageBps: number; priceImpactPct: string; platformFee?: { amount: string; feeBps: number } | null;
+  slippageBps: number; priceImpactPct: string; swapUsdValue?: string; platformFee?: { amount: string; feeBps: number } | null;
   routePlan: RouteLeg[];
   contextSlot?: number; timeTaken?: number;
   /** ours */
@@ -225,10 +225,52 @@ const toIx = (ix: JupIx) => new TransactionInstruction({
   data: Buffer.from(ix.data, "base64"),
 });
 
-export async function lookupTables(addresses: string[]): Promise<AddressLookupTableAccount[]> {
+const ALT_TTL_MS = 5 * 60_000;
+const altCache = new Map<string, { at: number; acc: AddressLookupTableAccount }>();
+
+export async function lookupTables(addresses: string[], forceFresh = false): Promise<AddressLookupTableAccount[]> {
   if (!addresses.length) return [];
-  const res = await rpc<{ value: ({ data: [string, string] } | null)[] }>("getMultipleAccounts", [addresses, { encoding: "base64" }], 8000);
-  return res.value.map((acc, i) => acc ? new AddressLookupTableAccount({ key: new PublicKey(addresses[i]), state: AddressLookupTableAccount.deserialize(Buffer.from(acc.data[0], "base64")) }) : null).filter(Boolean) as AddressLookupTableAccount[];
+  const now = Date.now();
+  const missing: string[] = [];
+  if (forceFresh) {
+    missing.push(...addresses);
+  } else {
+    for (const a of addresses) {
+      const hit = altCache.get(a);
+      if (!hit || now - hit.at >= ALT_TTL_MS) missing.push(a);
+    }
+  }
+  if (missing.length > 0) {
+    const res = await rpc<{ value: ({ data: [string, string] } | null)[] }>("getMultipleAccounts", [missing, { encoding: "base64" }], 6000);
+    res.value.forEach((raw, i) => {
+      if (!raw) return;
+      try {
+        const addr = missing[i];
+        const acc = new AddressLookupTableAccount({
+          key: new PublicKey(addr),
+          state: AddressLookupTableAccount.deserialize(Buffer.from(raw.data[0], "base64")),
+        });
+        if (altCache.size > 2000) altCache.clear();
+        altCache.set(addr, { at: now, acc });
+      } catch { /* skip malformed table */ }
+    });
+  }
+  return addresses.map((a) => altCache.get(a)?.acc ?? null).filter(Boolean) as AddressLookupTableAccount[];
+}
+
+let bhCache: { at: number; val: { blockhash: string; lastValidBlockHeight: number } } | null = null;
+let bhInflight: Promise<{ blockhash: string; lastValidBlockHeight: number }> | null = null;
+async function recentBlockhashCached(): Promise<{ blockhash: string; lastValidBlockHeight: number }> {
+  const now = Date.now();
+  if (bhCache && now - bhCache.at < 1500) return bhCache.val;
+  if (bhInflight) return bhInflight;
+  bhInflight = rpc<{ value: { blockhash: string; lastValidBlockHeight: number } }>("getLatestBlockhash", [{ commitment: "confirmed" }], 6000)
+    .then((r) => {
+      bhCache = { at: Date.now(), val: r.value };
+      return r.value;
+    })
+    .finally(() => { bhInflight = null; });
+  return bhInflight;
 }
 
 /**
@@ -236,8 +278,8 @@ export async function lookupTables(addresses: string[]): Promise<AddressLookupTa
  * its compute-budget instructions apart, the swap itself in order, and the lookup tables it uses.
  */
 export async function swapPieces(q: Quote, user: string): Promise<{ budget: JupIx[]; body: JupIx[]; tables: string[] }> {
-  const { fee, requested, ...quoteResponse } = q;
-  void fee; void requested;
+  const { fee, requested, auto, ...quoteResponse } = q;
+  void fee; void requested; void auto;
   const body = { quoteResponse, userPublicKey: user, wrapAndUnwrapSol: true, dynamicComputeUnitLimit: true, prioritizationFeeLamports: { priorityLevelWithMaxLamports: { maxLamports: 400_000, priorityLevel: "medium" } } };
   const r = await router("/swap-instructions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, 10000);
   if (!r.ok) throw new Error("swap " + r.status + " " + (await r.text()).slice(0, 160));
@@ -253,8 +295,8 @@ export const toInstruction = (ix: JupIx) => toIx(ix);
 
 export async function buildSwap(q: Quote, user: string, priority: "normal" | "fast" | "turbo", refCode = "", phoenix?: { instructions: TransactionInstruction[]; table: string }): Promise<{ swapTransaction: string; lastValidBlockHeight: number; feeLamports: number; refLamports: number; ticketConfirmation: boolean }> {
   const maxLamports = priority === "turbo" ? 5_000_000 : priority === "fast" ? 1_500_000 : 400_000;
-  const { fee, requested, ...quoteResponse } = q;
-  void requested;
+  const { fee, requested, auto, ...quoteResponse } = q;
+  void requested; void auto;
   const body = {
     quoteResponse, userPublicKey: user, wrapAndUnwrapSol: true, dynamicComputeUnitLimit: true,
     prioritizationFeeLamports: { priorityLevelWithMaxLamports: { maxLamports, priorityLevel: priority === "turbo" ? "veryHigh" : priority === "fast" ? "high" : "medium" } },
@@ -299,12 +341,29 @@ export async function buildSwap(q: Quote, user: string, priority: "normal" | "fa
     // stake-weighted delivery (Helius Sender): 0.000005 SOL on every swap, 0.0002 SOL dual route on Turbo
     ...(tip ? [tipIx] : []), ...(phoenix?.instructions || []),
   ];
-  const [alts, bh] = await Promise.all([lookupTables([...new Set([...(ins.addressLookupTableAddresses || []), ...(phoenix ? [phoenix.table] : [])])]), rpc<{ value: { blockhash: string; lastValidBlockHeight: number } }>("getLatestBlockhash", [{ commitment: "confirmed" }], 8000)]);
-  const compile = (ixs: TransactionInstruction[]) => new VersionedTransaction(new TransactionMessage({ payerKey: payer, recentBlockhash: bh.value.blockhash, instructions: ixs }).compileToV0Message(alts));
-  // a long route can run out of room (1232 bytes): give up the tip first, then the referral split
-  let bytes: Uint8Array | null = null, paid = refLamports;
-  for (const [split, tip] of [[true, true], [true, false], [false, false]] as const) {
-    try { const b = compile(assemble(split, tip)).serialize(); if (b.length <= 1232) { bytes = b; if (!split) paid = 0; break; } } catch { /* too large */ }
+  const tableAddrs = [...new Set([...(ins.addressLookupTableAddresses || []), ...(phoenix ? [phoenix.table] : [])])];
+  let [alts, bh] = await Promise.all([lookupTables(tableAddrs), recentBlockhashCached()]);
+  const packWithAlts = (tables: AddressLookupTableAccount[]) => {
+    const compile = (ixs: TransactionInstruction[]) =>
+      new VersionedTransaction(new TransactionMessage({ payerKey: payer, recentBlockhash: bh.blockhash, instructions: ixs }).compileToV0Message(tables));
+    let outBytes: Uint8Array | null = null;
+    let outPaid = refLamports;
+    for (const [split, tip] of [[true, true], [true, false], [false, false]] as const) {
+      try {
+        const b = compile(assemble(split, tip)).serialize();
+        if (b.length <= 1232) {
+          outBytes = b;
+          if (!split) outPaid = 0;
+          break;
+        }
+      } catch { /* too large */ }
+    }
+    return { outBytes, outPaid };
+  };
+  let { outBytes: bytes, outPaid: paid } = packWithAlts(alts);
+  if (!bytes && tableAddrs.length > 0) {
+    alts = await lookupTables(tableAddrs, true);
+    ({ outBytes: bytes, outPaid: paid } = packWithAlts(alts));
   }
   if (!bytes) throw new Error("This route is too large for one transaction. Try a smaller size.");
   if (phoenix) {
@@ -317,5 +376,5 @@ export async function buildSwap(q: Quote, user: string, priority: "normal" | "fa
       throw new Error("Phoenix could not verify both steps. Refresh the quote and try again.");
     }
   }
-  return { swapTransaction: Buffer.from(bytes).toString("base64"), lastValidBlockHeight: bh.value.lastValidBlockHeight, feeLamports: fee?.lamports || 0, refLamports: paid, ticketConfirmation: !phoenix && reviewedSwap(ins, q, user, maxLamports) };
+  return { swapTransaction: Buffer.from(bytes).toString("base64"), lastValidBlockHeight: bh.lastValidBlockHeight, feeLamports: fee?.lamports || 0, refLamports: paid, ticketConfirmation: !phoenix && reviewedSwap(ins, q, user, maxLamports) };
 }

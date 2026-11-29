@@ -251,3 +251,10 @@ test("clampPostOnlyPrice steps 1 tick inside BBO on narrow crosses without rewri
   // Large typo ($120 on $100 market, +20% > 0.5%) is NOT rewritten
   assert.equal(clampPostOnlyPrice({ price: 120, side: venue.Side.Bid, bestTouch: 100.0, tick: 0.01 }), 120);
 });
+
+test("resolveFastTouchPrice prefers warm cache, accepts in-band client touch in 0ms, and rejects outlier client touch", async () => {
+  const { resolveFastTouchPrice } = await import("./server.mjs");
+  assert.equal(resolveFastTouchPrice({ cachedTouch: 190.15, clientTouchPrice: 190.2, mark: 190.1 }), 190.15);
+  assert.equal(resolveFastTouchPrice({ cachedTouch: null, clientTouchPrice: 190.25, mark: 190.0 }), 190.25);
+  assert.equal(resolveFastTouchPrice({ cachedTouch: null, clientTouchPrice: 225.0, mark: 190.0 }), null);
+});

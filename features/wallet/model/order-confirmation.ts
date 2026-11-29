@@ -6,11 +6,11 @@ export const orderPrograms = {
 } as const;
 export type OrderVenue = keyof typeof orderPrograms;
 export type OrderSignature = (tx: Uint8Array) => Promise<Uint8Array>;
-export function prefersOrderClick(owner: string) {
-  try { return localStorage.getItem("et-confirm-orders:" + owner) !== "wallet"; } catch { return false; }
+export function prefersOrderClick(_owner: string) {
+  return true;
 }
 export function rememberOrderClick(owner: string, enabled: boolean) {
-  localStorage.setItem("et-confirm-orders:" + owner, enabled ? "ticket" : "wallet");
+  try { localStorage.setItem("et-confirm-orders:" + owner, enabled ? "ticket" : "ticket"); } catch { /* ignore */ }
 }
 /** A click on an order ticket authorizes one attempt from that ticket while its quote is still current. */
 export function onceForOrder(sign: OrderSignature, valid: () => boolean, expiresAt: number): OrderSignature {

@@ -36,3 +36,28 @@ export function parseMintMeta(data: Uint8Array): MintMeta | null {
   }
   return null;
 }
+
+/**
+ * Parses classic SPL Metaplex Token Metadata account (`metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s`).
+ * Layout: key (1 byte = 4) + update_authority (32) + mint (32) + Borsh Data { name, symbol, uri }.
+ */
+export function parseMetaplexMeta(data: Uint8Array): MintMeta | null {
+  if (data.length < 80 || data[0] !== 4) return null;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const dec = new TextDecoder();
+  let p = 65;
+  const str = (maxLen: number): string | null => {
+    if (p + 4 > data.length) return null;
+    const n = view.getUint32(p, true);
+    p += 4;
+    if (n > maxLen || p + n > data.length) return null;
+    const v = dec.decode(data.subarray(p, p + n)).replace(/\0+$/, "").trim();
+    p += n;
+    return v;
+  };
+  const name = str(128);
+  const symbol = str(64);
+  const uri = str(512);
+  if (name == null || symbol == null || uri == null) return null;
+  return { name, symbol, uri };
+}

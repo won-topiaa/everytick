@@ -276,7 +276,9 @@ export class WhaleWatch {
     let all = 0, funded = 0;
     for (const disc of TRADER_DISC) {
       const rows = await getProgramAccounts(PHOENIX, [{ memcmp: { offset: 0, bytes: bs58.encode(Buffer.from(disc)) } }], { offset: AUTHORITY_OFFSET, length: 40 });
-      for (const r of rows) {
+      for (let i = 0; i < rows.length; i++) {
+        if ((i & 2047) === 2047) await new Promise<void>((resolve) => setImmediate(resolve));
+        const r = rows[i];
         if (r.data.length < 40) continue;
         const collateral = Number(r.data.readBigInt64LE(32)) / QUOTE_LOTS_PER_USD;
         all += 1; if (collateral > 0) funded += 1;

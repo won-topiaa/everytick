@@ -5,8 +5,8 @@ import { ACCOUNT, MENU, OLD_PAGES, TOOLS, landingOf, menuFor, toolView } from ".
 
 const route = (href: string) => existsSync(new URL("../app" + href.split("?")[0] + "/page.tsx", import.meta.url));
 
-test("six entries, and every one leads to a page that exists", () => {
-  assert.deepEqual(MENU.map((m) => m.label), ["Perps", "Spot", "Stocks", "Earn", "Predict", "Portfolio"]);
+test("core entries in main menu, and every one leads to a page that exists", () => {
+  assert.deepEqual(MENU.map((m) => m.label), ["Perps", "Predict", "Portfolio"]);
   for (const m of MENU) assert.ok(route(m.href), m.href);
   for (const t of TOOLS) assert.ok(route(t.href), t.href);
   for (const a of ACCOUNT) assert.ok(route(a.href), a.href);
@@ -15,12 +15,12 @@ test("six entries, and every one leads to a page that exists", () => {
 test("a page lights one entry at most", () => {
   const seen = new Map<string, string>();
   for (const m of MENU) for (const p of m.pages) { assert.equal(seen.get(p), undefined, p + " is in two entries"); seen.set(p, m.key); }
-  assert.equal(menuFor("trade"), "perps"); assert.equal(menuFor("token"), "spot"); assert.equal(menuFor("stocks"), "stocks");
-  assert.equal(menuFor("account"), "portfolio"); assert.equal(menuFor("home"), null); assert.equal(menuFor("points"), null);
+  assert.equal(menuFor("trade"), "perps"); assert.equal(menuFor("predict"), "predict");
+  assert.equal(menuFor("account"), "portfolio"); assert.equal(menuFor("tokens"), null); assert.equal(menuFor("stocks"), null); assert.equal(menuFor("earn"), null); assert.equal(menuFor("home"), null); assert.equal(menuFor("points"), null);
 });
 
 test("every page key a route passes to the frame is known to the menu or is deliberately outside it", () => {
-  const outside = new Set(["home", "points", "referral", "alerts", "alpha"]);
+  const outside = new Set(["home", "points", "referral", "alerts", "alpha", "tokens", "token", "stocks", "earn"]);
   const client = readFileSync(new URL("../features/terminal/Client.tsx", import.meta.url), "utf8");
   const views = [...client.matchAll(/view === "([a-z]+)"/g)].map((m) => m[1]);
   assert.ok(views.length >= 6);
@@ -29,7 +29,9 @@ test("every page key a route passes to the frame is known to the menu or is deli
 
 test("no entry leads to the old terminal: its tools are blocks and sheets of the one screen", () => {
   for (const x of [...MENU, ...TOOLS, ...ACCOUNT]) assert.ok(!x.href.startsWith("/trade"), x.href);
-  assert.equal(MENU.find((m) => m.key === "spot")!.href, "/os?board=spot");
+  assert.equal(OLD_PAGES["/tokens"], "/os?board=spot");
+  assert.equal(OLD_PAGES["/stocks"], "/os?board=stocks");
+  assert.equal(OLD_PAGES["/earn"], "/os?board=earn");
   assert.equal(TOOLS.find((t) => t.label === "Maker")!.href, "/os?add=maker");
   assert.equal(toolView("earn"), "earn"); assert.equal(toolView("nonsense"), null); assert.equal(toolView(null), null);
 });
