@@ -1,14 +1,15 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `09386cc`, release
-  20261130145444 (30 Nov 2026: RSI 30/70 dashed lines that can be seen; canonical had not moved). Before: `45570e7`, release
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `01d7a62`, release
+  20261130152853 (1 Dec 2026 KST: RSI pane wheel zoom + parallel channel width handles; canonical had not moved).
+  Before: `09386cc`, release 20261130145444 (RSI 30/70 dashed lines that can be seen). Before: `45570e7`, release
   20261130133600 (my position on the chart, merged with everytick-bot's `98736a5`). Before: `26df8a6`,
   release 20261130025818 (the open-account card + payer-key opening, merged with main `4b6e6a1`). Before: `9f485fc`, release
   20261129100101 (phone loading on top of canonical `7db8950`). Not live: `7e5ddd4` builder-paid registration. Before:
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
 - Parallel channel width (owner, 1 Dec 2026: "after drawing a parallel channel, let me widen or narrow it myself").
-  Not live yet. A selected channel now has six handles like TradingView's: the base line's ends (points 0, 1, as
+  Live 1 Dec 2026 KST (01d7a62, release 20261130152853; deploy17 scratch copy; live chunk 3432-d5700f6fec41dd30.js). A selected channel now has six handles like TradingView's: the base line's ends (points 0, 1, as
   before: the far side keeps its width), the far line's ends and middle (handle 2: the far line passes through the
   pointer; the third point's own dot is no longer drawn, it was a seventh dot somewhere on the far line), and the base
   line's middle (handle 3, `lib/chart/model.js` `movedChannelPoint`: the base moves across parallel to itself, the far
@@ -16,7 +17,7 @@
   `annotations`); unselected, grabbing the far line still moves the whole channel. Undo works (one step per drag).
   Tests in `lib/chart/channel.test.ts`; checked on screen (scratch channel.mjs: width 293 → 402 → 315 → 249, undo).
 - Indicator pane zoom (owner, 1 Dec 2026: "RSI too, zoom in and out by scrolling"; asked which, chose the vertical
-  scale). Not live yet. `panedrenderer.js`: a vertical wheel over an indicator pane (plot or its axis) scales that
+  scale). Live with the channel handles (01d7a62, release 20261130152853). `panedrenderer.js`: a vertical wheel over an indicator pane (plot or its axis) scales that
   pane around the value under the pointer (`model/panezoom.ts`, same rate as the price axis, `priceWheelScale`; span
   kept between 1/40 and 10x the fitted span); a double click on a scaled pane fits it again (on a fitted pane the
   double click is the chart's own). Scaled panes write their range's ends on the axis. Kept: horizontal wheel pans,
