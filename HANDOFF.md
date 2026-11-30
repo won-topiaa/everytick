@@ -1,12 +1,13 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `26df8a6`, release
-  20261130025818 (30 Nov 2026: the open-account card + payer-key opening, merged with main `4b6e6a1`). Before: `9f485fc`, release
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `45570e7`, release
+  20261130133600 (30 Nov 2026: my position on the chart, merged with everytick-bot's `98736a5`). Before: `26df8a6`,
+  release 20261130025818 (the open-account card + payer-key opening, merged with main `4b6e6a1`). Before: `9f485fc`, release
   20261129100101 (phone loading on top of canonical `7db8950`). Not live: `7e5ddd4` builder-paid registration. Before:
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
 - My position on the chart (owner, 30 Nov 2026: "like Binance, show my position and its return on the chart, on
-  and off from the chart"). Not deployed. The entry line reads "Long 0.003 · +$1.76 (+19.86%)" (size, profit, return
+  and off from the chart"). Live 30 Nov 2026 (45570e7, release 20261130133600; deploy15 scratch copy). The entry line reads "Long 0.003 · +$1.76 (+19.86%)" (size, profit, return
   on margin: `pnlPct`, as the Positions block counts it); a position the router placed on another venue now has its
   own lines too ("Short $178.29 · GMX-Solana · −$0.15 (−0.84%)", its liquidation estimate, and the TP/SL this page
   watches for it, drawn, not draggable). features/perps/model/positionline.ts (+test), features/perps/venuepositions.ts
