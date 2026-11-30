@@ -402,7 +402,8 @@ export async function applySignedIntentMutation(payload: {
   if (verifiedOnChainSession && payload.sessionBundle && Array.isArray(payload.sessionBundle.secret) && payload.sessionBundle.secret.length === 64) {
     try {
       const kp = Keypair.fromSecretKey(Uint8Array.from(payload.sessionBundle.secret));
-      const exp = Math.min(now + 25 * 3_600_000, Number(payload.sessionBundle.expiresAt) || now + 24 * 3_600_000);
+      // Match the 7-day client 1-Click session TTL so resting limits never silently drop back to the wallet after 25h
+      const exp = Math.min(now + 7 * 86_400_000, Number(payload.sessionBundle.expiresAt) || now + 7 * 86_400_000);
       if (kp.publicKey.toBase58() === delegatePub && exp > now) {
         bucket.sealedSession = {
           pub: delegatePub,

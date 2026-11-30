@@ -143,7 +143,8 @@ export async function listJupLendAtomicPools(supportedSymbols: Set<string>): Pro
 
     const perpSymbol = canonicalAtomicPerpSymbol(rawSym);
     const up = rawSym.toUpperCase();
-    if (!supportedSymbols.has(up) && !supportedSymbols.has(perpSymbol)) continue;
+    const isPrimeYield = up === "JLP" || up === "INF" || up === "DFDVSOL" || up === "RKUSOL";
+    if (!supportedSymbols.has(up) && !supportedSymbols.has(perpSymbol) && !isPrimeYield) continue;
 
     const dec = Number(st.decimals ?? 6);
     const bdec = Number(bt.decimals ?? 6);
@@ -153,7 +154,7 @@ export async function listJupLendAtomicPools(supportedSymbols: Set<string>): Pro
 
     const suppliedUsd = (Number(v.totalSupply || 0) / 10 ** dec) * priceUsd;
     const availUsdcUsd = (Number(v.borrowable || v.totalBorrowLiquidity || 0) / 10 ** bdec) * borPrice;
-    if (suppliedUsd < 100_000 || availUsdcUsd < 25_000) continue;
+    if (suppliedUsd < 50_000 || availUsdcUsd < 10_000) continue;
 
     const cfPct = Number(v.collateralFactor || 0) / 10;
     const ltPct = Number(v.liquidationThreshold || 0) / 10;

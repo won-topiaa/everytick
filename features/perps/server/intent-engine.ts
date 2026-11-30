@@ -164,11 +164,20 @@ async function handleServerIntentTrigger(
       feePayer: kp.publicKey.toBase58(),
     });
     if (!built.ok || !built.legs.length) return false;
-    const signedB64 = built.legs.map((leg) => {
+    const signedB64: string[] = [];
+    for (const leg of built.legs) {
       const tx = Transaction.from(Buffer.from(leg.tx, "base64"));
-      tx.partialSign(kp);
-      return tx.serialize().toString("base64");
-    });
+      try {
+        tx.partialSign(kp);
+      } catch {
+        return false;
+      }
+      // Every required signature must be filled by the delegated session key; never broadcast partially signed legs
+      // or record a false "filled" event when an isolated/owner-only leg requires the wallet owner.
+      const missingSig = tx.signatures.some((s) => !s.signature || s.signature.every((b) => b === 0));
+      if (missingSig) return false;
+      signedB64.push(tx.serialize().toString("base64"));
+    }
     let firstSig: string | undefined;
     for (const wire of signedB64) {
       const rec = sender().submit(wire);

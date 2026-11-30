@@ -37,6 +37,8 @@ export interface TradeMarket {
   chartMint?: string | null;
   /** yearly funding a long pays (fraction) and open interest, where the venue has them */
   fundingYear?: number | null; oiUsd?: number | null;
+  /** remaining executable pool capacity per side in USD, where reported by the venue */
+  longAvailableUsd?: number | null; shortAvailableUsd?: number | null;
   /** a pool's yearly borrow fee per side, where it charges one instead of funding (Jupiter) */
   borrowYear?: { long: number; short: number } | null;
 }

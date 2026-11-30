@@ -343,7 +343,7 @@ export function evalVenueCost(
 
   const oiLong = Math.max(0, curve.oiLongUsd);
   const oiShort = Math.max(0, curve.oiShortUsd);
-  const poolDepth = Math.max(100_000, curve.poolLongUsd + curve.poolShortUsd, maxCap * 2);
+  const poolDepth = Math.max(100, curve.poolLongUsd + curve.poolShortUsd, maxCap * 2);
 
   // OI imbalance before & after this trade: diff = |OI_long - OI_short|
   const beforeDiff = Math.abs(oiLong - oiShort);
