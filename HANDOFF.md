@@ -7,6 +7,14 @@
   20261129100101 (phone loading on top of canonical `7db8950`). Not live: `7e5ddd4` builder-paid registration. Before:
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
+- Parallel channel width (owner, 1 Dec 2026: "after drawing a parallel channel, let me widen or narrow it myself").
+  Not live yet. A selected channel now has six handles like TradingView's: the base line's ends (points 0, 1, as
+  before: the far side keeps its width), the far line's ends and middle (handle 2: the far line passes through the
+  pointer; the third point's own dot is no longer drawn, it was a seventh dot somewhere on the far line), and the base
+  line's middle (handle 3, `lib/chart/model.js` `movedChannelPoint`: the base moves across parallel to itself, the far
+  side stays). The extra handles answer only while the channel is selected (`renderer.selectedId`, set in
+  `annotations`); unselected, grabbing the far line still moves the whole channel. Undo works (one step per drag).
+  Tests in `lib/chart/channel.test.ts`; checked on screen (scratch channel.mjs: width 293 → 402 → 315 → 249, undo).
 - Indicator pane zoom (owner, 1 Dec 2026: "RSI too, zoom in and out by scrolling"; asked which, chose the vertical
   scale). Not live yet. `panedrenderer.js`: a vertical wheel over an indicator pane (plot or its axis) scales that
   pane around the value under the pointer (`model/panezoom.ts`, same rate as the price axis, `priceWheelScale`; span
