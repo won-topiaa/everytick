@@ -130,12 +130,19 @@ export async function gmxMarkets(): Promise<GmxRow[]> {
       oiUsd = oiLongUsd + oiShortUsd;
       const longRem = st.max_reserve_value_for_long > st.reserved_value_for_long ? st.max_reserve_value_for_long - st.reserved_value_for_long : 0n;
       const shortRem = st.max_reserve_value_for_short > st.reserved_value_for_short ? st.max_reserve_value_for_short - st.reserved_value_for_short : 0n;
-      longAvailableUsd = fromGmxUsd(longRem);
-      shortAvailableUsd = fromGmxUsd(shortRem);
+      const stAny = st as unknown as Record<string, bigint | undefined>;
+      const maxOiL = typeof stAny.max_open_interest_for_long === "bigint" && stAny.max_open_interest_for_long > 0n
+        ? (stAny.max_open_interest_for_long > st.open_interest_for_long ? fromGmxUsd(stAny.max_open_interest_for_long - st.open_interest_for_long) : 0)
+        : Infinity;
+      const maxOiS = typeof stAny.max_open_interest_for_short === "bigint" && stAny.max_open_interest_for_short > 0n
+        ? (stAny.max_open_interest_for_short > st.open_interest_for_short ? fromGmxUsd(stAny.max_open_interest_for_short - st.open_interest_for_short) : 0)
+        : Infinity;
       const pvL = st.pool_value_without_pnl_for_long as unknown as { min?: bigint; max?: bigint };
       const pvS = st.pool_value_without_pnl_for_short as unknown as { min?: bigint; max?: bigint };
-      poolLongUsd = pvL?.min != null ? fromGmxUsd(pvL.min) : longAvailableUsd;
-      poolShortUsd = pvS?.min != null ? fromGmxUsd(pvS.min) : shortAvailableUsd;
+      poolLongUsd = pvL?.min != null ? fromGmxUsd(pvL.min) : fromGmxUsd(longRem);
+      poolShortUsd = pvS?.min != null ? fromGmxUsd(pvS.min) : fromGmxUsd(shortRem);
+      longAvailableUsd = Math.max(0, Math.min(fromGmxUsd(longRem), maxOiL, poolLongUsd > 0 ? poolLongUsd : Infinity));
+      shortAvailableUsd = Math.max(0, Math.min(fromGmxUsd(shortRem), maxOiS, poolShortUsd > 0 ? poolShortUsd : Infinity));
       fundingYearLong = Number(st.funding_rate_per_second_for_long) / 1e20 * 31_536_000;
       fundingYearShort = Number(st.funding_rate_per_second_for_short) / 1e20 * 31_536_000;
       borrowYearLong = Math.max(0, Number(st.borrowing_rate_per_second_for_long) / 1e20 * 31_536_000);

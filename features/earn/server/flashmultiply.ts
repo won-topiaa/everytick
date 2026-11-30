@@ -235,14 +235,17 @@ export async function listAtomicMultiplyMarkets(): Promise<AtomicMultiplyMarket[
     if (!usdc) continue;
     decodeIds.push(usdc.id);
 
+    const isIsolatedSpecialized = cfg.name !== "Main" && cfg.name !== "Altcoins";
+    const minSupplied = isIsolatedSpecialized ? 2_500 : 25_000;
+    const minAvail = isIsolatedSpecialized ? 1_000 : 10_000;
     for (const r of reserves) {
       if (r.mint === USDC || STABLE_RE.test(r.symbol)) continue;
       if (!(r.unitPriceUsd && r.unitPriceUsd > 0)) continue;
       const availBorrowUsd = Math.max(0, r.suppliedUsd - r.borrowedUsd);
-      if (r.suppliedUsd < 40_000 || availBorrowUsd < 25_000) continue;
+      if (r.suppliedUsd < minSupplied || availBorrowUsd < minAvail) continue;
       const perpSymbol = canonicalAtomicPerpSymbol(r.symbol);
       const up = r.symbol.toUpperCase();
-      if (!supported.has(up) && !supported.has(perpSymbol)) continue;
+      if (!supported.has(up) && !supported.has(perpSymbol) && !isIsolatedSpecialized && perpSymbol !== "GOLD") continue;
       candidates.push({ cfg, usdc, r, perpSymbol, availBorrowUsd });
       decodeIds.push(r.id);
     }
@@ -257,9 +260,10 @@ export async function listAtomicMultiplyMarkets(): Promise<AtomicMultiplyMarket[
     const usdcDec = decoded.get(usdc.id);
     if (!dec || !usdcDec) continue;
 
+    const isIsolatedSpecialized = cfg.name !== "Main" && cfg.name !== "Altcoins";
     const usdcAvail = Math.max(0, usdc.suppliedUsd - usdc.borrowedUsd);
-    const canLong = dec.loanToValuePct >= 30 && usdcAvail >= 10_000;
-    const canShort = usdcDec.loanToValuePct >= 50 && availBorrowUsd >= 25_000;
+    const canLong = dec.loanToValuePct >= 30 && usdcAvail >= (isIsolatedSpecialized ? 1_000 : 10_000);
+    const canShort = usdcDec.loanToValuePct >= 50 && availBorrowUsd >= (isIsolatedSpecialized ? 1_000 : 10_000);
     if (!canLong && !canShort) continue;
 
     const maxLongLeverage = canLong ? maxSafeLeverageFor(dec.loanToValuePct, "long", usdcDec.borrowFactorPct) : 0;

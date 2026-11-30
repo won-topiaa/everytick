@@ -47,7 +47,6 @@ import { isSponsorReady, isSponsorUntouched, sponsorBudget, sponsorKeypair } fro
 const RELAY_URL = (process.env.RELAY_URL || "http://127.0.0.1:" + (process.env.RELAY_PORT || "8791")).replace(/\/$/, "");
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const BUNDLE_JITO_TIP_LAMPORTS = 100_000; // 0.0001 SOL default bundle tip (strictly <= 0.005 SOL audit cap)
-const ATOMIC_1TX_SYMBOLS = new Set(["SOL", "BTC", "CBBTC", "JITOSOL", "JUPSOL"]);
 
 interface PhxMarketMeta {
   symbol: string;
@@ -361,10 +360,66 @@ export async function getUnifiedDepth(rawSymbol: string): Promise<UnifiedDepthRe
   };
 }
 
+interface LiveSpotLendCap {
+  symbol: string;
+  protocol: string;
+  availableUsd: number;
+  maxLeverage: number;
+}
+
+async function readAtomicSpotMarket(sym: string, side: Side): Promise<LiveSpotLendCap | null> {
+  const now = Date.now();
+  let rows = atomicMarketsCache && now - atomicMarketsCache.at < 60_000 ? atomicMarketsCache.rows : null;
+  if (!rows) {
+    if (!atomicMarketsInflight) {
+      atomicMarketsInflight = listMultiPoolAtomicMarkets()
+        .then((r) => { atomicMarketsCache = { at: Date.now(), rows: r }; return r; })
+        .catch(() => atomicMarketsCache?.rows ?? [])
+        .finally(() => { atomicMarketsInflight = null; });
+    }
+    rows = await Promise.race([
+      atomicMarketsInflight,
+      new Promise<Awaited<ReturnType<typeof listMultiPoolAtomicMarkets>>>((resolve) => setTimeout(() => resolve(atomicMarketsCache?.rows ?? []), 350)),
+    ]);
+  }
+  const matched = rows.filter((m) => canon(m.perpSymbol) === sym || canon(m.symbol) === sym);
+  if (!matched.length) return null;
+  const spotCap = MAJOR_SPOT_CAP_SYMBOLS.has(sym) ? 2_500_000 : 400_000;
+  let best: LiveSpotLendCap | null = null;
+  for (const m of matched) {
+    for (const pool of m.pools) {
+      const okSide = side === "long" ? pool.canLong : pool.canShort;
+      if (!okSide) continue;
+      const rawAvail = side === "long" ? (pool.availUsdcUsd || 0) : (pool.availBorrowUsd || 0);
+      const availUsd = Math.min(Math.max(0, rawAvail) * 0.5, spotCap);
+      const maxLev = side === "long" ? (pool.maxLongLeverage || 0) : (pool.maxShortLeverage || 0);
+      if (availUsd < 50 || maxLev < 1.1) continue;
+      if (!best || availUsd > best.availableUsd) {
+        best = { symbol: m.symbol, protocol: pool.venue, availableUsd: availUsd, maxLeverage: maxLev };
+      }
+    }
+  }
+  return best;
+}
+
+export interface HybridSpotLendLeg {
+  symbol: string;
+  protocol: string;
+  side: Side;
+  sizeUsd: number;
+  leverage: number;
+  collateralUsd: number;
+  availableUsd: number;
+}
+
 export interface VirtualAmmQuoteResponse extends VirtualAmmQuote {
   at: number;
-  /** True when user's requested leverage also qualifies for 1-TX Spot Prop-AMM + Kamino Flash Multiply */
+  /** True when user's requested leverage & size qualify for live 1-TX Spot Prop-AMM + Multi-Pool Lending */
   atomic1TxEligible: boolean;
+  /** Live spot+lending remainder leg when perp venues alone cannot absorb the full order size */
+  hybridSpotLeg?: HybridSpotLendLeg | null;
+  /** Blended effective leverage across perp legs + spot+lending remainder */
+  blendedLeverage?: number;
 }
 
 export async function quoteVirtualAmm(params: {
@@ -377,7 +432,10 @@ export async function quoteVirtualAmm(params: {
   holdHours?: number;
   allowedVenues?: TradeVenue[];
 }): Promise<VirtualAmmQuoteResponse> {
-  const { symbol, venues } = await loadVenueDepths(params.symbol);
+  const [{ symbol, venues }, spotCap] = await Promise.all([
+    loadVenueDepths(params.symbol),
+    params.orderType === "limit" ? Promise.resolve(null) : readAtomicSpotMarket(canon(params.symbol), params.side),
+  ]);
   const filtered =
     params.allowedVenues && params.allowedVenues.length
       ? venues.filter((v) => params.allowedVenues!.includes(v.venue))
@@ -392,11 +450,65 @@ export async function quoteVirtualAmm(params: {
     holdHours: params.holdHours ?? 4,
     venues: filtered,
   });
-  const atomic1TxEligible =
+  const atomic1TxEligible = Boolean(
     params.orderType !== "limit" &&
-    ATOMIC_1TX_SYMBOLS.has(symbol) &&
-    ((params.side === "long" && params.leverage <= 3.1) || (params.side === "short" && params.leverage <= 1.5));
-  return { ...solved, at: Date.now(), atomic1TxEligible };
+    spotCap &&
+    params.leverage <= spotCap.maxLeverage &&
+    params.sizeUsd <= spotCap.availableUsd,
+  );
+
+  // Hybrid Perp + Spot-Lending Split: when perp venues cannot absorb the full notional, fill perps up to capacity
+  // at requested leverage and route the remainder through 1-TX spot+lending (xStocks / Gold / LSTs) at its max safe leverage.
+  let hybridSpotLeg: HybridSpotLendLeg | null = null;
+  let blendedLeverage: number | undefined;
+  let outSolved = solved;
+  if (!solved.ok && params.orderType !== "limit" && spotCap && params.sizeUsd > 0) {
+    const perpCapUsd = Object.values(solved.perVenueAvailableUsd || {}).reduce((a, b) => a + Math.max(0, b || 0), 0);
+    const perpPortion = perpCapUsd >= 10 ? Math.min(params.sizeUsd, Math.floor(perpCapUsd * 0.92)) : 0;
+    const spotRemainder = params.sizeUsd - perpPortion;
+    if (spotRemainder > 0 && spotRemainder <= spotCap.availableUsd) {
+      const perpSub = perpPortion >= 10
+        ? solveVirtualAmm({
+            symbol,
+            side: params.side,
+            sizeUsd: perpPortion,
+            leverage: params.leverage,
+            orderType: "market",
+            holdHours: params.holdHours ?? 4,
+            venues: filtered,
+          })
+        : null;
+      const actualPerpUsd = perpSub?.ok ? perpSub.sizeUsd : 0;
+      const finalSpotUsd = params.sizeUsd - actualPerpUsd;
+      if (finalSpotUsd <= spotCap.availableUsd) {
+        const spotLev = Math.max(1.1, Math.min(params.leverage, spotCap.maxLeverage));
+        const spotColl = finalSpotUsd / spotLev;
+        const perpColl = actualPerpUsd / Math.max(1, params.leverage);
+        hybridSpotLeg = {
+          symbol: spotCap.symbol,
+          protocol: spotCap.protocol,
+          side: params.side,
+          sizeUsd: +finalSpotUsd.toFixed(2),
+          leverage: +spotLev.toFixed(2),
+          collateralUsd: +spotColl.toFixed(4),
+          availableUsd: Math.round(spotCap.availableUsd),
+        };
+        blendedLeverage = +(params.sizeUsd / Math.max(1e-6, perpColl + spotColl)).toFixed(2);
+        if (perpSub?.ok) {
+          outSolved = { ...perpSub, sizeUsd: params.sizeUsd, reason: undefined };
+        } else {
+          outSolved = { ...solved, ok: true, sizeUsd: params.sizeUsd, reason: undefined };
+        }
+      }
+    }
+  }
+
+  return {
+    ...outSolved,
+    at: Date.now(),
+    atomic1TxEligible,
+    ...(hybridSpotLeg ? { hybridSpotLeg, blendedLeverage } : {}),
+  };
 }
 
 /**

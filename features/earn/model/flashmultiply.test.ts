@@ -276,8 +276,8 @@ test("auditAtomicMultiplyTx catches untrusted programs, wrong flash index, dupli
   assert.equal(auditAtomicMultiplyTx({ wallet: wallet.toBase58(), payer: wallet.toBase58(), instructions: [...validIxs, makeSplTransfer(300_000_000n)], serializedBytes: 920, cuLimit: 380_000 }).ok, false);
 });
 
-test("multi-market Kamino config and canonicalAtomicPerpSymbol cover Main, Altcoins, and xStocks", () => {
-  assert.equal(KAMINO_ATOMIC_MARKETS.length, 3);
+test("multi-market Kamino config and canonicalAtomicPerpSymbol cover Main, Altcoins, xStocks, and specialized markets", () => {
+  assert.equal(KAMINO_ATOMIC_MARKETS.length, 9);
   for (const m of KAMINO_ATOMIC_MARKETS) {
     assert.equal(KAMINO_LUT_BY_MARKET[m.id], m.lut);
     assert.ok(m.usdcReserve.length >= 32);
@@ -288,6 +288,9 @@ test("multi-market Kamino config and canonicalAtomicPerpSymbol cover Main, Altco
   assert.equal(canonicalAtomicPerpSymbol("NVDAx"), "NVDA");
   assert.equal(canonicalAtomicPerpSymbol("TSLAx"), "TSLA");
   assert.equal(canonicalAtomicPerpSymbol("SPYx"), "SPY");
+  assert.equal(canonicalAtomicPerpSymbol("JLP"), "JLP");
+  assert.equal(canonicalAtomicPerpSymbol("PAXG"), "GOLD");
+  assert.equal(canonicalAtomicPerpSymbol("tGBP"), "GBPUSD");
   // Short-only reserve (e.g. JUP with asset maxLtv=0) still computes valid safe short leverage against USDC collateral (80% LTV)
   assert.ok(maxSafeLeverageFor(80, "short", 125) >= 1.4);
 });

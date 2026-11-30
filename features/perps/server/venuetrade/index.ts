@@ -10,7 +10,7 @@ import { isAddress, refuseOpen, TRADE_VENUES, type Built, type CloseRequest, typ
 import { live } from "../live";
 import { ROLE, WEB_URL } from "../../../../lib/server/role";
 import { gmxCancelOrder, gmxClose, gmxMarkets, gmxOpen, gmxOrders, gmxPositions } from "./gmx";
-import { jupClose, jupMarkets, jupOpen, jupPositions } from "./jupiter";
+import { jupClose, jupDepths, jupMarkets, jupOpen, jupPositions } from "./jupiter";
 import { fetchKaminoMarketReserves, obligationPositions, readObligations } from "@/features/earn/server/lend/kamino";
 import { KAMINO_ATOMIC_MARKETS, canonicalAtomicPerpSymbol } from "@/features/earn/model/flashmultiply";
 import { readExternalAtomicLendPositions } from "@/features/earn/server/multipool";
@@ -142,11 +142,34 @@ async function phoenixMarkets(): Promise<TradeMarket[]> {
 }
 export interface TradeMarketsPayload { time: number; venues: typeof TRADE_VENUES; markets: TradeMarket[]; down: TradeVenue[] }
 export async function tradeMarkets(): Promise<TradeMarketsPayload> {
-  const [jup, gmx, phoenix] = await Promise.all([within("jupiter", jupMarkets(), 6000, [] as TradeMarket[]), within("gmx", gmxMarkets() as Promise<TradeMarket[]>, 12_000, [] as TradeMarket[]), phoenixMarkets()]);
+  const [jup, jupD, gmx, phoenix] = await Promise.all([
+    within("jupiter", jupMarkets(), 6000, [] as TradeMarket[]),
+    within("jupiter-depth", jupDepths(), 6000, [] as Awaited<ReturnType<typeof jupDepths>>),
+    within("gmx", gmxMarkets(), 12_000, [] as Awaited<ReturnType<typeof gmxMarkets>>),
+    phoenixMarkets(),
+  ]);
+  const jupDepthById = new Map(jupD.map((d) => [d.mint, d]));
   const down: TradeVenue[] = [];
   if (!jup.some((m) => m.price != null)) down.push("jupiter");
   if (!gmx.length) down.push("gmx");
-  return { time: Date.now(), venues: TRADE_VENUES, markets: [...phoenix, ...jup.filter((m) => m.price != null), ...gmx.map((m) => ({ venue: m.venue, id: m.id, symbol: canon(m.symbol), name: m.name, price: m.price, maxLeverage: m.maxLeverage, minCollateralUsd: m.minCollateralUsd, pay: m.pay, chartMint: m.chartMint ?? null, fundingYear: m.fundingYear ?? null, oiUsd: m.oiUsd ?? null }))], down };
+  return {
+    time: Date.now(),
+    venues: TRADE_VENUES,
+    markets: [
+      ...phoenix,
+      ...jup.filter((m) => m.price != null).map((m) => {
+        const d = jupDepthById.get(m.id);
+        return d ? { ...m, longAvailableUsd: d.longAvailableUsd, shortAvailableUsd: d.shortAvailableUsd } : m;
+      }),
+      ...gmx.map((m) => ({
+        venue: m.venue, id: m.id, symbol: canon(m.symbol), name: m.name, price: m.price,
+        maxLeverage: m.maxLeverage, minCollateralUsd: m.minCollateralUsd, pay: m.pay,
+        chartMint: m.chartMint ?? null, fundingYear: m.fundingYear ?? null, oiUsd: m.oiUsd ?? null,
+        longAvailableUsd: m.longAvailableUsd, shortAvailableUsd: m.shortAvailableUsd,
+      })),
+    ],
+    down,
+  };
 }
 
 export async function openOn(r: OpenRequest): Promise<Built> {
@@ -154,8 +177,31 @@ export async function openOn(r: OpenRequest): Promise<Built> {
   const list = r.venue === "jupiter" ? await jupMarkets() : await gmxMarkets();
   const m = list.find((x) => x.id === r.market) || null;
   const sol = r.pay === "SOL" ? (list.find((x) => x.symbol === "SOL")?.price ?? (await jupMarkets().catch(() => [])).find((x) => x.symbol === "SOL")?.price ?? null) : 1;
-  const bad = refuseOpen(r, m, sol != null ? r.amount * sol : null);
+  const collateralUsd = sol != null ? r.amount * sol : null;
+  const bad = refuseOpen(r, m, collateralUsd);
   if (bad) throw new Error(bad);
+  if (m && collateralUsd != null && collateralUsd > 0) {
+    const notionalUsd = collateralUsd * r.leverage;
+    let availUsd: number | null = null;
+    if (r.venue === "gmx") {
+      const gm = m as Awaited<ReturnType<typeof gmxMarkets>>[number];
+      availUsd = r.side === "long" ? gm.longAvailableUsd : gm.shortAvailableUsd;
+    } else if (r.venue === "jupiter") {
+      const jd = (await jupDepths().catch(() => [])).find((x) => x.mint === r.market);
+      if (jd) availUsd = r.side === "long" ? jd.longAvailableUsd : jd.shortAvailableUsd;
+    }
+    if (availUsd != null && Number.isFinite(availUsd)) {
+      const maxTake = Math.max(0, availUsd * 0.92);
+      if (notionalUsd > maxTake + 0.01) {
+        const label = r.venue === "gmx" ? "GMX" : "Jupiter";
+        throw new Error(
+          maxTake < 1
+            ? `${m.symbol} on ${label} has no ${r.side} liquidity available right now.`
+            : `${m.symbol} on ${label} can take up to $${Math.floor(maxTake).toLocaleString("en-US")} ${r.side} right now (order is $${Math.round(notionalUsd).toLocaleString("en-US")}).`,
+        );
+      }
+    }
+  }
   return r.venue === "jupiter" ? jupOpen(r) : gmxOpen(r);
 }
 export async function closeOn(r: CloseRequest): Promise<Built> {
