@@ -4,6 +4,16 @@
   20261129100101 (phone loading on top of canonical `7db8950`). Not live: `7e5ddd4` builder-paid registration. Before:
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
+- Merged main `4b6e6a1` (30 Nov 2026), which carries everytick-bot's `d2ff2f4`, live since release 20261129102158:
+  the relay's sponsor opens the account and the wallet repays it in USDC inside its first deposit
+  (`trySponsoredRegister`, relay/rentsponsor.mjs; only with enough USDC in the wallet, once a wallet, RENT_SPONSOR_DAILY
+  20 a day). Order in `register` now: account there → the colleague's sponsor → our one-off payer key (when the page
+  sends `payer`, i.e. every non-embedded wallet) → the wallet signs as before (embedded wallets only). Our
+  off-by-default `registerSponsored` (REGISTER_SPONSOR_DAILY) is removed as superseded; `sponsoredRegisterSafe` stays
+  (payerRegisterSafe uses it). submit-account uses their `submitRegister(authority, signed, payer || authority)`.
+  Why both: on the owner's live try (30 Nov 2026, Phantom, Spot → Margin 20.09 USDC) the sponsor path did not apply
+  and the old path failed again ("unexpected_register_trader_instruction … added Lighthouse ×5"); which sponsor
+  condition failed is not logged for most of them (sponsor key, its balance ≥ 0.09 SOL, its USDC account, ledger).
 - Opening the Phoenix account with the trader's own SOL (owner, 30 Nov 2026: "users paying it themselves is the norm;
   make it easy for first-time users"; scope chosen: the card and the opening both). Not deployed. Why a one-off key:
   Phantom adds Lighthouse instructions to whatever the wallet signs and Phoenix refuses such a registration. Checked

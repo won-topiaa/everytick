@@ -3,7 +3,8 @@
 // throwaway key connects; the relay (/api/tx), the sender (/api/send) and the account read are answered here. Checked:
 // the card shows for a wallet with no account (desk and phone), says the cost, opens through "fund-payer" (the wallet
 // signs one transfer to the one-off key) and the registration that key signs (not the wallet), then says it is open
-// and goes away; "Later" hides it for the visit; a wallet without SOL or USDC is told to add SOL.
+// and goes away; the relay's sponsor opening it asks nothing of the wallet; "Later" hides it for the visit; a wallet
+// without SOL or USDC is told to add some.
 // Usage: node --experimental-strip-types scripts/check-open-account.mjs http://127.0.0.1:PORT OUTPUT_DIR
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
@@ -24,7 +25,7 @@ const b64 = (u8) => Buffer.from(u8).toString("base64");
 const hash = () => Keypair.generate().publicKey.toBase58();
 
 const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch();
-async function run({ width = 1280, height = 800, touch = false, holdings }) {
+async function run({ width = 1280, height = 800, touch = false, holdings, sponsor = false }) {
   const wallet = Keypair.generate(), owner = wallet.publicKey.toBase58();
   const st = { exists: false, funded: false, payer: null, kinds: [], registerSignedByPayer: false, walletSignedRegistration: false, sends: [] };
   const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch, deviceScaleFactor: 2, serviceWorkers: "block" });
@@ -92,6 +93,8 @@ async function run({ width = 1280, height = 800, touch = false, holdings }) {
         assert.ok(typeof body.payer === "string" && body.payer !== owner, "a wallet of its own opens through a one-off key");
         st.payer = body.payer;
         if (st.exists) return route.fulfill({ json: { ok: true, already: true, confirmed: true } });
+        // the relay's sponsor opened it (the wallet holds USDC to pay it back from the first deposit)
+        if (sponsor) { st.exists = true; return route.fulfill({ json: { ok: true, already: true, confirmed: true, sponsored: true, rentRepayUsdc: 1.96 } }); }
         if (!st.funded) {
           const tx = new Transaction({ feePayer: wallet.publicKey, recentBlockhash: hash() });
           tx.add(SystemProgram.transfer({ fromPubkey: wallet.publicKey, toPubkey: new PublicKey(body.payer), lamports: 27_929_040 }));
@@ -175,11 +178,23 @@ try {
     assert.deepEqual(errors, []);
     await context.close();
   }
-  // 3. a wallet with neither SOL nor USDC: told to add SOL; the button waits
+  // 3. the relay's sponsor opens it: nothing to approve, the wallet sends nothing
+  {
+    const { context, page, errors, st } = await run({ holdings: { sol: 0.001, solUsd: 0.14, rows: [{ mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", amount: 25, usd: 25 }] }, sponsor: true });
+    await card(page).waitFor();
+    assert.ok(await card(page).getByRole("button", { name: "Open account" }).isEnabled(), "USDC is enough to start");
+    await card(page).getByRole("button", { name: "Open account" }).click();
+    await page.locator("aside.os-open.done").waitFor();
+    assert.equal(st.funded, false, "no transfer asked of the wallet");
+    assert.deepEqual(st.sends, [], "nothing sent from the page");
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+  // 4. a wallet with neither SOL nor USDC: told to add SOL; the button waits
   {
     const { context, page, errors } = await run({ holdings: { sol: 0.001, solUsd: 0.14, rows: [] } });
     await card(page).waitFor();
-    assert.match(await card(page).innerText(), /Add about 0\.029 SOL/);
+    assert.match(await card(page).innerText(), /Add about 0\.029 SOL or a few dollars of USDC/);
     assert.ok(await card(page).getByRole("button", { name: "Open account" }).isDisabled());
     await page.screenshot({ path: path.join(out, "open-no-sol.png") });
     assert.deepEqual(errors, []);
