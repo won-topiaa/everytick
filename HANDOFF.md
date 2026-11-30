@@ -7,6 +7,15 @@
   20261129100101 (phone loading on top of canonical `7db8950`). Not live: `7e5ddd4` builder-paid registration. Before:
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
+- Indicator pane zoom (owner, 1 Dec 2026: "RSI too, zoom in and out by scrolling"; asked which, chose the vertical
+  scale). Not live yet. `panedrenderer.js`: a vertical wheel over an indicator pane (plot or its axis) scales that
+  pane around the value under the pointer (`model/panezoom.ts`, same rate as the price axis, `priceWheelScale`; span
+  kept between 1/40 and 10x the fitted span); a double click on a scaled pane fits it again (on a fitted pane the
+  double click is the chart's own). Scaled panes write their range's ends on the axis. Kept: horizontal wheel pans,
+  ctrl/pinch zooms time, the price plot's wheel zooms time. Changed: with more panes than fit, the wheel over a pane
+  used to scroll the list; the list now scrolls by its thin bar at the right (or a compared market's pane). Before,
+  the wheel over the RSI's axis scaled the price axis. Checked on screen (scratch probe2: RSI scaled, time and price
+  axes untouched, axis wheel scales RSI, double click fits, price plot wheel still zooms time).
 - RSI 30/70 (owner, 30 Nov 2026: "show 30 and 70 on RSI as dashed lines"). Live 30 Nov 2026 (09386cc, release
   20261130145444; deploy16 scratch copy; live chunk 3395-a35dae99d6df00c2.js carries it). The levels were already
   drawn, in the grid's colour (`#14161B` on night's black), so nobody saw them. `panedrenderer.js` `studyPane` now draws
