@@ -1,9 +1,14 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `9f485fc`, release
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `26df8a6`, release
+  20261130025818 (30 Nov 2026: the open-account card + payer-key opening, merged with main `4b6e6a1`). Before: `9f485fc`, release
   20261129100101 (phone loading on top of canonical `7db8950`). Not live: `7e5ddd4` builder-paid registration. Before:
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
+- 30 Nov 2026: `et-git.sh push` was run as if it pushed the work branch; it writes the canonical main (deploy
+  source). 26df8a6 sat on canonical as PENDING_DEPLOY (live untouched, 4b6e6a1 both); the owner chose to deploy it
+  then (guarded deploy, scratch copy deploy14): live 26df8a6 / release 20261130025818 on both regions, services and
+  public pages fine, the card's chunk served live. Routine pushes: `git push origin <branch>` only.
 - Merged main `4b6e6a1` (30 Nov 2026), which carries everytick-bot's `d2ff2f4`, live since release 20261129102158:
   the relay's sponsor opens the account and the wallet repays it in USDC inside its first deposit
   (`trySponsoredRegister`, relay/rentsponsor.mjs; only with enough USDC in the wallet, once a wallet, RENT_SPONSOR_DAILY
