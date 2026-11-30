@@ -5,6 +5,17 @@
   20261129100101 (phone loading on top of canonical `7db8950`). Not live: `7e5ddd4` builder-paid registration. Before:
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
+- My position on the chart (owner, 30 Nov 2026: "like Binance, show my position and its return on the chart, on
+  and off from the chart"). Not deployed. The entry line reads "Long 0.003 · +$1.76 (+19.86%)" (size, profit, return
+  on margin: `pnlPct`, as the Positions block counts it); a position the router placed on another venue now has its
+  own lines too ("Short $178.29 · GMX-Solana · −$0.15 (−0.84%)", its liquidation estimate, and the TP/SL this page
+  watches for it, drawn, not draggable). features/perps/model/positionline.ts (+test), features/perps/venuepositions.ts
+  (one 15 s read of /api/worker/venues/positions per wallet for every chart, again 1.5 s after the trader acts),
+  useMyLines. Switch: layer "mine" = "My position", first chip of the board's perps chart (Layers on a narrow chart),
+  on unless turned off, kept in localStorage `et-chart-my-position`; it hides the position's lines, not orders. Other
+  charts (tokens, stocks, lens, options, the old terminal) carry the layer key, off, with no chip.
+  scripts/check-chart-position.mjs (fixtures: Phoenix long + GMX short, both labels, off/on, kept over a reload,
+  Layers at 760 px) passed locally.
 - 30 Nov 2026: `et-git.sh push` was run as if it pushed the work branch; it writes the canonical main (deploy
   source). 26df8a6 sat on canonical as PENDING_DEPLOY (live untouched, 4b6e6a1 both); the owner chose to deploy it
   then (guarded deploy, scratch copy deploy14): live 26df8a6 / release 20261130025818 on both regions, services and
