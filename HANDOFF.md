@@ -1,12 +1,14 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `45570e7`, release
-  20261130133600 (30 Nov 2026: my position on the chart, merged with everytick-bot's `98736a5`). Before: `26df8a6`,
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `09386cc`, release
+  20261130145444 (30 Nov 2026: RSI 30/70 dashed lines that can be seen; canonical had not moved). Before: `45570e7`, release
+  20261130133600 (my position on the chart, merged with everytick-bot's `98736a5`). Before: `26df8a6`,
   release 20261130025818 (the open-account card + payer-key opening, merged with main `4b6e6a1`). Before: `9f485fc`, release
   20261129100101 (phone loading on top of canonical `7db8950`). Not live: `7e5ddd4` builder-paid registration. Before:
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
-- RSI 30/70 (owner, 30 Nov 2026: "show 30 and 70 on RSI as dashed lines"). Not live yet. The levels were already
+- RSI 30/70 (owner, 30 Nov 2026: "show 30 and 70 on RSI as dashed lines"). Live 30 Nov 2026 (09386cc, release
+  20261130145444; deploy16 scratch copy; live chunk 3395-a35dae99d6df00c2.js carries it). The levels were already
   drawn, in the grid's colour (`#14161B` on night's black), so nobody saw them. `panedrenderer.js` `studyPane` now draws
   every study's levels (RSI 30/70, Stoch/MFI 20/80, MACD 0, CCI ±100 …) dashed `[4,4]` in `axisText` at 50% alpha;
   checked on screen in night and day.
