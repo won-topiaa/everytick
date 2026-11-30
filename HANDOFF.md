@@ -6,6 +6,10 @@
   20261129100101 (phone loading on top of canonical `7db8950`). Not live: `7e5ddd4` builder-paid registration. Before:
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
+- RSI 30/70 (owner, 30 Nov 2026: "show 30 and 70 on RSI as dashed lines"). Not live yet. The levels were already
+  drawn, in the grid's colour (`#14161B` on night's black), so nobody saw them. `panedrenderer.js` `studyPane` now draws
+  every study's levels (RSI 30/70, Stoch/MFI 20/80, MACD 0, CCI ±100 …) dashed `[4,4]` in `axisText` at 50% alpha;
+  checked on screen in night and day.
 - My position on the chart (owner, 30 Nov 2026: "like Binance, show my position and its return on the chart, on
   and off from the chart"). Live 30 Nov 2026 (45570e7, release 20261130133600; deploy15 scratch copy). The entry line reads "Long 0.003 · +$1.76 (+19.86%)" (size, profit, return
   on margin: `pnlPct`, as the Positions block counts it); a position the router placed on another venue now has its
