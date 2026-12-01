@@ -22,6 +22,10 @@
   now takes any number of points (`pointCount` from PATTERNS) and tells the hint which point is next ("Click the head
   (3 of 5)"). Drawing alerts do not cover patterns (the Alert button explains). Tests `lib/chart/patterns.test.ts`;
   checked on screen (scratch patterns.mjs: all eight drawn from the rail, names, hints, targets).
+  Triangle points may come in any order (owner, 1 Dec 2026: drawing the upper side and then the lower one gave two
+  crossed lines read as a broadening formation): `triangleSides` pairs the four points into the two lines that do not
+  cross over the pattern's time; the hint now asks for the upper side's start and end, then the lower side's.
+  Targets pinned to the top edge sit 44 px down, below the selected drawing's toolbar.
 - Parallel channel width (owner, 1 Dec 2026: "after drawing a parallel channel, let me widen or narrow it myself").
   Live 1 Dec 2026 KST (01d7a62, release 20261130152853; deploy17 scratch copy; live chunk 3432-d5700f6fec41dd30.js). A selected channel now has six handles like TradingView's: the base line's ends (points 0, 1, as
   before: the far side keeps its width), the far line's ends and middle (handle 2: the far line passes through the
