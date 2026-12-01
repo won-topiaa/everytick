@@ -360,6 +360,18 @@
   price-axis drag gear `b29612c`) are complete and live; the first two's notes and checks are in this file at
   `83ddbb4`.
 
+## On hold: LST/SOL yield looping (owner, 2 Dec 2026: checked against "solana_yield_looping_architecture_spec.md", then "hold")
+
+- Already there (features/earn/server/flashmultiply.ts, jupmultiply.ts, savemultiply.ts, AtomicMultiplyPanel): the
+  one-transaction loop (Kamino flash borrow → Jupiter swap → deposit / borrow on Kamino, Jupiter Lend or Save → flash
+  repay, v0 + lookup tables), its one-transaction unwind, simulation before signing, our fee, Net Carry APY, max safe
+  leverage and the liquidation price. LSTs (JitoSOL, JupSOL, mSOL, INF) are bought with USDC debt: directional.
+- Missing for the spec: LST collateral with SOL debt (the carry trade), eMode (safe LTV is capped at 85% × 0.92,
+  about 5×), the LST staking APY (Sanctum / Jito) in the net APY, the depeg liquidation buffer, break-even days,
+  guardrails (red on negative carry, 5–8× default), a keeper (utilization alerts, auto-deleverage: needs a delegated
+  authority design), a simulate endpoint.
+- Suggested order when resumed: step 1 the SOL-debt loop with its figures; the keeper after.
+
 ## Planned, not built: orders from a drawn line (owner, 28 Nov 2026: plan A, "write it down, don't add it yet")
 
 - Ask: when price touches a trend line the owner drew, open a long or short, with settings such as R:R and SL/TP.
