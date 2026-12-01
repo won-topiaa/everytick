@@ -10,6 +10,22 @@
   20261129100101 (phone loading on top of canonical `7db8950`). Not live: `7e5ddd4` builder-paid registration. Before:
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
+- Portfolio: everytick profit, step 1 of 3 (owner, 1 Dec 2026: "cumulative and today's return at a glance";
+  "today as on Binance (00:00 UTC); only trades made through everytick count"; chose step by step). Not live yet.
+  Under Net Account Equity: "Today's PnL (UTC)" and "All-time PnL", each in dollars and as a return, with "since <date
+  of the first everytick trade>". `features/portfolio/model/etpnl.ts` (pure, tested) + `useEverytickPnl.ts` (reads
+  `/api/portfolio/routed` = the wallet's Phoenix transactions in `house_routed`, i.e. sent through our send path,
+  then Phoenix's trades-, funding- and collateral-history from the browser, page by page back to the first one, and
+  the 00:00 UTC marks from `/api/live/history`). Phoenix: realised less fees of everytick fills + funding since the
+  first + open positions' unrealised in those markets; today: realised and funding since 00:00 + the positions'
+  change since 00:00 (size and virtual quote at 00:00 from the first fill after it, or size × mark move). Venues
+  (step 1): open GMX / Jupiter positions' unrealised, and its change since 00:00. Return: all-time over Phoenix's
+  largest net deposit + the venue collateral; today over the worth at 00:00 + what was put in since.
+  Next: step 2 swaps, step 3 closed GMX / Jupiter positions. Their everytick transactions are already on record:
+  every swap and venue order carries our fee to the treasury, and the house page reads the treasury's history
+  (features/house/model/house.ts readFee: wallet = signer, kind swap / perps-jupiter / perps-gmx). Closing proceeds on
+  GMX / Jupiter come in a keeper's transaction, so step 3 pairs them by the position account.
+  Checked on screen with fixtures (scratch pf.mjs: today −$0.55 −0.78%, all-time +$1.55 +2.28%, equal to the model).
 - Locks (owner, 1 Dec 2026: colours would not change — the drawings were locked; "let me change colours even when
   locked, and pick which drawings to lock"). Live 1 Dec 2026 (55fa9d5, release 20261201025302). `DrawingBook.edit` (lib/chart/model.js) lets a style-only
   patch (color, width, oneColor) through on a locked drawing; points, text and delete stay locked. The rail's lock

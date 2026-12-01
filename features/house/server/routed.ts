@@ -36,3 +36,13 @@ export function routedFills(): { wallet: string; at: number; notionalUsd: number
       FROM house_routed r JOIN fills f ON f.signature = r.sig AND f.pubkey = r.wallet WHERE f.liquidity = 'taker'`).all() as unknown as { wallet: string; at: number; notionalUsd: number; sig: string }[];
   } catch { return []; }
 }
+
+/**
+ * The Phoenix transactions a wallet sent through us, oldest first: the trades the Portfolio's everytick profit counts
+ * (owner, 1 Dec 2026: "only trades made through everytick count toward the return").
+ */
+export function routedOf(wallet: string, max = 5000): { sig: string; at: number }[] {
+  try {
+    return (table().prepare("SELECT sig, at FROM house_routed WHERE wallet = ? ORDER BY at DESC LIMIT ?").all(wallet, max) as unknown as { sig: string; at: number }[]).reverse();
+  } catch { return []; }
+}
