@@ -1,8 +1,9 @@
 import { PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import { TOKEN_PROGRAM, maxSafeLeverageFor } from "./flashmultiply.ts";
 
-export type LendingPoolVenue = "kamino" | "juplend" | "save";
+export type LendingPoolVenue = "kamino" | "juplend" | "save" | "p0";
 
+export const P0_MARGINFI_PROGRAM = "MFv2hWf31Z9kbCa1snEPYctwafyhdvnV7FZnsebVacA";
 export const JUP_LEND_VAULTS_PROGRAM = "jupr81YtYssSyPt8jbnGuiWon5f6x9TcDEFxYe3Bdzi";
 export const SAVE_LENDING_PROGRAM = "So1endDq2YkqhipRh3WViPa8hdiSpxWy6z3Z6tMCpAo";
 export const SAVE_MAIN_MARKET = "4UpD2fh7xH3VP9QQaXtsS1YY3bxzWhtfpks7FatyKvdY";
@@ -194,6 +195,34 @@ export function jupLendMaxLongLeverage(collateralFactorPct: number): number {
 /** Max safe leverage helper for Save (Solend) reserves (uses loanToValuePct and borrowWeightPct). */
 export function saveMaxLeverage(ltvPct: number, side: "long" | "short", borrowWeightPct = 100): number {
   return maxSafeLeverageFor(ltvPct, side, borrowWeightPct);
+}
+
+/**
+ * Max safe leverage helper for 0.xyz (Project 0 / Marginfi v2) unified cross-margin banks.
+ *  - Long (asset collateral, USDC debt): effective LTV = assetWeightInit / usdcLiabilityWeightInit.
+ *  - Short (USDC collateral, asset debt): (L + 1) * usdcAssetWeightInit * 0.88 >= L * assetLiabilityWeightInit.
+ */
+export function p0MaxLeverage(
+  assetWeightInit: number,
+  liabilityWeightInit: number,
+  side: "long" | "short",
+  usdcAssetWeightInit = 1.0,
+  usdcLiabilityWeightInit = 1.1,
+): number {
+  if (side === "long") {
+    if (!(assetWeightInit >= 0.35) || !(usdcLiabilityWeightInit > 0)) return 0;
+    const rawLtv = Math.min(0.88, assetWeightInit / usdcLiabilityWeightInit);
+    const safeLtv = Math.min(0.84, rawLtv * 0.94);
+    if (safeLtv < 0.25) return 0;
+    const lev = Math.floor((1 / (1 - safeLtv)) * 10) / 10;
+    return lev >= 1.2 ? Math.min(5.0, lev) : 0;
+  }
+  if (!(liabilityWeightInit >= 1.0) || !(usdcAssetWeightInit >= 0.8)) return 0;
+  const effColl = usdcAssetWeightInit * 0.88;
+  const denom = liabilityWeightInit - effColl;
+  if (denom <= 0.05) return 3.5;
+  const lev = Math.floor((effColl / denom) * 10) / 10;
+  return lev >= 1.2 ? Math.min(3.5, lev) : 0;
 }
 
 // ---- Zero-SDK Save (Solend) Main Pool Obligation Decoder & Instruction Builders ----

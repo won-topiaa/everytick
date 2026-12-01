@@ -9,33 +9,32 @@ import { tokenId } from "../../workspace/marketid.ts";
 
 const TRADE_SLOTS = [{ x: 0, y: 0, w: 13, h: 17 }, { x: 13, y: 0, w: 5, h: 17 }, { x: 18, y: 0, w: 6, h: 25 }, { x: 0, y: 17, w: 11, h: 8 }, { x: 11, y: 17, w: 7, h: 8 }];
 
-/** The board a first visit opens on: the perp screen as blocks. Chart, book and ticket on one market, positions and whales under them. */
+/**
+ * The opening board: pure Zero-Perp Solana Money-Block desk.
+ * Full-width 18-col chart + unified 1x Spot / Max x Prime ticket (0% funding, Kamino · JupLend · Save · 0.xyz)
+ * + unified Prime positions & cross-margin hub underneath. Zero orderbook clutter.
+ */
 export function tradeBoard(): Workspace {
   return { ...blank("Trade"), template: "os-trade", widgets: [
-    { id: uid(), kind: "chart", x: 0, y: 0, w: 13, h: 17, link: "a" },
-    { id: uid(), kind: "book", x: 13, y: 0, w: 5, h: 17, link: "a" },
+    { id: uid(), kind: "chart", x: 0, y: 0, w: 18, h: 17, link: "a" },
     { id: uid(), kind: "order", x: 18, y: 0, w: 6, h: 25, link: "a" },
-    { id: uid(), kind: "positions", x: 0, y: 17, w: 11, h: 8, link: null },
-    { id: uid(), kind: "whales", x: 11, y: 17, w: 7, h: 8, link: "a" },
+    { id: uid(), kind: "positions", x: 0, y: 17, w: 18, h: 8, link: null },
   ] };
 }
 
 /**
- * A token's board: the same anatomy as the perp screen (the chart top left, the ticket down the right), with what a
- * token needs under and beside the chart. Every block follows group A, which is on the token; picking another
- * token in any of them moves the whole board. One such board is kept and reused (`tokenBoardIn`).
+ * A token's board: full-width ultra-low-latency TokenChart (1s~1d raw exact ticks + live tape) on the left,
+ * instant Spot swap ticket down the right, real-time local holders (et-holders) and pools directly underneath.
  */
 export function tokenBoard(mint: string, name = "Token"): Workspace {
   const ws = blank(name);
   return { ...ws, template: "os-token", links: { ...ws.links, a: tokenId(mint) }, widgets: [
-    { id: uid(), kind: "chart", x: 0, y: 0, w: 12, h: 17, link: "a" },
-    { id: uid(), kind: "read", x: 12, y: 0, w: 6, h: 8, link: "a" },
-    { id: uid(), kind: "pools", x: 12, y: 8, w: 6, h: 9, link: "a" },
+    { id: uid(), kind: "chart", x: 0, y: 0, w: 18, h: 17, link: "a" },
     { id: uid(), kind: "order", x: 18, y: 0, w: 6, h: 25, link: "a" },
-    { id: uid(), kind: "holders", x: 0, y: 17, w: 12, h: 8, link: "a" },
-    { id: uid(), kind: "about", x: 12, y: 17, w: 6, h: 8, link: "a" },
-    // what people holding it are saying, under the chart (owner, 17 Nov: a board for every token, like a brokerage's)
-    { id: uid(), kind: "talk", x: 0, y: 25, w: 12, h: 13, link: "a" },
+    { id: uid(), kind: "holders", x: 0, y: 17, w: 9, h: 8, link: "a" },
+    { id: uid(), kind: "pools", x: 9, y: 17, w: 9, h: 8, link: "a" },
+    { id: uid(), kind: "about", x: 18, y: 25, w: 6, h: 10, link: "a" },
+    { id: uid(), kind: "talk", x: 0, y: 25, w: 18, h: 10, link: "a" },
   ] };
 }
 
@@ -140,12 +139,12 @@ export function uniqueTabName(name: string, taken: string[]): string {
   }
 }
 export const PLACES: Record<Place, { name: string; hint: string }> = {
-  home: { name: "Home", hint: "Live perpetuals, 24h movers, market breadth, funding rates, and macro calendar." },
-  spot: { name: "Spot", hint: "Explore all Solana tokens and memecoins in one view, with instant swap beside it." },
-  stocks: { name: "Stocks", hint: "Buy tokenized shares and hold them in your wallet, around the clock." },
-  portfolio: { name: "Portfolio", hint: "Unified exchange account: balances, open perpetuals, margin health, earn, and history." },
+  home: { name: "Home", hint: "Live Solana spot & Prime markets, 24h movers, market breadth, and macro calendar." },
+  spot: { name: "Spot", hint: "All Solana DEX tokens and launchpads at slot speed, with instant DFlow execution." },
+  stocks: { name: "Stocks", hint: "Trade tokenized equities 24/7 — 1× spot or 0% funding Prime margin." },
+  portfolio: { name: "Portfolio", hint: "Unified Solana account: spot balances, Prime cross-margin positions, earn, and history." },
   agent: { name: "Agent", hint: "Study a chart with Scout, revisit research, and open your wallet agent." },
-  earn: { name: "Earn", hint: "Lend what is idle or borrow against it." },
+  earn: { name: "Earn", hint: "Lend what is idle or borrow against unified cross-margin collateral." },
   news: { name: "News", hint: "The day's stories from every publisher, by subject; a market in a headline opens it." },
   predict: { name: "Predict", hint: "Polymarket and Kalshi events, bought in USDC from your wallet." },
   points: { name: "Points", hint: "What your trading has earned, your rank and your referral link." },
