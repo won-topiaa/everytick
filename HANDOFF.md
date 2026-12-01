@@ -22,9 +22,13 @@
   now takes any number of points (`pointCount` from PATTERNS) and tells the hint which point is next ("Click the head
   (3 of 5)"). Drawing alerts do not cover patterns (the Alert button explains). Tests `lib/chart/patterns.test.ts`;
   checked on screen (scratch patterns.mjs: all eight drawn from the rail, names, hints, targets).
-  Triangle points may come in any order (owner, 1 Dec 2026: drawing the upper side and then the lower one gave two
-  crossed lines read as a broadening formation): `triangleSides` pairs the four points into the two lines that do not
-  cross over the pattern's time; the hint now asks for the upper side's start and end, then the lower side's.
+  The triangle is drawn by its three corners, in any order (owner, 1 Dec 2026, screen recording: drawn by four
+  points, the shape jumped about — crossed lines, "Broadening formation", huge targets — while the last point was
+  moved; the owner drew it by its corners, low, apex, high). `triangleKind`: the latest corner is the apex and the
+  other two the base, unless the two later corners are within a sixth of the first gap in time (then it opens to the
+  right: broadening). Height across the base; a triangle's or wedge's targets from the apex, a broadening one's from
+  its wide end. The preview stays a triangle while the third corner travels (checked frame by frame, scratch tri3.mjs).
+  Old four-point triangles in storage are dropped on load (DrawingBook skips invalid drawings).
   Targets pinned to the top edge sit 44 px down, below the selected drawing's toolbar.
 - Parallel channel width (owner, 1 Dec 2026: "after drawing a parallel channel, let me widen or narrow it myself").
   Live 1 Dec 2026 KST (01d7a62, release 20261130152853; deploy17 scratch copy; live chunk 3432-d5700f6fec41dd30.js). A selected channel now has six handles like TradingView's: the base line's ends (points 0, 1, as
