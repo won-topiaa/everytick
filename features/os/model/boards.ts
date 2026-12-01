@@ -73,17 +73,18 @@ export function tokenBoardIn(boards: { id: string; template?: string | null }[],
  * other board, and theirs to change from then on. One board a place is kept and reused (`placeBoardIn`).
  */
 export type Place = "home" | "spot" | "stocks" | "portfolio" | "earn" | "predict" | "points" | "news" | "agent";
-export type CoreDesk = "home" | "perps" | "predict" | "portfolio";
-export const CORE_DESKS: readonly CoreDesk[] = ["home", "perps", "predict", "portfolio"] as const;
+export type CoreDesk = "home" | "perps" | "predict" | "earn" | "portfolio";
+export const CORE_DESKS: readonly CoreDesk[] = ["home", "perps", "predict", "earn", "portfolio"] as const;
 
 export function isCoreDesk(v: unknown): v is CoreDesk {
-  return v === "home" || v === "perps" || v === "predict" || v === "portfolio";
+  return v === "home" || v === "perps" || v === "predict" || v === "earn" || v === "portfolio";
 }
 
 export function coreDeskOfTemplate(template?: string | null): CoreDesk | null {
   if (template === "os-trade") return "perps";
   if (template === "os-home") return "home";
   if (template === "os-predict") return "predict";
+  if (template === "os-earn") return "earn";
   if (template === "os-portfolio") return "portfolio";
   return null;
 }
@@ -92,7 +93,7 @@ export function buildCoreDesk(desk: CoreDesk): Workspace {
   return desk === "perps" ? tradeBoard() : placeBoard(desk);
 }
 
-const DEFAULT_AUTO_NAMES = new Set(["Trade", "Home", "Predict", "Portfolio", "Spot", "Stocks", "Earn", "News", "Points", "Token", "Agent"]);
+const DEFAULT_AUTO_NAMES = new Set(["Trade", "Home", "Predict", "Lego", "Portfolio", "Spot", "Stocks", "Earn", "News", "Points", "Token", "Agent"]);
 
 /**
  * Splits legacy `os-boards` into the 4 persistent core desks (`Home`, `Perps`, `Predict`, `Portfolio`) and genuinely
@@ -144,7 +145,7 @@ export const PLACES: Record<Place, { name: string; hint: string }> = {
   stocks: { name: "Stocks", hint: "Trade tokenized equities 24/7 — 1× spot or 0% funding Prime margin." },
   portfolio: { name: "Portfolio", hint: "Unified Solana account: spot balances, Prime cross-margin positions, earn, and history." },
   agent: { name: "Agent", hint: "Study a chart with Scout, revisit research, and open your wallet agent." },
-  earn: { name: "Earn", hint: "Lend what is idle or borrow against unified cross-margin collateral." },
+  earn: { name: "Lego", hint: "Build, inspect, and 1-click execute Solana Money-Lego recipes across Spot, xStocks, 0.xyz, and Predictions." },
   news: { name: "News", hint: "The day's stories from every publisher, by subject; a market in a headline opens it." },
   predict: { name: "Predict", hint: "Polymarket and Kalshi events, bought in USDC from your wallet." },
   points: { name: "Points", hint: "What your trading has earned, your rank and your referral link." },
@@ -155,9 +156,9 @@ export function placeBoard(place: Place): Workspace {
   const from = (id: string) => TEMPLATES.find((t) => t.id === id)!.build();
   const base = place === "stocks" ? from("stocks") : blank(PLACES[place].name);
   const widgets: Workspace["widgets"] = place === "home" ? [
-    { id: uid(), kind: "markets", x: 0, y: 0, w: 24, h: 24, link: null },
-    { id: uid(), kind: "funding", x: 0, y: 24, w: 12, h: 10, link: null },
-    { id: uid(), kind: "releases", x: 12, y: 24, w: 12, h: 10, link: null },
+    { id: uid(), kind: "tokens", x: 0, y: 0, w: 16, h: 24, link: null, props: { column: "all" } },
+    { id: uid(), kind: "stocks", x: 16, y: 0, w: 8, h: 14, link: null },
+    { id: uid(), kind: "releases", x: 16, y: 14, w: 8, h: 10, link: null },
   ] : place === "stocks" ? [
     // bought like a share: the company's chart, the share's ticket beside it, the list of companies with a share;
     // its news and earnings under the chart. No perp block (owner, 16 Nov).
@@ -167,13 +168,13 @@ export function placeBoard(place: Place): Workspace {
     { id: uid(), kind: "news", x: 0, y: 14, w: 9, h: 10, link: "a" },
     { id: uid(), kind: "company", x: 9, y: 14, w: 9, h: 10, link: "a" },
   ] : place === "portfolio" ? [
-    { id: uid(), kind: "summary", x: 0, y: 0, w: 24, h: 24, link: null },
-    { id: uid(), kind: "positions", x: 0, y: 24, w: 16, h: 10, link: null },
-    { id: uid(), kind: "alerts", x: 16, y: 24, w: 8, h: 10, link: "a" },
+    { id: uid(), kind: "summary", x: 0, y: 0, w: 24, h: 20, link: null },
+    { id: uid(), kind: "habits", x: 0, y: 20, w: 12, h: 14, link: null },
+    { id: uid(), kind: "positions", x: 12, y: 20, w: 12, h: 14, link: null },
   ] : place === "earn" ? [
-    { id: uid(), kind: "earn", x: 0, y: 0, w: 16, h: 22, link: null },
-    { id: uid(), kind: "summary", x: 16, y: 0, w: 8, h: 22, link: null },
-    { id: uid(), kind: "lpyields", x: 0, y: 22, w: 24, h: 20, link: null },
+    { id: uid(), kind: "lego", x: 0, y: 0, w: 16, h: 24, link: null },
+    { id: uid(), kind: "earn", x: 16, y: 0, w: 8, h: 24, link: null },
+    { id: uid(), kind: "lpyields", x: 0, y: 24, w: 24, h: 16, link: null },
   ] : place === "news" ? [
     { id: uid(), kind: "newsfront", x: 0, y: 0, w: 17, h: 28, link: null },
     { id: uid(), kind: "releases", x: 17, y: 0, w: 7, h: 14, link: null },

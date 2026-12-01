@@ -196,6 +196,7 @@ test("legacy auto-spawned place boards migrate cleanly into core desks while kee
   assert.equal(migrated.desks.perps?.links.a, "SOL");
   assert.equal(migrated.desks.home?.id, home.id);
   assert.equal(migrated.desks.predict?.id, predict2.id);
+  assert.equal(migrated.desks.earn?.id, earnAuto.id);
   assert.equal(migrated.desks.portfolio, undefined);
   assert.deepEqual(migrated.userTabs.map((w) => w.name), ["HYPE Scalp", "Untitled"]);
 

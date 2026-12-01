@@ -79,27 +79,37 @@ test("Spot upgrades the original 3-column factory layout into the unified explor
   assert.equal(decodeShare(btoa(JSON.stringify(ws)))?.widgets.length, 5);
 });
 
-test("Home and Portfolio upgrade unedited factory layouts into full-width CEX desks while preserving custom boards", () => {
+test("Home, Trade, and Portfolio auto-heal legacy perp layouts into clean Zero-Perp CEX desks", () => {
   const home = {
     ...board([
-      { kind: "movers", x: 0, y: 0, w: 7, h: 13 },
-      { kind: "tokens", x: 7, y: 0, w: 7, h: 13, props: { column: "fresh" } },
-      { kind: "chart", x: 14, y: 0, w: 10, h: 13, link: "a" },
-      { kind: "signals", x: 0, y: 13, w: 7, h: 11, link: "a" },
-      { kind: "whales", x: 7, y: 13, w: 7, h: 11, link: "a" },
-      { kind: "releases", x: 14, y: 13, w: 6, h: 11 },
-      { kind: "news", x: 20, y: 13, w: 4, h: 11, link: "a" },
+      { kind: "markets", x: 0, y: 0, w: 24, h: 24 },
+      { kind: "funding", x: 0, y: 24, w: 12, h: 10 },
+      { kind: "releases", x: 12, y: 24, w: 12, h: 10 },
     ]),
     template: "os-home",
   };
   const hUp = decodeShare(btoa(JSON.stringify(home)));
   assert.deepEqual(hUp?.widgets.map(({ kind, x, y, w, h }) => [kind, x, y, w, h]), [
-    ["markets", 0, 0, 24, 24],
-    ["funding", 0, 24, 12, 10],
-    ["releases", 12, 24, 12, 10],
+    ["tokens", 0, 0, 16, 24],
+    ["stocks", 16, 0, 8, 14],
+    ["releases", 16, 14, 8, 10],
   ]);
-  home.widgets[0].w = 8;
-  assert.equal(decodeShare(btoa(JSON.stringify(home)))?.widgets.length, 7);
+
+  const tradeOld = {
+    ...board([
+      { kind: "chart", x: 0, y: 0, w: 13, h: 17, link: "a" },
+      { kind: "book", x: 13, y: 0, w: 5, h: 17, link: "a" },
+      { kind: "order", x: 18, y: 0, w: 6, h: 25, link: "a" },
+      { kind: "positions", x: 0, y: 17, w: 18, h: 8, link: null },
+    ]),
+    template: "os-trade",
+  };
+  const tUp = decodeShare(btoa(JSON.stringify(tradeOld)));
+  assert.deepEqual(tUp?.widgets.map(({ kind, x, y, w, h }) => [kind, x, y, w, h]), [
+    ["chart", 0, 0, 18, 17],
+    ["order", 18, 0, 6, 25],
+    ["positions", 0, 17, 18, 8],
+  ]);
 
   const pf = {
     ...board([
@@ -119,5 +129,5 @@ test("Home and Portfolio upgrade unedited factory layouts into full-width CEX de
     ["alerts", 16, 24, 8, 10],
   ]);
   pf.widgets[0].w = 12;
-  assert.equal(decodeShare(btoa(JSON.stringify(pf)))?.widgets.length, 5);
+  assert.equal(decodeShare(btoa(JSON.stringify(pf)))?.widgets.length, 4);
 });

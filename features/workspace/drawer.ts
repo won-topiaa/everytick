@@ -5,19 +5,20 @@
 import { WIDGETS, type WidgetKind } from "./model.ts";
 
 export const GROUPS: { id: string; title: string; kinds: WidgetKind[] }[] = [
-  { id: "perps", title: "Perps", kinds: ["chart", "book", "order", "positions", "funding", "movers", "markets", "alerts", "maker"] },
-  { id: "flow", title: "Flow", kinds: ["signals", "traders", "whales", "liq", "options", "optboard", "news", "newsfront", "wallet", "predict", "talk"] },
+  { id: "trade", title: "Trade", kinds: ["chart", "order", "positions", "movers", "alerts"] },
+  { id: "flow", title: "Predict & Flow", kinds: ["predict", "signals", "news", "newsfront", "wallet", "talk"] },
   { id: "tokens", title: "Tokens", kinds: ["tokens", "liquidity", "token", "swap", "risk", "activity", "trades", "about", "holders", "pools", "lp"] },
   { id: "research", title: "Research", kinds: ["stocks", "compare", "tokenomics", "company", "releases"] },
-  { id: "yours", title: "Yours", kinds: ["plan", "summary", "earn", "lpyields", "points", "referral", "note"] },
+  { id: "yours", title: "Lego & Yours", kinds: ["lego", "habits", "plan", "summary", "earn", "lpyields", "points", "referral", "note"] },
 ];
 
 /** Other words for a block, the ones its title and line do not hold (English and Korean). */
 const ALSO: Partial<Record<WidgetKind, string>> = {
   chart: "candles price graph tradingview 차트 캔들",
-  book: "orderbook depth bids asks tape trades 호가 오더북 체결",
-  order: "trade buy sell long short leverage perp 주문 롱 숏 레버리지",
-  positions: "pnl profit open perps portfolio 포지션 손익",
+  order: "trade buy sell long short leverage spot prime 주문 롱 숏 레버리지",
+  positions: "pnl profit open prime cross margin portfolio 포지션 손익 담보",
+  lego: "money lego recipe compose strategy 0.xyz yield hedge 머니레고 전략 레시피",
+  habits: "spend own roundup coffee habits savings consumer 소비 습관 적립 라운드업",
   funding: "rate carry apr 펀딩 펀비",
   movers: "gainers losers top change 급등 급락 상승 하락",
   stocks: "equities shares companies sectors earnings xstocks pre-ipo 주식 종목 실적",
