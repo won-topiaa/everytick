@@ -1,8 +1,9 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `edcb6b0`, release
-  20261201021744 (1 Dec 2026 KST: chart patterns in the rail with 1:0.5 / 1:1 targets, triangle by three corners;
-  canonical had not moved; deploy18 scratch copy; live chunk 1125-970f558d08a61716.js). Before: `01d7a62`, release
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `55fa9d5`, release
+  20261201025302 (1 Dec 2026 KST: locked drawings take colour/width; lock menu per drawing; canonical had not moved;
+  deploy19 scratch copy; live chunks app/os/page-5c0b854647b44fa3.js, 1125-ccb127b6b7fb615d.js). Before: `edcb6b0`,
+  release 20261201021744 (chart patterns in the rail with 1:0.5 / 1:1 targets, triangle by three corners). Before: `01d7a62`, release
   20261130152853 (RSI pane wheel zoom + parallel channel width handles). Before: `09386cc`, release 20261130145444 (RSI 30/70 dashed lines that can be seen). Before: `45570e7`, release
   20261130133600 (my position on the chart, merged with everytick-bot's `98736a5`). Before: `26df8a6`,
   release 20261130025818 (the open-account card + payer-key opening, merged with main `4b6e6a1`). Before: `9f485fc`, release
@@ -10,7 +11,7 @@
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
 - Locks (owner, 1 Dec 2026: colours would not change — the drawings were locked; "let me change colours even when
-  locked, and pick which drawings to lock"). Not live yet. `DrawingBook.edit` (lib/chart/model.js) lets a style-only
+  locked, and pick which drawings to lock"). Live 1 Dec 2026 (55fa9d5, release 20261201025302). `DrawingBook.edit` (lib/chart/model.js) lets a style-only
   patch (color, width, oneColor) through on a locked drawing; points, text and delete stay locked. The rail's lock
   button now opens a menu: Lock all / Unlock all, then each drawing (colour dot, name — a pattern by what it reads
   as, "Trend line 2" for repeats — its first price, and a lock toggle); hovering a row selects that drawing on the
