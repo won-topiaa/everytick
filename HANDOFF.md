@@ -1,7 +1,10 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `d9bf897`, release
-  20261201120956 (1 Dec 2026 KST: Portfolio today (UTC) / all-time everytick PnL, step 1; canonical had not moved;
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `341d1c5`, release
+  20261201145149 (1 Dec 2026 KST: pattern alerts / target ratios drop-down / axis tags / Fit targets, drawings list,
+  pane resize, touch handles and loupe; canonical had not moved; deploy21 scratch copy; live chunks
+  app/os/page-49cdc75eb9598ccd.js, 1125-859442fc7c4eb967.js). Before: `d9bf897`, release
+  20261201120956 (Portfolio today (UTC) / all-time everytick PnL, step 1; canonical had not moved;
   deploy20 scratch copy; lazy chunk 2579.219c717a12deaff0.js carries the PnL row; /api/portfolio/routed answers).
   Before: `55fa9d5`, release 20261201025302 (locked drawings take colour/width; lock menu per drawing). Before: `edcb6b0`,
   release 20261201021744 (chart patterns in the rail with 1:0.5 / 1:1 targets, triangle by three corners). Before: `01d7a62`, release
@@ -11,7 +14,7 @@
   20261129100101 (phone loading on top of canonical `7db8950`). Not live: `7e5ddd4` builder-paid registration. Before:
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
-- Chart patterns, round 2, and chart usability (owner, 1 Dec 2026: "do bundles 1 and 3"). Not live yet.
+- Chart patterns, round 2, and chart usability (owner, 1 Dec 2026: "do bundles 1 and 3"). Live (341d1c5, 20261201145149).
   - Pattern alerts: the Alert popup of a pattern has "Watch": its break (Neckline / Upper or Lower side / Breakout /
     Range top or bottom / Rim) or a target. Each is an ordinary drawing alert the server already watches: a horizontal
     price or a ray (from the earlier point through the later one, so it never "ends"), `drawingId` = pattern id +
