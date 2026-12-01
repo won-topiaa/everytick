@@ -9,6 +9,14 @@
   20261129100101 (phone loading on top of canonical `7db8950`). Not live: `7e5ddd4` builder-paid registration. Before:
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
+- Locks (owner, 1 Dec 2026: colours would not change — the drawings were locked; "let me change colours even when
+  locked, and pick which drawings to lock"). Not live yet. `DrawingBook.edit` (lib/chart/model.js) lets a style-only
+  patch (color, width, oneColor) through on a locked drawing; points, text and delete stay locked. The rail's lock
+  button now opens a menu: Lock all / Unlock all, then each drawing (colour dot, name — a pattern by what it reads
+  as, "Trend line 2" for repeats — its first price, and a lock toggle); hovering a row selects that drawing on the
+  chart (`engine.selectDrawing`), a click locks or unlocks just it (`engine.lockDrawing`). Test lib/chart/lock.test.ts;
+  checked on screen (scratch lock.mjs: three drawings listed, one locked from the menu, its colour changed, a drag did
+  not move it).
 - Chart patterns in the left rail (owner, 1 Dec 2026: "put the chart patterns many people watch in the left bar:
   triangle, head and shoulders, double bottom ... and show each one's target price, e.g. a triangle's 1:1 and 1:0.5").
   Live 1 Dec 2026 (edcb6b0, release 20261201021744). A local preview of a build with live data: `next start -p 3100`
