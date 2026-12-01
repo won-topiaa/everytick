@@ -11,6 +11,26 @@
   20261129100101 (phone loading on top of canonical `7db8950`). Not live: `7e5ddd4` builder-paid registration. Before:
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
+- Chart patterns, round 2, and chart usability (owner, 1 Dec 2026: "do bundles 1 and 3"). Not live yet.
+  - Pattern alerts: the Alert popup of a pattern has "Watch": its break (Neckline / Upper or Lower side / Breakout /
+    Range top or bottom / Rim) or a target. Each is an ordinary drawing alert the server already watches: a horizontal
+    price or a ray (from the earlier point through the later one, so it never "ends"), `drawingId` = pattern id +
+    ":" + level key, condition cross_up / cross_down by the break's direction, a note "<pattern> · <level>".
+    `lib/chart/patterns.js` `alertLevels` (from `readPattern(...).breaks` + targets).
+  - Target ratios: toolbar pills 1:0.5 / 1:1 / 1:1.618 / 1:2 (`drawing.ratios`, RATIO_CHOICES); "Fit targets" sets
+    the price scale to the pattern and its targets (`engine.showPrices`). Targets in view are tagged on the price
+    axis in the up / down colour (`PanedRenderer.targetTags`, spread apart from the last price's tag).
+  - Drawings list (rail lock button, now "Drawings"): each row renames (click the name), hides (`drawing.hidden`:
+    not drawn, not taken), locks, deletes (`engine.editDrawing` / `deleteDrawing`). name, hidden and ratios may change
+    on a locked drawing (model.js STYLE_KEYS); `book.edit` normalises the patched drawing.
+  - Indicator panes: drag the line above them to set their height (`paneLayout(h, n, subPx)`, kept in localStorage
+    `et-chart-sub-px` for every chart; double click the line to reset). The engine keeps its scene while its key is
+    unchanged, so ChartPane's `relayout` clears `sceneKey` before `invalidate()`.
+  - Touch: handles hit within 18 px and drawn at 6 px on a coarse pointer (renderer `handleRadius` / `knobRadius`);
+    a loupe (2x, 112 px) above the finger while the chart is drawing or a handle is dragged (`loupeOn` from ChartPane),
+    painted right after each annotations / crosshair frame (painted on its own frame it lagged behind the finger).
+  - Checked on screen with fixtures (scratch b1.mjs: ratios, fit, two alerts posted with notes, rename / hide /
+    delete, pane 132 → 219 px; mob.mjs on a 390 px touch screen: loupe while placing, end handle taken 14 px off).
 - Portfolio: everytick profit, step 1 of 3 (owner, 1 Dec 2026: "cumulative and today's return at a glance";
   "today as on Binance (00:00 UTC); only trades made through everytick count"; chose step by step). Live 1 Dec 2026 (d9bf897, release 20261201120956).
   Under Net Account Equity: "Today's PnL (UTC)" and "All-time PnL", each in dollars and as a return, with "since <date
