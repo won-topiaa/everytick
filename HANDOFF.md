@@ -17,7 +17,9 @@
     price or a ray (from the earlier point through the later one, so it never "ends"), `drawingId` = pattern id +
     ":" + level key, condition cross_up / cross_down by the break's direction, a note "<pattern> · <level>".
     `lib/chart/patterns.js` `alertLevels` (from `readPattern(...).breaks` + targets).
-  - Target ratios: toolbar pills 1:0.5 / 1:1 / 1:1.618 / 1:2 (`drawing.ratios`, RATIO_CHOICES); "Fit targets" sets
+  - Target ratios: a "Targets ▾" button on the toolbar drops down 1:0.5 / 1:1 / 1:1.618 / 1:2 to tick (owner: "not
+    in a row, a list that opens below"; `drawing.ratios`, RATIO_CHOICES; closes on a click outside or another
+    selection); "Fit targets" sets
     the price scale to the pattern and its targets (`engine.showPrices`). Targets in view are tagged on the price
     axis in the up / down colour (`PanedRenderer.targetTags`, spread apart from the last price's tag).
   - Drawings list (rail lock button, now "Drawings"): each row renames (click the name), hides (`drawing.hidden`:
