@@ -1,8 +1,9 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `01d7a62`, release
-  20261130152853 (1 Dec 2026 KST: RSI pane wheel zoom + parallel channel width handles; canonical had not moved).
-  Before: `09386cc`, release 20261130145444 (RSI 30/70 dashed lines that can be seen). Before: `45570e7`, release
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `edcb6b0`, release
+  20261201021744 (1 Dec 2026 KST: chart patterns in the rail with 1:0.5 / 1:1 targets, triangle by three corners;
+  canonical had not moved; deploy18 scratch copy; live chunk 1125-970f558d08a61716.js). Before: `01d7a62`, release
+  20261130152853 (RSI pane wheel zoom + parallel channel width handles). Before: `09386cc`, release 20261130145444 (RSI 30/70 dashed lines that can be seen). Before: `45570e7`, release
   20261130133600 (my position on the chart, merged with everytick-bot's `98736a5`). Before: `26df8a6`,
   release 20261130025818 (the open-account card + payer-key opening, merged with main `4b6e6a1`). Before: `9f485fc`, release
   20261129100101 (phone loading on top of canonical `7db8950`). Not live: `7e5ddd4` builder-paid registration. Before:
@@ -10,7 +11,8 @@
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
 - Chart patterns in the left rail (owner, 1 Dec 2026: "put the chart patterns many people watch in the left bar:
   triangle, head and shoulders, double bottom ... and show each one's target price, e.g. a triangle's 1:1 and 1:0.5").
-  Not live yet. Drawn by hand, point by point, from the rail's new Patterns group (after Fibonacci): Head and shoulders
+  Live 1 Dec 2026 (edcb6b0, release 20261201021744). A local preview of a build with live data: `next start -p 3100`
+  plus a read-only proxy on 3200 sending only GET /api/* (not /api/points/*) to everytick.xyz (scratch preview-proxy.mjs). Drawn by hand, point by point, from the rail's new Patterns group (after Fibonacci): Head and shoulders
   (5 points; inverse read from the points), Double top / bottom (3), Triple top / bottom (5), Triangle / wedge (4;
   named Symmetrical / Ascending / Descending triangle, Rising / Falling wedge, Broadening or Range by its sides),
   Flag / pennant (3: pole start, pole end, breakout), Range breakout (2 corners), Cup and handle (4), AB=CD (3).
