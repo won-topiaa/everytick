@@ -12,6 +12,8 @@ import { canon } from "./venues.ts";
 import type { Side, TradeVenue, VenuePosition } from "./venuetrade.ts";
 
 export interface PhoenixPosLike {
+  /** the leverage set when it was opened, when known */
+  setLev?: number | null;
   symbol: string;
   sub: number;
   isolated: boolean;
@@ -44,6 +46,8 @@ export interface MetaLeg {
   liq: number | null;
   pnlUsd: number | null;
   leverage: number | null;
+  /** a Phoenix position's leverage as set when it was opened (features/perps/setleverage.ts) */
+  setLeverage?: number | null;
 }
 
 export interface MetaPosition {
@@ -107,6 +111,7 @@ export function consolidateMetaPositions(
       liq: p.liq != null && p.liq > 0 ? p.liq : null,
       pnlUsd: p.pnl,
       leverage: p.lev,
+      setLeverage: p.setLev ?? null,
     };
     const list = groups.get(key);
     if (list) list.push(leg);
@@ -176,8 +181,10 @@ export function consolidateMetaPositions(
       totalPnlUsd != null && totalCollateralUsd != null && totalCollateralUsd > 0
         ? (totalPnlUsd / totalCollateralUsd) * 100
         : null;
+    // one Phoenix position alone shows the leverage it was set to (features/perps/setleverage.ts); a combination, the ratio
     const effectiveLeverage =
-      hasAllColl && totalCollateralUsd && totalCollateralUsd > 0
+      legs.length === 1 && legs[0].setLeverage != null ? legs[0].setLeverage
+      : hasAllColl && totalCollateralUsd && totalCollateralUsd > 0
         ? totalSizeUsd / totalCollateralUsd
         : null;
 

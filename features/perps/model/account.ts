@@ -20,6 +20,12 @@ export interface Pos {
   pnlPct: number | null;
   /** its value over the account's margin equity: how leveraged this one position makes the account */
   lev: number | null;
+  /**
+   * the leverage the trader set when opening it, shown fixed as exchanges do (owner, 1 Dec 2026: "show the leverage I
+   * set, not one that drifts"): what the ticket recorded (features/perps/setleverage.ts), or for an isolated position
+   * worked back from the margin it was opened with (isoSetLeverage); null for a cross one nothing was recorded for
+   */
+  setLev?: number | null;
 }
 export interface Resting {
   symbol: string; side: string; price: number; size: number; filled: number; id: string; sequence: string; sub: number;
@@ -110,6 +116,7 @@ export function parseAccount(payload: any, markets: MarketRow[]) {
         // an isolated position's margin is what is in its own account: its gain is a share of that
         pnlPct: pnl == null ? null : index !== 0 ? (subCollateral > 0 ? pnl / subCollateral : null) : opened ? pnl / opened : null,
         lev: null,
+        setLev: index !== 0 ? isoSetLeverage(s, r.entry, subCollateral) : null,
       });
     }
     for (const group of sub.orders || []) {
@@ -304,4 +311,15 @@ function when(v: unknown) {
   const n = Number(v);
   if (!Number.isFinite(n) || n <= 0) return dash;
   return new Date((n > 1e12 ? n : n * 1000)).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+/**
+ * The leverage an isolated position was opened with, from the margin in its own account: the ticket moves the
+ * position's value at entry over the leverage, 2% more for fees and the spread (relay/server.mjs, isolated orders),
+ * so the leverage set is about entry value × 1.02 ÷ margin, rounded to a whole number as the ticket's slider sets it.
+ */
+export function isoSetLeverage(size: number, entry: number, margin: number | null): number | null {
+  if (!(margin != null && margin > 0) || !(entry > 0) || !Number.isFinite(size) || size === 0) return null;
+  const raw = (Math.abs(size) * entry * 1.02) / margin;
+  return raw >= 0.5 ? Math.max(1, Math.round(raw)) : null;
 }

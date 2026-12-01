@@ -14,6 +14,16 @@
   20261129100101 (phone loading on top of canonical `7db8950`). Not live: `7e5ddd4` builder-paid registration. Before:
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
+- Positions show the leverage set, fixed (owner, 2 Dec 2026: "I opened at 10×, why 9.8×, and 7× before? show the
+  leverage I set"). Not live yet. The moving figure was value ÷ (margin + profit); an isolated position also opens
+  with 2% more margin than value ÷ leverage (relay: fees and spread), so it read 9.8× at once and fell as profit grew.
+  Now `Pos.setLev` (model/account.ts): what the ticket recorded when the order went through
+  (`features/perps/setleverage.ts`, localStorage `et-set-leverage-v1`, by wallet · market · side · cross/iso), or for an
+  isolated position `isoSetLeverage` = round(entry value × 1.02 ÷ margin); a cross position nothing was recorded for
+  keeps the moving figure. Applied in accountstore `useAccount` and the Portfolio overview; shown in the positions
+  block (`leverageWords`, the moving figure in the hover text) and, through metaposition (`setLeverage`), the
+  Portfolio's Perpetuals tab. The ROE TP/SL presets still use the moving figure (they are about the margin now).
+  Checked with fixtures (scratch lev.mjs: SOL iso "10×" / now 9.8×, BTC cross recorded "5×" / now 3.4×).
 - Chart patterns, round 2, and chart usability (owner, 1 Dec 2026: "do bundles 1 and 3"). Live (341d1c5, 20261201145149).
   - Pattern alerts: the Alert popup of a pattern has "Watch": its break (Neckline / Upper or Lower side / Breakout /
     Range top or bottom / Rim) or a target. Each is an ordinary drawing alert the server already watches: a horizontal
