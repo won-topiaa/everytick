@@ -1,8 +1,9 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `55fa9d5`, release
-  20261201025302 (1 Dec 2026 KST: locked drawings take colour/width; lock menu per drawing; canonical had not moved;
-  deploy19 scratch copy; live chunks app/os/page-5c0b854647b44fa3.js, 1125-ccb127b6b7fb615d.js). Before: `edcb6b0`,
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `d9bf897`, release
+  20261201120956 (1 Dec 2026 KST: Portfolio today (UTC) / all-time everytick PnL, step 1; canonical had not moved;
+  deploy20 scratch copy; lazy chunk 2579.219c717a12deaff0.js carries the PnL row; /api/portfolio/routed answers).
+  Before: `55fa9d5`, release 20261201025302 (locked drawings take colour/width; lock menu per drawing). Before: `edcb6b0`,
   release 20261201021744 (chart patterns in the rail with 1:0.5 / 1:1 targets, triangle by three corners). Before: `01d7a62`, release
   20261130152853 (RSI pane wheel zoom + parallel channel width handles). Before: `09386cc`, release 20261130145444 (RSI 30/70 dashed lines that can be seen). Before: `45570e7`, release
   20261130133600 (my position on the chart, merged with everytick-bot's `98736a5`). Before: `26df8a6`,
@@ -11,7 +12,7 @@
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
 - Portfolio: everytick profit, step 1 of 3 (owner, 1 Dec 2026: "cumulative and today's return at a glance";
-  "today as on Binance (00:00 UTC); only trades made through everytick count"; chose step by step). Not live yet.
+  "today as on Binance (00:00 UTC); only trades made through everytick count"; chose step by step). Live 1 Dec 2026 (d9bf897, release 20261201120956).
   Under Net Account Equity: "Today's PnL (UTC)" and "All-time PnL", each in dollars and as a return, with "since <date
   of the first everytick trade>". `features/portfolio/model/etpnl.ts` (pure, tested) + `useEverytickPnl.ts` (reads
   `/api/portfolio/routed` = the wallet's Phoenix transactions in `house_routed`, i.e. sent through our send path,
