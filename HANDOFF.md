@@ -8,6 +8,20 @@
   20261129100101 (phone loading on top of canonical `7db8950`). Not live: `7e5ddd4` builder-paid registration. Before:
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
+- Chart patterns in the left rail (owner, 1 Dec 2026: "put the chart patterns many people watch in the left bar:
+  triangle, head and shoulders, double bottom ... and show each one's target price, e.g. a triangle's 1:1 and 1:0.5").
+  Not live yet. Drawn by hand, point by point, from the rail's new Patterns group (after Fibonacci): Head and shoulders
+  (5 points; inverse read from the points), Double top / bottom (3), Triple top / bottom (5), Triangle / wedge (4;
+  named Symmetrical / Ascending / Descending triangle, Rising / Falling wedge, Broadening or Range by its sides),
+  Flag / pennant (3: pole start, pole end, breakout), Range breakout (2 corners), Cup and handle (4), AB=CD (3).
+  `lib/chart/patterns.js` reads each (classic measured move: height where the pattern is widest, laid off from the
+  break; triangles and ranges both ways, wedges against their slope); targets 1:0.5 and 1:1 (`TARGET_RATIOS`).
+  `features/charts/patterndraw.js` draws and hit-tests them (PanedRenderer routes `pattern-*` there): lines, name,
+  dotted height with its size, and each target as a short level in the up/down colour with "↑ 1:1  price  +x%"; a
+  target outside the prices in view is pinned to the chart's top or bottom edge with a mark. The engine's placement
+  now takes any number of points (`pointCount` from PATTERNS) and tells the hint which point is next ("Click the head
+  (3 of 5)"). Drawing alerts do not cover patterns (the Alert button explains). Tests `lib/chart/patterns.test.ts`;
+  checked on screen (scratch patterns.mjs: all eight drawn from the rail, names, hints, targets).
 - Parallel channel width (owner, 1 Dec 2026: "after drawing a parallel channel, let me widen or narrow it myself").
   Live 1 Dec 2026 KST (01d7a62, release 20261130152853; deploy17 scratch copy; live chunk 3432-d5700f6fec41dd30.js). A selected channel now has six handles like TradingView's: the base line's ends (points 0, 1, as
   before: the far side keeps its width), the far line's ends and middle (handle 2: the far line passes through the
