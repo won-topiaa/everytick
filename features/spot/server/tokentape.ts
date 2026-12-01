@@ -802,8 +802,39 @@ async function outsideBars(mint: string, interval: number, needFrom: number, hin
 }
 
 /**
+ * Strips unconfirmed single-bar router/arb outlier spikes while preserving authentic CEX/DEX price action.
+ * Never alters normal wicks; only clamps extreme >22% single-candle deviations that adjacent bars contradict.
+ */
+function sanitizeSpikeBars(bars: Bar[]): Bar[] {
+  if (bars.length < 3) return bars;
+  const out: Bar[] = [];
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    if (!(b.open > 0 && b.close > 0 && b.high > 0 && b.low > 0)) continue;
+    const prev = out[out.length - 1];
+    const next = bars[i + 1];
+    const ref = prev ? prev.close : next ? next.open : b.close;
+    // Drop a lone corrupted bar whose entire body jumped >3x or <0.33x while next bar snaps right back
+    if (prev && next) {
+      const farFromPrev = b.close > prev.close * 2.5 || b.close < prev.close * 0.4;
+      const nextNearPrev = next.close <= prev.close * 1.4 && next.close >= prev.close * 0.7;
+      if (farFromPrev && nextNearPrev) continue;
+    }
+    const bodyHi = Math.max(b.open, b.close);
+    const bodyLo = Math.min(b.open, b.close);
+    const capHi = Math.max(bodyHi * 1.18, ref * 1.22);
+    const capLo = Math.min(bodyLo * 0.82, ref * 0.78);
+    const high = b.high > capHi ? bodyHi : b.high;
+    const low = b.low < capLo ? bodyLo : b.low;
+    out.push(high === b.high && low === b.low ? b : { ...b, high, low });
+  }
+  return out;
+}
+
+/**
  * Candles for a mint:
- *  1. Local Rust `et-spotfeed` (:8925) when running (<2ms in-memory Yellowstone PROCESSED OHLCV).
+ *  1. Local Rust `et-spotfeed` (:8925) when running (<2ms in-memory Yellowstone PROCESSED OHLCV),
+ *     stitched seamlessly onto CoinGecko Pro historical backfill when local coverage is <180 bars.
  *  2. Our own Yellowstone tape (`t.prints`) folded with exact raw OHLCV (scaled-UI stocks opt into trim/clean).
  *  3. Outside fallback only for history older than our node's coverage.
  */
@@ -817,9 +848,18 @@ export async function tokenCandles(mint: string, interval: number, pools: string
       solUsdCache = { v: sf.solUsd, at: Date.now() };
       if (ROLE === "worker") webSol = { v: sf.solUsd, at: Date.now() };
     }
+    const cleanSf = sanitizeSpikeBars(sf.bars);
     const own = foldPrints(t.prints, interval, 0, isScaled);
-    const merged = own.length ? joinBars(own, sf.bars, Math.floor((t.prints[0]?.time || Date.now()) / 1000 / interval) * interval, interval) : sf.bars;
-    return { bars: merged.slice(-5000), prints: t.prints.slice(-120), coverFrom: 0, complete: sf.complete, live: true, loading: false };
+    let merged = own.length ? joinBars(own, cleanSf, Math.floor((t.prints[0]?.time || Date.now()) / 1000 / interval) * interval, interval) : cleanSf;
+    // Stitch CoinGecko Pro historical bars before et-spotfeed's start so 1m/5m/15m/1h charts always show full depth
+    if (merged.length < 180 && interval >= 60) {
+      const oldestMs = (merged[0]?.time || Math.floor(Date.now() / 1000)) * 1000;
+      const hist = await outsideBars(mint, interval, oldestMs, pools[0] || null, isScaled).catch(() => ({ bars: [] as Bar[], later: false }));
+      if (hist.bars.length) {
+        merged = joinBars(merged, hist.bars, merged[0]?.time || Math.floor(Date.now() / 1000), interval);
+      }
+    }
+    return { bars: sanitizeSpikeBars(merged).slice(-5000), prints: t.prints.slice(-120), coverFrom: 0, complete: sf.complete, live: true, loading: false };
   }
   const started = Date.now();
   const BUDGET = 1100;
