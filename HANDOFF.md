@@ -1,6 +1,8 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `341d1c5`, release
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `77d3d68`, release
+  20261201151034 (2 Dec 2026 KST: positions show the leverage set, fixed; canonical had not moved; deploy22 scratch
+  copy; live chunk 7883-e66e813045e56470.js). Before: `341d1c5`, release
   20261201145149 (1 Dec 2026 KST: pattern alerts / target ratios drop-down / axis tags / Fit targets, drawings list,
   pane resize, touch handles and loupe; canonical had not moved; deploy21 scratch copy; live chunks
   app/os/page-49cdc75eb9598ccd.js, 1125-859442fc7c4eb967.js). Before: `d9bf897`, release
@@ -15,7 +17,7 @@
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
 - Positions show the leverage set, fixed (owner, 2 Dec 2026: "I opened at 10×, why 9.8×, and 7× before? show the
-  leverage I set"). Not live yet. The moving figure was value ÷ (margin + profit); an isolated position also opens
+  leverage I set"). Live (77d3d68, 20261201151034). The moving figure was value ÷ (margin + profit); an isolated position also opens
   with 2% more margin than value ÷ leverage (relay: fees and spread), so it read 9.8× at once and fell as profit grew.
   Now `Pos.setLev` (model/account.ts): what the ticket recorded when the order went through
   (`features/perps/setleverage.ts`, localStorage `et-set-leverage-v1`, by wallet · market · side · cross/iso), or for an
