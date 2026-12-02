@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Keypair, PublicKey, SystemProgram, Transaction, TransactionInstruction } from "@solana/web3.js";
+import { Keypair, MessageV0, PublicKey, SystemProgram, Transaction, TransactionInstruction, VersionedTransaction } from "@solana/web3.js";
 import { isTrustedEmbeddedOrderWire, onceForOrder } from "./order-confirmation.ts";
 test("each click is single use, including overlapping and failed signing attempts", async () => {
   const bytes = new Uint8Array(1); let called = 0;
@@ -37,4 +37,48 @@ test("isTrustedEmbeddedOrderWire allows Phoenix/Jupiter/GMX trading & registrati
   const sendTx = new Transaction({ feePayer: user, recentBlockhash: bh });
   sendTx.add(SystemProgram.transfer({ fromPubkey: user, toPubkey: onboarder, lamports: 1_000_000 }));
   assert.equal(isTrustedEmbeddedOrderWire(sendTx.serialize({ requireAllSignatures: false, verifySignatures: false }), user.toBase58()), false);
+
+  // Jupiter Trigger (Limit / TP / SL), DFlow, PumpSwap, Meteora, Raydium all sign 0-popup
+  for (const prog of [
+    "jupoNjAxXgZ4rjzxzPMP4oxduvQsQtZzyknqvzYNrNu",
+    "DF1ow4tspfHX9JwWJsAb9epbkA8hkxSEAtxMWoS5cbG5",
+    "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+    "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
+    "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",
+  ]) {
+    const tx = new Transaction({ feePayer: user, recentBlockhash: "11111111111111111111111111111111" }).add(
+      new TransactionInstruction({ programId: new PublicKey(prog), keys: [{ pubkey: user, isSigner: true, isWritable: true }], data: Buffer.from([1]) }),
+    );
+    assert.equal(isTrustedEmbeddedOrderWire(tx.serialize({ requireAllSignatures: false, verifySignatures: false }), user.toBase58()), true, prog);
+  }
+
+  // V0 transaction with Address Lookup Table resolving a secondary helper program still signs 0-popup when an authorized venue is present
+  const altKey = Keypair.generate().publicKey;
+  const jupProg = new PublicKey("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4");
+  const v0Msg = new MessageV0({
+    header: { numRequiredSignatures: 1, numReadonlySignedAccounts: 0, numReadonlyUnsignedAccounts: 1 },
+    staticAccountKeys: [user, jupProg],
+    recentBlockhash: "11111111111111111111111111111111",
+    compiledInstructions: [
+      { programIdIndex: 1, accountKeyIndexes: [0], data: Uint8Array.from([1]) },
+      { programIdIndex: 2, accountKeyIndexes: [0], data: Uint8Array.from([2]) },
+    ],
+    addressTableLookups: [{ accountKey: altKey, writableIndexes: [], readonlyIndexes: [0] }],
+  });
+  const v0Tx = new VersionedTransaction(v0Msg);
+  assert.equal(isTrustedEmbeddedOrderWire(v0Tx.serialize(), user.toBase58()), true);
+
+  // V0 ALT transaction WITHOUT any authorized venue program must still be rejected
+  const badV0Msg = new MessageV0({
+    header: { numRequiredSignatures: 1, numReadonlySignedAccounts: 0, numReadonlyUnsignedAccounts: 1 },
+    staticAccountKeys: [user, SystemProgram.programId],
+    recentBlockhash: "11111111111111111111111111111111",
+    compiledInstructions: [
+      { programIdIndex: 1, accountKeyIndexes: [0], data: Uint8Array.from([1]) },
+      { programIdIndex: 2, accountKeyIndexes: [0], data: Uint8Array.from([2]) },
+    ],
+    addressTableLookups: [{ accountKey: altKey, writableIndexes: [], readonlyIndexes: [0] }],
+  });
+  const badV0Tx = new VersionedTransaction(badV0Msg);
+  assert.equal(isTrustedEmbeddedOrderWire(badV0Tx.serialize(), user.toBase58()), false);
 });
