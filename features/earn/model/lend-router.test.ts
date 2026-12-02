@@ -192,8 +192,10 @@ test("p0MaxLeverage computes safe 0.xyz cross-margin long & short leverage and r
   // SOL on 0.xyz: aw=0.80, lw=1.14 against USDC (aw=1.0, lw=1.10)
   const solLong = p0MaxLeverage(0.8, 1.14, "long");
   const solShort = p0MaxLeverage(0.8, 1.14, "short");
-  assert.ok(solLong >= 3.0 && solLong <= 3.5, `expected ~3.1x, got ${solLong}`);
-  assert.ok(solShort >= 3.0 && solShort <= 3.5, `expected ~3.3x, got ${solShort}`);
+  assert.ok(solLong >= 3.2 && solLong <= 3.6, `expected ~3.3x, got ${solLong}`);
+  assert.ok(solShort >= 4.2 && solShort <= 5.0, `expected ~4.7x, got ${solShort}`);
+  // eMode 92% LTV unlocks up to 9x+ safely
+  assert.ok(jupLendMaxLongLeverage(90) >= 7.5);
 
   // High liability weight asset (e.g. lw=2.5) is not safely shortable
   assert.equal(p0MaxLeverage(0.5, 2.5, "short"), 0);

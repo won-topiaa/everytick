@@ -186,10 +186,10 @@ export function mergeMultiPoolMarkets(allPools: readonly LendPoolCandidate[], fe
 /** Max safe leverage helper for Jupiter Lend Fluid vaults (zero borrowFactor drag, cf in 0..100). */
 export function jupLendMaxLongLeverage(collateralFactorPct: number): number {
   if (!(collateralFactorPct >= 30)) return 0;
-  // Cap at 5.5x for 85%+ LTV vaults while keeping 8% slippage/price buffer below max LTV
-  const safeLtv = Math.min(0.84, (collateralFactorPct / 100) * 0.94);
-  if (safeLtv >= 0.84) return 5.5;
-  return Math.max(1.2, Math.floor((1 / (1 - safeLtv)) * 10) / 10);
+  // Unlocks full real on-chain Fluid/Jupiter Lend vault leverage (up to 12x on 92%+ LTV vaults) with 3% safety buffer
+  const safeLtv = Math.min(0.92, (collateralFactorPct / 100) * 0.97);
+  if (safeLtv >= 0.92) return 12.0;
+  return Math.min(12.0, Math.max(1.2, Math.floor((1 / (1 - safeLtv)) * 10) / 10));
 }
 
 /** Max safe leverage helper for Save (Solend) reserves (uses loanToValuePct and borrowWeightPct). */
@@ -211,18 +211,18 @@ export function p0MaxLeverage(
 ): number {
   if (side === "long") {
     if (!(assetWeightInit >= 0.35) || !(usdcLiabilityWeightInit > 0)) return 0;
-    const rawLtv = Math.min(0.88, assetWeightInit / usdcLiabilityWeightInit);
-    const safeLtv = Math.min(0.84, rawLtv * 0.94);
+    const rawLtv = Math.min(0.95, assetWeightInit / usdcLiabilityWeightInit);
+    const safeLtv = Math.min(0.92, rawLtv * 0.97);
     if (safeLtv < 0.25) return 0;
     const lev = Math.floor((1 / (1 - safeLtv)) * 10) / 10;
-    return lev >= 1.2 ? Math.min(5.0, lev) : 0;
+    return lev >= 1.2 ? Math.min(12.0, lev) : 0;
   }
   if (!(liabilityWeightInit >= 1.0) || !(usdcAssetWeightInit >= 0.8)) return 0;
-  const effColl = usdcAssetWeightInit * 0.88;
+  const effColl = usdcAssetWeightInit * 0.94;
   const denom = liabilityWeightInit - effColl;
-  if (denom <= 0.05) return 3.5;
+  if (denom <= 0.05) return 8.0;
   const lev = Math.floor((effColl / denom) * 10) / 10;
-  return lev >= 1.2 ? Math.min(3.5, lev) : 0;
+  return lev >= 1.2 ? Math.min(8.0, lev) : 0;
 }
 
 // ---- Zero-SDK Save (Solend) Main Pool Obligation Decoder & Instruction Builders ----

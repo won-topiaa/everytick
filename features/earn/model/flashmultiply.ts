@@ -635,16 +635,16 @@ export interface MultiplyPlan {
 }
 
 export function maxSafeLeverageFor(maxLtvPct: number, side: "long" | "short" = "long", debtBorrowFactorPct = 100): number {
-  const safeLtv = Math.max(0.1, Math.min(0.85, (maxLtvPct / 100) * 0.92));
+  const safeLtv = Math.max(0.1, Math.min(0.92, (maxLtvPct / 100) * 0.96));
   const bf = Math.max(1, (debtBorrowFactorPct || 100) / 100);
   if (side === "short") {
     const denom = bf - safeLtv;
-    if (denom <= 0.05) return 5.0;
-    return Math.max(1.0, Math.floor((safeLtv / denom) * 10) / 10);
+    if (denom <= 0.05) return 8.0;
+    return Math.min(8.0, Math.max(1.0, Math.floor((safeLtv / denom) * 10) / 10));
   }
   const eff = safeLtv / bf;
-  if (eff >= 0.85) return 5.0;
-  return Math.max(1.0, Math.floor((1 / (1 - eff)) * 10) / 10);
+  if (eff >= 0.92) return 12.0;
+  return Math.min(12.0, Math.max(1.0, Math.floor((1 / (1 - eff)) * 10) / 10));
 }
 
 export function computeMultiplyPlan(inp: MultiplyPlanInput): MultiplyPlan | { ok: false; message: string } {
@@ -693,7 +693,7 @@ export function computeMultiplyPlan(inp: MultiplyPlanInput): MultiplyPlan | { ok
   const expectedLtvPct = (weightedDebtUsd / collUsd) * 100;
   const worstCollUsd = inp.side === "long" ? collUsd * (1 - slipFrac) : inp.marginUsd + notionalUsd * (1 - slipFrac);
   const worstCaseLtvPct = (weightedDebtUsd / worstCollUsd) * 100;
-  if (worstCaseLtvPct > inp.collMaxLtvPct * 0.96) {
+  if (worstCaseLtvPct > inp.collMaxLtvPct * 0.985) {
     return {
       ok: false,
       message: `At ${(inp.slippageBps / 100).toFixed(2)}% slippage, weighted LTV would reach ${worstCaseLtvPct.toFixed(1)}% (limit ${inp.collMaxLtvPct}%). Lower leverage slightly.`,

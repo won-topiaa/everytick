@@ -44,7 +44,7 @@ import { canon } from "@/features/perps/model/venues";
 import type { VenuePosition } from "@/features/perps/model/venuetrade";
 
 const JUP_LEND_API = JUP_HOST + "/lend/v1/borrow";
-const STABLE_RE = /^(USDC|USDT|USDG|PYUSD|USDS|FDUSD|USD1|CASH|EURC|SUSD|SYRUPUSDC|USDGO|JLJUPUSD|SUSDAI)$/i;
+const STABLE_RE = /^(USDC|USDT|USDG|PYUSD|USDS|FDUSD|USD1|CASH|EURC|SUSD|USDGO|JLJUPUSD)$/i;
 const PROP_AMM_RE = /humidifi|solfi|zerofi|obric|tessera|bisonfi|lifinity|goonfi|alphaq/i;
 
 interface RawJupVault {
@@ -143,7 +143,7 @@ export async function listJupLendAtomicPools(supportedSymbols: Set<string>): Pro
 
     const perpSymbol = canonicalAtomicPerpSymbol(rawSym);
     const up = rawSym.toUpperCase();
-    const isPrimeYield = up === "JLP" || up === "INF" || up === "DFDVSOL" || up === "RKUSOL";
+    const isPrimeYield = up === "JLP" || up === "INF" || up === "DFDVSOL" || up === "RKUSOL" || up === "PST" || up === "SYRUPUSDC" || up === "SUSDAI";
     if (!supportedSymbols.has(up) && !supportedSymbols.has(perpSymbol) && !isPrimeYield) continue;
 
     const dec = Number(st.decimals ?? 6);
@@ -226,7 +226,7 @@ export async function buildJupLendAtomicLong(
     assetPrice: pool.priceUsd,
     assetDecimals: pool.decimals,
     usdcDecimals: 6,
-    collMaxLtvPct: Math.min(86, pool.maxLtvPct),
+    collMaxLtvPct: Math.min(92, pool.maxLtvPct),
     collLiqThresholdPct: pool.liqThresholdPct,
     debtBorrowFactorPct: 100,
     collSupplyApy: pool.supplyApy,

@@ -5,7 +5,7 @@ export const dynamic = "force-dynamic";
 
 const EQUITY_SYMS = new Set(["SPY", "QQQ", "NVDA", "TSLA", "AAPL", "GOOGL", "META", "MSFT", "AMZN", "MSTR", "COIN", "HOOD", "CRCL", "PLTR", "STRC"]);
 const FX_GOLD_SYMS = new Set(["GOLD", "SILVER", "GBPUSD", "EURUSD", "PAXG", "XAUT", "TGBP", "EUROP"]);
-const YIELD_SYMS = new Set(["JLP", "JITOSOL", "JUPSOL", "MSOL", "INF", "DFDVSOL", "RKUSOL", "BSOL", "DSOL"]);
+const YIELD_SYMS = new Set(["JLP", "JITOSOL", "JUPSOL", "MSOL", "INF", "DFDVSOL", "RKUSOL", "BSOL", "DSOL", "PST", "SYRUPUSDC", "SUSDAI"]);
 
 function classifyPrime(sym: string, raw: string): "Equities" | "Crypto" | "Commodities & FX" | "Yield" {
   const u = sym.toUpperCase();

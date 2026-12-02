@@ -86,9 +86,10 @@ test("decodeReserveAccount reads all verified offsets from 8624-byte layout", ()
 });
 
 test("computeMultiplyPlan enforces worst-case slippage LTV safety ceiling and borrowFactorPct", () => {
-  assert.equal(maxSafeLeverageFor(74, "long", 100), 3.1);
-  assert.equal(maxSafeLeverageFor(80, "short", 125), 1.4);
-  assert.equal(maxSafeLeverageFor(80, "short", 115), 1.7);
+  assert.equal(maxSafeLeverageFor(74, "long", 100), 3.4);
+  assert.equal(maxSafeLeverageFor(88, "long", 100), 6.4);
+  assert.equal(maxSafeLeverageFor(80, "short", 125), 1.5);
+  assert.equal(maxSafeLeverageFor(80, "short", 115), 2.0);
 
   const longPlan = computeMultiplyPlan({
     side: "long",
