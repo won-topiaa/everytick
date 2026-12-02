@@ -234,12 +234,33 @@ function sortMetric(t: Token, key: SortKey): number {
   }
 }
 
+/**
+ * Rejects spoofed-MCap / dead-volume rug-bait tokens (e.g. Raydium LaunchLab tokens showing
+ * $973B market cap with $852 liquidity and $0 volume from a single wash print).
+ */
+export function isSuspiciousRugMcap(t: Token): boolean {
+  if (t.verified) return false;
+  const mcap = t.mcap ?? 0;
+  const liq = t.liquidity ?? 0;
+  const vol = Math.max(t.vol24h ?? 0, t.vol1h ?? 0);
+  if (mcap > 100_000_000_000) return true;
+  if (mcap > 1_000_000 && mcap / Math.max(1, liq) > 350) return true;
+  if (mcap > 5_000_000 && vol < 250) return true;
+  return false;
+}
+
 export function filterAndSortTokens(
   rows: Token[],
-  opts: { query: string; risk: RiskPass; pad: string | null; namedPads: string[]; sortKey: SortKey; sortDir: SortDir },
+  opts: { query: string; risk: RiskPass; pad: string | null; namedPads: string[]; sortKey: SortKey; sortDir: SortDir; allowUnlisted?: boolean },
 ): Token[] {
   const q = opts.query.trim().toLowerCase();
   const out = rows.filter((t) => {
+    if (!q && isSuspiciousRugMcap(t)) return false;
+    if (!q && !opts.allowUnlisted && !t.verified) {
+      const liq = t.liquidity ?? 0;
+      const vol = Math.max(t.vol24h ?? 0, t.vol1h ?? 0);
+      if (liq < 2_500 && vol < 500) return false;
+    }
     if (!passesRisk(t.risk, opts.risk)) return false;
     if (opts.pad && !inPad(t.launchpad, opts.pad, opts.namedPads)) return false;
     if (q) {

@@ -871,13 +871,14 @@ export function catalogTokens(opts: {
   }
   const snap = catalogSnap;
   const cat: ExplorerTab = opts.cat && Object.hasOwn(snap.byCat, opts.cat) ? opts.cat : "all";
-  const sortKey: SortKey = opts.sort || (cat === "trending" ? "default" : cat === "traded" ? "vol24h" : cat === "fresh" ? "age" : "mcap");
+  const sortKey: SortKey = opts.sort || (cat === "trending" ? "default" : cat === "fresh" ? "age" : "vol24h");
   const sortDir: SortDir = opts.dir === "asc" ? "asc" : "desc";
   const risk: RiskPass = opts.risk || "all";
   const pad = canonicalPad(opts.pad);
   const q = (opts.q || "").trim();
   const limit = Math.max(20, Math.min(120, Math.floor(opts.limit || 80)));
   const offset = Math.max(0, Math.floor(opts.offset || 0));
+  const allowUnlisted = cat === "fresh" || cat === "stretch" || cat === "migrated";
 
   let filtered: Token[];
   if (!q) {
@@ -886,7 +887,7 @@ export function catalogTokens(opts: {
     if (hit) {
       filtered = hit;
     } else {
-      filtered = filterAndSortTokens(snap.byCat[cat], { query: "", risk, pad, namedPads: snap.namedPads, sortKey, sortDir });
+      filtered = filterAndSortTokens(snap.byCat[cat], { query: "", risk, pad, namedPads: snap.namedPads, sortKey, sortDir, allowUnlisted });
       if (snap.sortedCache.size >= 32) snap.sortedCache.clear();
       snap.sortedCache.set(cacheKey, filtered);
     }

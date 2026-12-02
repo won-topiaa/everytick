@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EXPLORER_TABS, SOLANA_MINT_RE, categoryCounts, compactCount, filterAndSortTokens, isExplorerTab, isLaunchpadTab, isSortKey, mergeExplorerRows, stageBadge } from "./explorer.ts";
+import { EXPLORER_TABS, SOLANA_MINT_RE, categoryCounts, compactCount, filterAndSortTokens, isExplorerTab, isLaunchpadTab, isSortKey, isSuspiciousRugMcap, mergeExplorerRows, stageBadge } from "./explorer.ts";
 import type { Token } from "../server/tokens.ts";
 
 function tok(over: Partial<Token>): Token {
@@ -109,4 +109,15 @@ test("CEX Spot categories classify Blue Chip, DeFi, LST/Stables, and Memes accur
   assert.equal(compactCount(980), "980");
   const ghostXStock = tok({ mint: "GhostXStock11111111111111111111111111111111", symbol: "HPEx", name: "Hewlett Packard Enterprise xStock", mcap: 105_700_000_000, liquidity: 0, vol24h: 0.1, verified: true, launchpad: null });
   assert.equal(mergeExplorerRows("bluechip", pulse, { ...trending, verified: [ghostXStock] }).some((r) => r.symbol === "HPEx"), false);
+});
+
+test("rejects spoofed-MCap / dead-volume LaunchLab rug bait from Home explorer", () => {
+  const buffett = tok({ mint: "Buffett111111111111111111111111111111111111", symbol: "BUFFETTCOIN", launchpad: "raydium-launchlab", mcap: 973_400_000_000, liquidity: 852, vol24h: 0, verified: false });
+  const warren = tok({ mint: "Warren1111111111111111111111111111111111111", symbol: "WARREN", launchpad: "raydium-launchlab", mcap: 157_400_000_000, liquidity: 922, vol24h: 0, verified: false });
+  const legit = tok({ mint: "Legit11111111111111111111111111111111111111", symbol: "BONK", launchpad: null, mcap: 1_500_000_000, liquidity: 18_000_000, vol24h: 45_000_000, verified: true });
+  assert.equal(isSuspiciousRugMcap(buffett), true);
+  assert.equal(isSuspiciousRugMcap(warren), true);
+  assert.equal(isSuspiciousRugMcap(legit), false);
+  const res = filterAndSortTokens([buffett, warren, legit], { query: "", risk: "all", pad: null, namedPads: [], sortKey: "mcap", sortDir: "desc" });
+  assert.deepEqual(res.map((r) => r.symbol), ["BONK"]);
 });
