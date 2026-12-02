@@ -35,6 +35,13 @@ but package-lock.json was not regenerated): install with `npm install --no-packa
   now read from hourly `/api/live/candles` (`markAtFromBars`): `/api/live/history` has had no points since the
   remodel turned the market-history writer off. Also fixed a step-1 bug: the 00:00 marks request was dropped
   whenever the symbol list was recomputed and never asked again, so "today" left out the move since 00:00.
+- "My liq" layer (owner, 2 Dec 2026: "turn My liq on and off from the Layers menu"): one's Prime liquidation
+  lines (`prime-liq:<position>` from `useSpotBag`) on the board's Ticking chart, the spot fallback chart and the
+  token board's chart (`TokenChart` prop `myLiq`). `features/prime/model/myliq.ts` + `useMyLiq` (localStorage
+  `et-chart-my-liq`, on unless turned off, one choice for every chart). A chart wider than 860 px shows it as a
+  toolbar chip, narrower inside Layers (the app-wide `.toolbar-chips` / `.toolbar-more` container rule).
+  Checked (scratch `remodel/myliq.mjs`): chip off hides the liq line and keeps the entry line; after a reload at
+  860 px the Layers menu shows it unchecked; on again brings the line back.
 - Checked with fixtures (scratch `remodel/restore.mjs`, `remodel/pf2.mjs`): old + new line both listed, Alert
   posts `{symbol: BTC, interval: 3600, drawingId: old-line}`; today −$0.55 = Phoenix +1.98 − GMX 2.53 by hand.
 
