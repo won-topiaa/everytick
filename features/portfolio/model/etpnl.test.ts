@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { everytickPnl, readPhxFills, readPhxFunding, readPhxTransfers, utcDayStart, type EtPnlInput } from "./etpnl.ts";
+import { everytickPnl, markAtFromBars, readPhxFills, readPhxFunding, readPhxTransfers, utcDayStart, type EtPnlInput } from "./etpnl.ts";
 
 const H = 3_600_000, D = utcDayStart(Date.UTC(2026, 11, 1, 11, 0));
 const close = (a: number, b: number, e = 1e-6) => Math.abs(a - b) < e;
@@ -71,4 +71,13 @@ test("nothing traded through everytick: nothing counted", () => {
   const r = everytickPnl({ ...base(), routed: new Set(), venues: [] });
   assert.equal(r.all, 0); assert.equal(r.today, 0); assert.equal(r.since, null);
   assert.equal(r.allPct, null); assert.equal(r.capital, null);
+});
+
+test("the mark at 00:00 UTC: the open of the hour that starts then, else the close of the last hour before", () => {
+  const s = D / 1000;
+  const bars = [{ time: s - 7200, open: 1, close: 2 }, { time: s - 3600, open: 2, close: 3 }, { time: s, open: 3.1, close: 4 }];
+  assert.equal(markAtFromBars(bars, D), 3.1);
+  assert.equal(markAtFromBars(bars.slice(0, 2), D), 3);
+  assert.equal(markAtFromBars([], D), null);
+  assert.equal(markAtFromBars([{ time: s + 3600, open: 5, close: 6 }], D), null);
 });

@@ -24,6 +24,14 @@ export function venueRoe(pnlUsd: number | null | undefined, collateralUsd: numbe
 }
 
 /** the chart lines that are the position (its entry, liquidation estimate and exits), which "My position" turns off */
+/**
+ * One's own liquidation lines (useMyLines: the Phoenix position's "my-liq", another venue's "my-v:<venue>:<id>:liq"),
+ * which the chart's Layers → "My liq" shows and hides (owner, 2 Dec 2026: "let me turn My liq on and off").
+ */
+export function isMyLiqLine(id: string): boolean {
+  return id === "my-liq" || (id.startsWith("my-v:") && id.endsWith(":liq"));
+}
+
 export function isPositionLine(id: string): boolean {
   return id === "my-entry" || id === "my-liq" || id === "my-tp" || id === "my-sl" || id.startsWith("my-v:");
 }

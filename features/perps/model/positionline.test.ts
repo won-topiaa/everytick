@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isPositionLine, pnlWords, positionLabel, venueRoe } from "./positionline.ts";
+import { isMyLiqLine, isPositionLine, pnlWords, positionLabel, venueRoe } from "./positionline.ts";
 
 test("pnlWords: the profit in dollars and the return on margin, as Binance shows them", () => {
   assert.equal(pnlWords(1.234, 0.054), "+$1.23 (+5.40%)");
@@ -26,4 +26,9 @@ test("venueRoe: profit over the collateral the venue holds", () => {
 test("isPositionLine: the position's own lines, not its orders", () => {
   for (const id of ["my-entry", "my-liq", "my-tp", "my-sl", "my-v:gmx:abc", "my-v:gmx:abc:tp"]) assert.equal(isPositionLine(id), true, id);
   for (const id of ["my-o:1", "my-otp:1", "draft", "tp", "mark"]) assert.equal(isPositionLine(id), false, id);
+});
+
+test("isMyLiqLine: one's liquidation lines on Phoenix and the other venues, nothing else", () => {
+  for (const id of ["my-liq", "my-v:gmx:pos-1:liq", "my-v:jupiter:abc:liq"]) assert.equal(isMyLiqLine(id), true, id);
+  for (const id of ["my-entry", "my-tp", "my-v:gmx:pos-1", "my-v:gmx:pos-1:tp", "liq", "draft"]) assert.equal(isMyLiqLine(id), false, id);
 });
