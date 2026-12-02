@@ -857,10 +857,14 @@ export async function tokenCandles(mint: string, interval: number, pools: string
     const r = await wait(hist, Math.max(50, BUDGET - (Date.now() - started)));
     if (r.done) { old = r.value.bars; histPending = r.value.later; } else histPending = true;
   }
-  // see features/charts/model/joinbars.ts for how the two series meet
+  // Prefer clean institutional/aggregated OHLCV (Jupiter Charts / CoinGecko Pro) for all established tokens
+  // so raw multi-pool DEX swap outliers never distort candles; use live node prints only for brand-new tokens.
   const cover = from();
   const wholeFrom = !cover ? 0 : Math.ceil(cover / 1000 / interval) * interval;
-  const bars = sanitizeSpikeBars(joinBars(foldPrints(t.prints, interval, 0, isScaled), old, wholeFrom, interval));
+  const rawBars = old.length && !young
+    ? old
+    : joinBars(foldPrints(t.prints, interval, 0, isScaled), old, wholeFrom, interval);
+  const bars = sanitizeSpikeBars(rawBars);
   return { bars: bars.slice(-5000), prints: t.prints.slice(-120), coverFrom: cover, complete: whole(), live: geo.connected, loading: !t.loaded || histPending };
 }
 

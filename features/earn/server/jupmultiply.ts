@@ -142,9 +142,8 @@ export async function listJupLendAtomicPools(supportedSymbols: Set<string>): Pro
     if (!rawSym || STABLE_RE.test(rawSym)) continue;
 
     const perpSymbol = canonicalAtomicPerpSymbol(rawSym);
-    const up = rawSym.toUpperCase();
-    const isPrimeYield = up === "JLP" || up === "INF" || up === "DFDVSOL" || up === "RKUSOL" || up === "PST" || up === "SYRUPUSDC" || up === "SUSDAI";
-    if (!supportedSymbols.has(up) && !supportedSymbols.has(perpSymbol) && !isPrimeYield) continue;
+    // Unlock all liquid Jupiter Lend USDC vaults (crypto, xStocks, LSTs, yield-bearing institutional carry)
+    if (!/^[A-Za-z0-9._-]{1,16}$/.test(rawSym)) continue;
 
     const dec = Number(st.decimals ?? 6);
     const bdec = Number(bt.decimals ?? 6);

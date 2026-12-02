@@ -264,8 +264,8 @@ export async function listAtomicMultiplyMarkets(): Promise<AtomicMultiplyMarket[
       const availBorrowUsd = Math.max(0, r.suppliedUsd - r.borrowedUsd);
       if (r.suppliedUsd < minSupplied || availBorrowUsd < minAvail) continue;
       const perpSymbol = canonicalAtomicPerpSymbol(r.symbol);
-      const up = r.symbol.toUpperCase();
-      if (!supported.has(up) && !supported.has(perpSymbol) && !isIsolatedSpecialized && perpSymbol !== "GOLD") continue;
+      // Unlock all liquid Kamino KLend V2 reserves (Main, Altcoins, xStocks, JLP, LSTs, DeFi) with verified symbol & depth
+      if (!/^[A-Za-z0-9._-]{1,16}$/.test(r.symbol)) continue;
       candidates.push({ cfg, usdc, r, perpSymbol, availBorrowUsd });
       decodeIds.push(r.id);
     }

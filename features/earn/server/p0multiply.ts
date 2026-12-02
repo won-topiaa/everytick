@@ -154,15 +154,8 @@ export async function listP0AtomicPools(supportedSymbols?: Set<string>): Promise
     const symbol = resolveP0Symbol(bank);
     if (!symbol) continue;
     const perpSymbol = canonicalAtomicPerpSymbol(symbol);
-    if (
-      supportedSymbols
-      && supportedSymbols.size > 0
-      && !supportedSymbols.has(symbol.toUpperCase())
-      && !supportedSymbols.has(perpSymbol)
-      && !P0_KNOWN_MINTS[mint]
-    ) {
-      continue;
-    }
+    // Unlock all standard non-isolated 0.xyz cross-margin banks with deep on-chain liquidity
+    if (!/^[A-Za-z0-9._-]{1,16}$/.test(symbol)) continue;
     const priceUsd = bankPriceUsd(client, bank);
     if (!(priceUsd > 0)) continue;
 

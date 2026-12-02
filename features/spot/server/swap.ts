@@ -196,13 +196,23 @@ export async function quote(inputMint: string, outputMint: string, amount: strin
   }
   if (opts?.ticket) q.set("instructionVersion", "V2");
   let priced: Quote | null = null;
+  const fetchJup = async (): Promise<Quote> => {
+    try {
+      return await cachedQuote(q.toString());
+    } catch (e) {
+      if (!opts?.ticket || !/quote (400|404|422) /.test(String(e))) throw e;
+      q.delete("instructionVersion");
+      return await cachedQuote(q.toString());
+    }
+  };
   if (dflowEnabled()) {
     const dfKey = "dflow:" + inputMint + ":" + outputMint + ":" + swapAmount.toString() + ":" + slippageBps + ":" + (maxAccounts || "") + ":" + (opts?.venue || "") + ":" + (opts?.excludeDexes?.join(",") || "");
+    let dfPromise: Promise<Quote>;
     const hit = qcache.get(dfKey);
     if (hit && Date.now() - hit.at < 2500) {
-      priced = await hit.p.catch(() => null);
+      dfPromise = hit.p;
     } else {
-      const p = dflowQuote({
+      dfPromise = dflowQuote({
         inputMint,
         outputMint,
         amount: swapAmount.toString(),
@@ -224,17 +234,25 @@ export async function quote(inputMint: string, outputMint: string, amount: strin
         router: "dflow",
         _dflowRaw: raw,
       }));
-      qcache.set(dfKey, { at: Date.now(), p });
-      p.catch(() => qcache.delete(dfKey));
-      priced = await p.catch(() => null);
+      qcache.set(dfKey, { at: Date.now(), p: dfPromise });
+      dfPromise.catch(() => qcache.delete(dfKey));
     }
-  }
-  if (!priced) {
-    try { priced = await cachedQuote(q.toString()); }
-    catch (e) {
-      if (!opts?.ticket || !/quote (400|404|422) /.test(String(e))) throw e;
-      q.delete("instructionVersion"); priced = await cachedQuote(q.toString());
+    // Best-Execution Multi-Router Race: compete DFlow JIT vs Jupiter Metis in parallel and pick strictly higher outAmount
+    const [dfRes, jupRes] = await Promise.allSettled([dfPromise, fetchJup()]);
+    const dfQ = dfRes.status === "fulfilled" ? dfRes.value : null;
+    const jupQ = jupRes.status === "fulfilled" ? { ...jupRes.value, router: "jupiter" as const } : null;
+    if (dfQ && jupQ) {
+      const dfOut = BigInt(dfQ.outAmount || "0");
+      const jupOut = BigInt(jupQ.outAmount || "0");
+      priced = jupOut > dfOut ? jupQ : dfQ;
+    } else {
+      priced = dfQ || jupQ;
     }
+    if (!priced) {
+      throw (dfRes.status === "rejected" ? dfRes.reason : jupRes.status === "rejected" ? jupRes.reason : new Error("No swap quote available"));
+    }
+  } else {
+    priced = await fetchJup();
   }
   const j = structuredClone(priced);
   if (opts?.ticket && !auto) {
