@@ -6,7 +6,7 @@ import { ACCOUNT, MENU, OLD_PAGES, TOOLS, landingOf, menuFor, toolView } from ".
 const route = (href: string) => existsSync(new URL("../app" + href.split("?")[0] + "/page.tsx", import.meta.url));
 
 test("core entries in main menu, and every one leads to a page that exists", () => {
-  assert.deepEqual(MENU.map((m) => m.label), ["Trade", "Predict", "Portfolio"]);
+  assert.deepEqual(MENU.map((m) => m.label), ["Perps", "Predict", "Portfolio"]);
   for (const m of MENU) assert.ok(route(m.href), m.href);
   for (const t of TOOLS) assert.ok(route(t.href), t.href);
   for (const a of ACCOUNT) assert.ok(route(a.href), a.href);

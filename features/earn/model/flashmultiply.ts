@@ -163,10 +163,8 @@ export const ALLOWED_MULTIPLY_PROGRAMS = new Set<string>([
   ATA_PROGRAM,
   KLEND,
   JUPITER_V6,
-  "DF1ow4tspfHX9JwWJsAb9epbkA8hmpSEAtxXy1V27QBH", // DFlow JIT Router
   "jupr81YtYssSyPt8jbnGuiWon5f6x9TcDEFxYe3Bdzi", // Jupiter Lend Fluid Vaults
   "So1endDq2YkqhipRh3WViPa8hdiSpxWy6z3Z6tMCpAo", // Save (Solend) Main Pool
-  "MFv2hWf31Z9kbCa1snEPYctwafyhdvnV7FZnsebVacA", // 0.xyz (Project 0 / Marginfi v2)
 ]);
 
 export const SF_SCALE = 1n << 60n;
@@ -635,17 +633,16 @@ export interface MultiplyPlan {
 }
 
 export function maxSafeLeverageFor(maxLtvPct: number, side: "long" | "short" = "long", debtBorrowFactorPct = 100): number {
-  const factor = maxLtvPct >= 88 ? 0.985 : 0.96;
-  const safeLtv = Math.max(0.1, Math.min(0.938, (maxLtvPct / 100) * factor));
+  const safeLtv = Math.max(0.1, Math.min(0.85, (maxLtvPct / 100) * 0.92));
   const bf = Math.max(1, (debtBorrowFactorPct || 100) / 100);
   if (side === "short") {
     const denom = bf - safeLtv;
-    if (denom <= 0.05) return 8.0;
-    return Math.min(8.0, Math.max(1.0, Math.floor((safeLtv / denom) * 10) / 10));
+    if (denom <= 0.05) return 5.0;
+    return Math.max(1.0, Math.floor((safeLtv / denom) * 10) / 10);
   }
   const eff = safeLtv / bf;
-  if (eff >= 0.938) return 16.0;
-  return Math.min(16.0, Math.max(1.0, Math.floor((1 / (1 - eff)) * 10) / 10));
+  if (eff >= 0.85) return 5.0;
+  return Math.max(1.0, Math.floor((1 / (1 - eff)) * 10) / 10);
 }
 
 export function computeMultiplyPlan(inp: MultiplyPlanInput): MultiplyPlan | { ok: false; message: string } {
@@ -694,7 +691,7 @@ export function computeMultiplyPlan(inp: MultiplyPlanInput): MultiplyPlan | { ok
   const expectedLtvPct = (weightedDebtUsd / collUsd) * 100;
   const worstCollUsd = inp.side === "long" ? collUsd * (1 - slipFrac) : inp.marginUsd + notionalUsd * (1 - slipFrac);
   const worstCaseLtvPct = (weightedDebtUsd / worstCollUsd) * 100;
-  if (worstCaseLtvPct > inp.collMaxLtvPct * 0.985) {
+  if (worstCaseLtvPct > inp.collMaxLtvPct * 0.96) {
     return {
       ok: false,
       message: `At ${(inp.slippageBps / 100).toFixed(2)}% slippage, weighted LTV would reach ${worstCaseLtvPct.toFixed(1)}% (limit ${inp.collMaxLtvPct}%). Lower leverage slightly.`,

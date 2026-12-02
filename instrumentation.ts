@@ -34,15 +34,16 @@ export async function register() {
   if (ROLE !== "web" && process.env.ET_STANDBY !== "1" && process.env.TG_BOT_TOKEN) import("./features/telegram/server/bot").then((m) => m.startBot()).catch(() => undefined);
   // chart alerts (drawings, indicators) are watched beside the bot, said through it when it runs (features/alerts/server/monitor.ts)
   if (ROLE !== "web" && process.env.ET_STANDBY !== "1") import("./features/alerts/server/monitor").then((m) => m.startChartAlerts()).catch((error) => console.error("[chart alerts] initialization failed", error));
-  // Legacy perp background scanners (330MB Jupiter Perps GPA, ~71k Phoenix whales GPA, liqmap, venue log)
-  // are disabled by default in Pure Money-Block mode to cut RAM & p99 latency. Set ET_ENABLE_LEGACY_PERPS=1 to re-enable.
-  const legacyPerps = process.env.ET_ENABLE_LEGACY_PERPS === "1";
-  if (legacyPerps && ROLE === "worker" && process.env.ET_STANDBY !== "1") import("./features/perps/server/jupliq").then((m) => m.jupLiq()).catch(() => undefined);
+  // the news engine lives in the route's module (like the token state): one request to this process starts it
+  // Jupiter Perps' open positions are found and followed in the worker (a 330 MB scan each quarter hour); the web
+  // process asks it for them (features/perps/server/jupliq.ts)
+  if (ROLE === "worker" && process.env.ET_STANDBY !== "1") import("./features/perps/server/jupliq").then((m) => m.jupLiq()).catch(() => undefined);
   if (ROLE !== "web") setTimeout(() => { fetch(`http://127.0.0.1:${process.env.PORT || 3000}/api/worker/news/front`).then((r) => r.arrayBuffer()).catch(() => undefined); }, 4000).unref?.();
-  // Warm Prime 4-Pool markets + StockMesh tradable equities + LP yields at boot
+  // the first visitor after a start should not be the one who waits for a cold read (measured 18 Nov 2026: the
+  // releases calendar 7.6 s, the front page's panel 1.2 s): each is asked for once here, one after another
   if (ROLE !== "web") setTimeout(async () => {
     const selfOrigin = `http://127.0.0.1:${process.env.PORT || 3000}`;
-    for (const path of ["/api/prime/markets", "/api/worker/releases", "/api/worker/front", "/api/worker/lpyields", "/api/tokens/stocks?part=tradable", "/api/tokens/stocks?part=tradable&slim=1"]) {
+    for (const path of ["/api/worker/releases", "/api/worker/front", "/api/worker/lpyields", "/api/tokens/stocks?part=tradable", "/api/tokens/stocks?part=tradable&slim=1"]) {
       await fetch(`${selfOrigin}${path}`, { signal: AbortSignal.timeout(30_000) }).then((r) => r.arrayBuffer()).catch(() => undefined);
     }
     setInterval(() => {
@@ -50,9 +51,11 @@ export async function register() {
       fetch(`${selfOrigin}/api/tokens/stocks?part=tradable&slim=1`, { signal: AbortSignal.timeout(10_000) }).then((r) => r.arrayBuffer()).catch(() => undefined);
     }, 22_000).unref?.();
   }, 8000).unref?.();
-  if (legacyPerps && ROLE !== "web") Promise.all([import("./features/perps/server/markethistory"), import("./features/perps/server/venues")]).then(([h, v]) => h.startVenueLog(() => v.venuesBoard())).catch(() => undefined);
+  // what every venue quotes, written down every hour (features/perps/server/markethistory.ts)
+  if (ROLE !== "web") Promise.all([import("./features/perps/server/markethistory"), import("./features/perps/server/venues")]).then(([h, v]) => h.startVenueLog(() => v.venuesBoard())).catch(() => undefined);
   if (ROLE !== "web") (await import("./features/stocks/server/equityCare")).startEquityCare();
-  if (legacyPerps && ROLE !== "web") {
+  // whales (~71k Phoenix accounts GPA scan), liquidation maps, and deterministic Scout observation collector run in worker only
+  if (ROLE !== "web") {
     setTimeout(() => { import("./features/perps/server/whales").then(({ whales }) => whales()).catch(() => undefined); }, 6000).unref?.();
     setTimeout(() => { import("./features/perps/server/liqmap").then(({ liqMaps }) => liqMaps()).catch(() => undefined); }, 9000).unref?.();
     if (process.env.ET_STANDBY !== "1") {
@@ -72,12 +75,9 @@ export async function register() {
   }
   if (ROLE === "worker") { warmTokens(); return; } // the worker never touches the trading path
   const { live } = await import("./features/perps/server/live");
-  if (ROLE === "web") {
-    const { startPulseMirror, startWhalesMirror } = await import("./features/markets/server/initial");
-    startPulseMirror();
-    if (legacyPerps) startWhalesMirror();
-  } else warmTokens();
-  if (legacyPerps) { try { live(); } catch { /* legacy perp hub disabled in Money-Block mode */ } }
+  if (ROLE === "web") { const { startPulseMirror, startWhalesMirror } = await import("./features/markets/server/initial"); startPulseMirror(); startWhalesMirror(); }
+  else warmTokens();
+  try { live(); } catch { /* the market routes report the failure */ }
   const { spawn } = await import("node:child_process");
   const path = await import("node:path");
   const root = process.env.APP_ROOT || process.cwd();
@@ -132,7 +132,7 @@ export async function register() {
     warmPredict();
     setInterval(warmPredict, 20_000).unref?.();
   }, 4000).unref?.();
-  // the markets' own history is written from the first minutes, not from the first visitor (legacy perps only)
-  if (legacyPerps) setTimeout(() => { Promise.all([import("./features/perps/server/markethistory"), import("./features/perps/server/live")]).then(([h, l]) => h.startTickLog(() => l.live().list())).catch(() => undefined); }, 9000).unref?.();
+  // the markets' own history is written from the first minutes, not from the first visitor
+  setTimeout(() => { Promise.all([import("./features/perps/server/markethistory"), import("./features/perps/server/live")]).then(([h, l]) => h.startTickLog(() => l.live().list())).catch(() => undefined); }, 9000).unref?.();
   // points background sync runs in worker (or dev ROLE=all) below, never on the web trading hot path
 }

@@ -12,13 +12,6 @@ const EMBEDDED_VENUE_PROGRAMS = new Set<string>([
   orderPrograms.jupiter,
   orderPrograms.gmx,
   orderPrograms.stock,
-  "DF1ow4tspfHX9JwWJsAb9epbkA8hmpSEAtxXy1V27QBH", // DFlow JIT Aggregator v4
-  "MFv2hWf31Z9kbCa1snEPYctwafyhdvnV7FZnsebVacA", // 0.xyz / Marginfi v2 Cross-Margin
-  "jupr81YtYssSyPt8jbnGuiWon5f6x9TcDEFxYe3Bdzi", // Jupiter Lend / Fluid Vaults
-  "So1endDq2YkqhipRh3WViPa8hdiSpxWy6z3Z6tMCpAo", // Save / Solend Lending
-  "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P", // Pump.fun Direct Bonding Curve
-  "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA", // PumpSwap AMM
-  "j1o2qRpjcyUwEvwtcfhEQefh773ZgjxcVRry7LDqg5X", // Jupiter Trigger / Limit
   "EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih", // Phoenix Eternal
   "EMBERpYNE6ehWmXymZZS2skiFmCa9V5dp14e1iduM5qy", // Phoenix Ember collateral
   "F1ightu9cujFYo34k9CabifLrJT8qzfDVM2Q7BqhJn2W", // Phoenix Flight builder proxy
@@ -35,9 +28,7 @@ const EMBEDDED_COMMON_PROGRAMS = new Set<string>([
   "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
   "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
   "Ed25519SigVerify111111111111111111111111111",
-  "Sysvar1nstructions1111111111111111111111111",
   "DoVEsk76QybCEHQGzkvYPWLQu9gzNoZZZt3TPiL597e",
-  "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95", // Lighthouse tx guard
 ]);
 
 /**

@@ -1,9 +1,8 @@
 import { PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import { TOKEN_PROGRAM, maxSafeLeverageFor } from "./flashmultiply.ts";
 
-export type LendingPoolVenue = "kamino" | "juplend" | "save" | "p0";
+export type LendingPoolVenue = "kamino" | "juplend" | "save";
 
-export const P0_MARGINFI_PROGRAM = "MFv2hWf31Z9kbCa1snEPYctwafyhdvnV7FZnsebVacA";
 export const JUP_LEND_VAULTS_PROGRAM = "jupr81YtYssSyPt8jbnGuiWon5f6x9TcDEFxYe3Bdzi";
 export const SAVE_LENDING_PROGRAM = "So1endDq2YkqhipRh3WViPa8hdiSpxWy6z3Z6tMCpAo";
 export const SAVE_MAIN_MARKET = "4UpD2fh7xH3VP9QQaXtsS1YY3bxzWhtfpks7FatyKvdY";
@@ -17,9 +16,6 @@ export interface LendPoolCandidate {
   venue: LendingPoolVenue;
   poolId: string;
   vaultId?: number;
-  debtMint?: string;
-  debtDecimals?: number;
-  debtPriceUsd?: number;
   reserveId: string;
   usdcReserveId: string;
   market: string;
@@ -189,44 +185,15 @@ export function mergeMultiPoolMarkets(allPools: readonly LendPoolCandidate[], fe
 /** Max safe leverage helper for Jupiter Lend Fluid vaults (zero borrowFactor drag, cf in 0..100). */
 export function jupLendMaxLongLeverage(collateralFactorPct: number): number {
   if (!(collateralFactorPct >= 30)) return 0;
-  // Unlocks real on-chain Jupiter Lend vault leverage: 94% CF correlated LST/SOL vaults -> 13.4x, 92% -> 10.6x, 90% -> 8.8x
-  const factor = collateralFactorPct >= 88 ? 0.985 : 0.97;
-  const safeLtv = Math.min(0.938, (collateralFactorPct / 100) * factor);
-  if (safeLtv >= 0.938) return 16.0;
-  return Math.min(16.0, Math.max(1.2, Math.floor((1 / (1 - safeLtv)) * 10) / 10));
+  // Cap at 5.5x for 85%+ LTV vaults while keeping 8% slippage/price buffer below max LTV
+  const safeLtv = Math.min(0.84, (collateralFactorPct / 100) * 0.94);
+  if (safeLtv >= 0.84) return 5.5;
+  return Math.max(1.2, Math.floor((1 / (1 - safeLtv)) * 10) / 10);
 }
 
 /** Max safe leverage helper for Save (Solend) reserves (uses loanToValuePct and borrowWeightPct). */
 export function saveMaxLeverage(ltvPct: number, side: "long" | "short", borrowWeightPct = 100): number {
   return maxSafeLeverageFor(ltvPct, side, borrowWeightPct);
-}
-
-/**
- * Max safe leverage helper for 0.xyz (Project 0 / Marginfi v2) unified cross-margin banks.
- *  - Long (asset collateral, USDC debt): effective LTV = assetWeightInit / usdcLiabilityWeightInit.
- *  - Short (USDC collateral, asset debt): (L + 1) * usdcAssetWeightInit * 0.88 >= L * assetLiabilityWeightInit.
- */
-export function p0MaxLeverage(
-  assetWeightInit: number,
-  liabilityWeightInit: number,
-  side: "long" | "short",
-  usdcAssetWeightInit = 1.0,
-  usdcLiabilityWeightInit = 1.1,
-): number {
-  if (side === "long") {
-    if (!(assetWeightInit >= 0.35) || !(usdcLiabilityWeightInit > 0)) return 0;
-    const rawLtv = Math.min(0.95, assetWeightInit / usdcLiabilityWeightInit);
-    const safeLtv = Math.min(0.92, rawLtv * 0.97);
-    if (safeLtv < 0.25) return 0;
-    const lev = Math.floor((1 / (1 - safeLtv)) * 10) / 10;
-    return lev >= 1.2 ? Math.min(12.0, lev) : 0;
-  }
-  if (!(liabilityWeightInit >= 1.0) || !(usdcAssetWeightInit >= 0.8)) return 0;
-  const effColl = usdcAssetWeightInit * 0.94;
-  const denom = liabilityWeightInit - effColl;
-  if (denom <= 0.05) return 8.0;
-  const lev = Math.floor((effColl / denom) * 10) / 10;
-  return lev >= 1.2 ? Math.min(8.0, lev) : 0;
 }
 
 // ---- Zero-SDK Save (Solend) Main Pool Obligation Decoder & Instruction Builders ----

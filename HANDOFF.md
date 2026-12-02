@@ -1,53 +1,6 @@
 # Chart interaction handoff
 
-## Remodel by everytick-release (canonical `497f80a`, live release 20261202052646, checked 2 Dec 2026)
-
-Nine commits on top of our `77d3d68` (1–2 Dec UTC, 83 files), merged here as `57e42a2`; test 1342/1342, tsc, build
-all pass. `npm ci` fails on canonical (package.json gained p0-ts-sdk, pump-sdk, pump-swap-sdk, spl-token, bn.js
-but package-lock.json was not regenerated): install with `npm install --no-package-lock` locally.
-- "Zero-Perp": the Perps desk is now "Trade" (`features/os/OrderBlock.tsx` → `features/prime/PrimeTicket.tsx`):
-  1× spot (DFlow / Jupiter) and "Prime" margin up to ~4.4× with 0% funding (Kamino, Jupiter Lend, Save, 0.xyz).
-  No Phoenix / GMX / Jupiter Perps ticket; the book, whales, funding, liq map, maker and options blocks are archived
-  (`archivedBlock`), legacy perp scanners off unless `ET_ENABLE_LEGACY_PERPS=1`.
-- Nav: Home · Trade · Predict · Lego (`features/lego/MoneyLegoStudio.tsx` + Earn) · Portfolio (+ Spend-to-Own block).
-- Alpha email gate opened to the public (`AlphaPage` "Terminal is open").
-- Earn: WSOL-debt LST Multiply vaults on Jupiter Lend (JupSOL / INF / JitoSOL / japanSOL / mSOL, up to ~13×) —
-  part of the on-hold yield looping spec (below) is now there.
-- Board chart = `features/prime/PrimeChart.tsx`: majors use our `ChartPane` (rail, patterns, drawings work), but
-  (a) `symbol` is now `BTC`, not `BTC:ws`, so drawings saved on the old board chart (`et-draw:BTC:ws`) do not show;
-  (b) no `alertSymbol`, so drawing / pattern alerts are not offered on the board chart; (c) `chips={[]}`: no
-  Layers menu ("My position" is always on).
-- Our work no longer shown: Portfolio "Today's PnL (UTC) / All-time PnL" row (`EtPnlRow` removed; model and
-  `/api/portfolio/routed` still in the tree); the set-leverage figure (Trade's positions block is now
-  `PrimePositionsBlock`; Phoenix positions are still listed and closable in Portfolio).
-- Stale words: the Trade desk guide still says "whale markers and liquidation levels"; Portfolio's empty state has
-  "Trade perps".
-
-### Put back after the remodel (owner, 2 Dec 2026: "bring them all back"; not deployed yet)
-- Board chart drawings: `features/prime/PrimeChart.tsx` `TickingPrimeChart` keeps them as `<market>:ws` again; the
-  ones drawn since the remodel (`et-draw:<market>`) are joined once (`features/charts/model/drawmerge.ts`
-  `adoptDrawings`, mark `et-draw-adopted:<market>:ws<<market>`; the plain key is left as it was). The plain key was
-  also the old standalone terminal's (`features/terminal/Trade.tsx`, no longer routed), so its lines join too.
-- Drawing / pattern alerts: `alertSymbol={tickingSymbol}`; the server watcher reads the same `/api/live/candles`.
-  Only the Ticking (majors) path has them; spot tokens (TokenChart) and stocks never had drawing alerts.
-- Portfolio "Today's PnL (UTC) / All-time PnL" row back under the equity figure (`EtPnlRow`). Prime positions
-  (`v.atomic`) are left out (no entry price; their collateral would only dilute the return). The 00:00 UTC mark is
-  now read from hourly `/api/live/candles` (`markAtFromBars`): `/api/live/history` has had no points since the
-  remodel turned the market-history writer off. Also fixed a step-1 bug: the 00:00 marks request was dropped
-  whenever the symbol list was recomputed and never asked again, so "today" left out the move since 00:00.
-- "My liq" layer (owner, 2 Dec 2026: "turn My liq on and off from the Layers menu"): one's Prime liquidation
-  lines (`prime-liq:<position>` from `useSpotBag`) on the board's Ticking chart, the spot fallback chart and the
-  token board's chart (`TokenChart` prop `myLiq`). `features/prime/model/myliq.ts` + `useMyLiq` (localStorage
-  `et-chart-my-liq`, on unless turned off, one choice for every chart). A chart wider than 860 px shows it as a
-  toolbar chip, narrower inside Layers (the app-wide `.toolbar-chips` / `.toolbar-more` container rule).
-  Checked (scratch `remodel/myliq.mjs`): chip off hides the liq line and keeps the entry line; after a reload at
-  860 px the Layers menu shows it unchecked; on again brings the line back.
-- Checked with fixtures (scratch `remodel/restore.mjs`, `remodel/pf2.mjs`): old + new line both listed, Alert
-  posts `{symbol: BTC, interval: 3600, drawingId: old-line}`; today −$0.55 = Phoenix +1.98 − GMX 2.53 by hand.
-
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Before the remodel, live (Frankfurt + Tokyo) was `77d3d68`, release
-  20261201151034 (2 Dec 2026 KST: positions show the leverage set, fixed; canonical had not moved; deploy22 scratch
-  copy; live chunk 7883-e66e813045e56470.js). Before: `341d1c5`, release
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `341d1c5`, release
   20261201145149 (1 Dec 2026 KST: pattern alerts / target ratios drop-down / axis tags / Fit targets, drawings list,
   pane resize, touch handles and loupe; canonical had not moved; deploy21 scratch copy; live chunks
   app/os/page-49cdc75eb9598ccd.js, 1125-859442fc7c4eb967.js). Before: `d9bf897`, release
@@ -62,7 +15,7 @@ but package-lock.json was not regenerated): install with `npm install --no-packa
   everytick-ops' `c530385` carried our `a24e67f` (Phoenix activation diagnostics + raw trader-account check). Our deploy of `a24e67f` lost this Mac's network mid-run (07:50Z, about an hour): the Frankfurt
   install still finished (SSM c41e7892 Success); Tokyo got `a24e67f`'s successor through everytick-ops' own deploy.
 - Positions show the leverage set, fixed (owner, 2 Dec 2026: "I opened at 10×, why 9.8×, and 7× before? show the
-  leverage I set"). Live (77d3d68, 20261201151034). The moving figure was value ÷ (margin + profit); an isolated position also opens
+  leverage I set"). Not live yet. The moving figure was value ÷ (margin + profit); an isolated position also opens
   with 2% more margin than value ÷ leverage (relay: fees and spread), so it read 9.8× at once and fell as profit grew.
   Now `Pos.setLev` (model/account.ts): what the ticket recorded when the order went through
   (`features/perps/setleverage.ts`, localStorage `et-set-leverage-v1`, by wallet · market · side · cross/iso), or for an
@@ -404,18 +357,6 @@ but package-lock.json was not regenerated): install with `npm install --no-packa
 - Earlier tasks on this branch (trade markers outside candle wicks `1a824eb`, channel/rectangle fill drag `869b49e`,
   price-axis drag gear `b29612c`) are complete and live; the first two's notes and checks are in this file at
   `83ddbb4`.
-
-## On hold: LST/SOL yield looping (owner, 2 Dec 2026: checked against "solana_yield_looping_architecture_spec.md", then "hold")
-
-- Already there (features/earn/server/flashmultiply.ts, jupmultiply.ts, savemultiply.ts, AtomicMultiplyPanel): the
-  one-transaction loop (Kamino flash borrow → Jupiter swap → deposit / borrow on Kamino, Jupiter Lend or Save → flash
-  repay, v0 + lookup tables), its one-transaction unwind, simulation before signing, our fee, Net Carry APY, max safe
-  leverage and the liquidation price. LSTs (JitoSOL, JupSOL, mSOL, INF) are bought with USDC debt: directional.
-- Missing for the spec: LST collateral with SOL debt (the carry trade), eMode (safe LTV is capped at 85% × 0.92,
-  about 5×), the LST staking APY (Sanctum / Jito) in the net APY, the depeg liquidation buffer, break-even days,
-  guardrails (red on negative carry, 5–8× default), a keeper (utilization alerts, auto-deleverage: needs a delegated
-  authority design), a simulate endpoint.
-- Suggested order when resumed: step 1 the SOL-debt loop with its figures; the keeper after.
 
 ## Planned, not built: orders from a drawn line (owner, 28 Nov 2026: plan A, "write it down, don't add it yet")
 

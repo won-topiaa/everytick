@@ -7,7 +7,6 @@ import {
   jupLendMaxLongLeverage,
   mergeMultiPoolMarkets,
   netCarryApyFor,
-  p0MaxLeverage,
   rankLendPools,
   saveMaxLeverage,
   type LendPoolCandidate,
@@ -186,40 +185,4 @@ test("decodeSaveObligation parses 1300-byte mainnet Solend/Save obligation layou
   assert.equal(d.borrows[0].reserve, borRes.toBase58());
   assert.equal(d.borrows[0].borrowedAmountAtoms, 5_000_000_000n);
   assert.equal(SAVE_MAIN_MARKET.length, 44);
-});
-
-test("p0MaxLeverage computes safe 0.xyz cross-margin long & short leverage and ranks in 4-pool router", () => {
-  // SOL on 0.xyz: aw=0.80, lw=1.14 against USDC (aw=1.0, lw=1.10)
-  const solLong = p0MaxLeverage(0.8, 1.14, "long");
-  const solShort = p0MaxLeverage(0.8, 1.14, "short");
-  assert.ok(solLong >= 3.2 && solLong <= 3.6, `expected ~3.3x, got ${solLong}`);
-  assert.ok(solShort >= 4.2 && solShort <= 5.0, `expected ~4.7x, got ${solShort}`);
-  // High-LTV Jupiter Lend vaults unlock 8.8x (90% CF), 10.6x (92% CF), and 13.4x (94% CF WSOL LST Multiply)
-  assert.ok(jupLendMaxLongLeverage(90) >= 8.5);
-  assert.ok(jupLendMaxLongLeverage(92) >= 10.0);
-  assert.ok(jupLendMaxLongLeverage(94) >= 13.0);
-
-  // High liability weight asset (e.g. lw=2.5) is not safely shortable
-  assert.equal(p0MaxLeverage(0.5, 2.5, "short"), 0);
-
-  // 4-pool merge includes p0 and elevates short leverage when p0 beats Save/Kamino
-  const k = makePool({ venue: "kamino", maxShortLeverage: 1.6, borrowApy: 0.08, availBorrowUsd: 5_000_000 });
-  const p0 = makePool({
-    venue: "p0",
-    poolId: "p0:sol",
-    maxLongLeverage: solLong,
-    maxShortLeverage: solShort,
-    borrowApy: 0.055,
-    usdcSupplyApy: 0.054,
-    availBorrowUsd: 2_500_000,
-    availUsdcUsd: 1_500_000,
-  });
-  const merged = mergeMultiPoolMarkets([k, p0], 2);
-  assert.equal(merged[0].poolCount, 2);
-  assert.equal(merged[0].bestShortPool, "p0");
-  assert.equal(merged[0].maxShortLeverage, solShort);
-
-  const ranked = rankLendPools([k, p0], "short", 2.5, 500);
-  assert.equal(ranked.length, 1);
-  assert.equal(ranked[0].venue, "p0");
 });

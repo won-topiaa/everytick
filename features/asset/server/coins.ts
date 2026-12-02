@@ -6,7 +6,6 @@
  */
 import "server-only";
 import type { CoinFacts } from "@/features/asset/model/research";
-import { cgApiRequest } from "@/features/spot/server/coingecko";
 
 const KEEP_MS = 10 * 60_000;
 const G = globalThis as { __etCoins?: Map<string, { at: number; facts: CoinFacts | null }> };
@@ -19,8 +18,7 @@ export async function coinFacts(symbols: string[]): Promise<Record<string, CoinF
   const stale = symbols.filter((s) => !cache.has(s) || now - cache.get(s)!.at > KEEP_MS);
   if (stale.length) {
     try {
-      const req = cgApiRequest("/coins/markets?vs_currency=usd&include_tokens=top&symbols=" + [...new Set(stale.map(coinOf))].join(","));
-      const r = await fetch(req.url, { signal: AbortSignal.timeout(8000), headers: req.headers });
+      const r = await fetch("https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&include_tokens=top&symbols=" + [...new Set(stale.map(coinOf))].join(","), { signal: AbortSignal.timeout(8000), headers: { accept: "application/json" } });
       if (r.ok) {
         const rows = await r.json() as Record<string, unknown>[];
         const by = new Map(rows.map((x) => [String(x.symbol).toLowerCase(), x]));

@@ -10,7 +10,6 @@ import { USDC } from "@/features/wallet/model/pnl";
 import { rpc } from "@/lib/server/rpc";
 import { jupHeaders, jupTradeFetch, JUP_HOST } from "@/features/spot/server/jupbudget";
 import { lookupTables, quote, toInstruction, type Quote } from "@/features/spot/server/swap";
-import { dflowSwapInstructions, type DflowRawQuote } from "@/features/spot/server/dflow";
 import { COMPUTE_BUDGET, MAX_UNITS } from "../model/combo";
 import {
   ATA_PROGRAM,
@@ -117,27 +116,8 @@ if (!SWAP_ROUTERS.some((u) => isJupHost(u))) SWAP_ROUTERS.push(JUP_HOST + "/swap
 type JupIx = { programId: string; accounts: { pubkey: string; isSigner: boolean; isWritable: boolean }[]; data: string };
 
 export async function jupSwapInstructionsRaw(q: Quote, user: string): Promise<{ body: TransactionInstruction[]; tables: string[] }> {
-  const { fee, requested, auto, router: routerKind, _dflowRaw, ...quoteResponse } = q;
-  void fee; void requested; void auto;
-  if (routerKind === "dflow" && _dflowRaw) {
-    const dfQuote: DflowRawQuote = { ..._dflowRaw, slippageBps: q.slippageBps, otherAmountThreshold: q.otherAmountThreshold };
-    const ins = await dflowSwapInstructions(dfQuote, user, {
-      wrapAndUnwrapSol: false,
-      dynamicComputeUnitLimit: false,
-      prioritizationFeeLamports: 0,
-      timeoutMs: 9000,
-    });
-    const raw = [
-      ...(ins.setupInstructions || []),
-      ins.swapInstruction,
-      ...(ins.cleanupInstruction ? [ins.cleanupInstruction] : []),
-      ...(ins.otherInstructions || []),
-    ];
-    return {
-      body: raw.filter((ix) => ix.programId !== COMPUTE_BUDGET).map(toInstruction),
-      tables: ins.addressLookupTableAddresses || [],
-    };
-  }
+  const { fee, requested, ...quoteResponse } = q;
+  void fee; void requested;
   // wrapAndUnwrapSol: false keeps wSOL directly inside user's wSOL ATA so Kamino flashBorrow/deposit/borrow/repay compose with 0 wrap overhead (~12k CU saved).
   const payload = JSON.stringify({
     quoteResponse,
@@ -264,8 +244,8 @@ export async function listAtomicMultiplyMarkets(): Promise<AtomicMultiplyMarket[
       const availBorrowUsd = Math.max(0, r.suppliedUsd - r.borrowedUsd);
       if (r.suppliedUsd < minSupplied || availBorrowUsd < minAvail) continue;
       const perpSymbol = canonicalAtomicPerpSymbol(r.symbol);
-      // Unlock all liquid Kamino KLend V2 reserves (Main, Altcoins, xStocks, JLP, LSTs, DeFi) with verified symbol & depth
-      if (!/^[A-Za-z0-9._-]{1,16}$/.test(r.symbol)) continue;
+      const up = r.symbol.toUpperCase();
+      if (!supported.has(up) && !supported.has(perpSymbol) && !isIsolatedSpecialized && perpSymbol !== "GOLD") continue;
       candidates.push({ cfg, usdc, r, perpSymbol, availBorrowUsd });
       decodeIds.push(r.id);
     }

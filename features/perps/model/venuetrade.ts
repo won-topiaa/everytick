@@ -99,14 +99,13 @@ export interface VenuePosition {
   entry: number | null; mark: number | null; liq: number | null; pnlUsd: number | null; leverage: number | null;
   /** Net annualized carry rate fraction (positive = trader receives, negative = trader pays) */
   carryYear?: number | null;
-  /** Present for 1-TX low-leverage spot-backed positions across Kamino / Jupiter Lend / Save / 0.xyz so UI closes them atomically via /api/swap/txm */
+  /** Present for 1-TX low-leverage spot-backed perp positions across Kamino / Jupiter Lend / Save so UI closes them atomically via /api/swap/txm */
   atomic?: {
-    protocol?: "kamino" | "juplend" | "save" | "p0";
+    protocol?: "kamino" | "juplend" | "save";
     collReserveId: string;
     debtReserveId: string;
     vaultId?: number;
     positionId?: number;
-    accountAddress?: string;
   } | null;
 }
 

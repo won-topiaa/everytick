@@ -15,7 +15,6 @@ import { AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, SystemProgr
 import { rpc } from "../../../lib/server/rpc";
 
 import { jupHeaders, jupTradeFetch, JUP_HOST } from "./jupbudget";
-import { dflowEnabled, dflowQuote, dflowSwapInstructions, dflowVenues, normalizeDflowRoutePlan, type DflowRawQuote } from "./dflow";
 import { pickTip, TIP_SWQOS, TIP_DUAL } from "../../perps/server/tips";
 import { autoSlippageBps } from "./autoslip";
 import { referrerFor } from "../../points/server/db";
@@ -56,15 +55,10 @@ export async function swapVenues(): Promise<Catalogue> {
   if (Date.now() < retryCatalogueAt) return catalogue;
   loadingCatalogue = (async () => {
     try {
-      const [dflowList, jupRes] = await Promise.allSettled([
-        dflowEnabled() ? dflowVenues(3500) : Promise.resolve([]),
-        router("/program-id-to-label", undefined, 3500).then(async (r) => (r.ok ? Object.values(await r.json()) : [])),
-      ]);
-      const combined = [
-        ...(dflowList.status === "fulfilled" ? dflowList.value : []),
-        ...(jupRes.status === "fulfilled" ? jupRes.value : []),
-      ];
-      const venues = [...new Set(combined.filter(validVenueLabel))].sort((a, b) => a.localeCompare(b, "en"));
+      const response = await router("/program-id-to-label", undefined, 3500);
+      if (!response.ok) throw new Error("Venue directory unavailable");
+      const programs = await response.json();
+      const venues = [...new Set(Object.values(programs).filter(validVenueLabel))].sort((a, b) => a.localeCompare(b, "en"));
       if (!venues.length) throw new Error("Empty venue directory");
       catalogue = { venues, asOf: new Date().toISOString().slice(0, 10) };
       retryCatalogueAt = Date.now() + 3600_000;
@@ -126,10 +120,6 @@ export interface Quote {
   slippageBps: number; priceImpactPct: string; swapUsdValue?: string; platformFee?: { amount: string; feeBps: number } | null;
   routePlan: RouteLeg[];
   contextSlot?: number; timeTaken?: number;
-  /** router backend that produced this quote */
-  router?: "dflow" | "jupiter";
-  /** exact upstream DFlow quoteResponse passed back to POST /swap-instructions */
-  _dflowRaw?: DflowRawQuote;
   /** ours */
   fee?: { bps: number; lamports: number; side: "buy" | "sell"; treasury: string; mint?: "SOL" | "USDC"; atoms?: number } | null;
   auto?: { bps: number; volBps: number | null } | null;
@@ -195,64 +185,11 @@ export async function quote(inputMint: string, outputMint: string, amount: strin
     q.set("dexes", opts.venue);
   }
   if (opts?.ticket) q.set("instructionVersion", "V2");
-  let priced: Quote | null = null;
-  const fetchJup = async (): Promise<Quote> => {
-    try {
-      return await cachedQuote(q.toString());
-    } catch (e) {
-      if (!opts?.ticket || !/quote (400|404|422) /.test(String(e))) throw e;
-      q.delete("instructionVersion");
-      return await cachedQuote(q.toString());
-    }
-  };
-  if (dflowEnabled()) {
-    const dfKey = "dflow:" + inputMint + ":" + outputMint + ":" + swapAmount.toString() + ":" + slippageBps + ":" + (maxAccounts || "") + ":" + (opts?.venue || "") + ":" + (opts?.excludeDexes?.join(",") || "");
-    let dfPromise: Promise<Quote>;
-    const hit = qcache.get(dfKey);
-    if (hit && Date.now() - hit.at < 2500) {
-      dfPromise = hit.p;
-    } else {
-      dfPromise = dflowQuote({
-        inputMint,
-        outputMint,
-        amount: swapAmount.toString(),
-        slippageBps: Number(slippageBps),
-        maxAccounts,
-        excludeDexes: opts?.excludeDexes,
-        dexes: opts?.venue,
-      }).then((raw): Quote => ({
-        inputMint: raw.inputMint,
-        outputMint: raw.outputMint,
-        inAmount: raw.inAmount,
-        outAmount: raw.outAmount,
-        otherAmountThreshold: raw.otherAmountThreshold || raw.minOutAmount || raw.outAmount,
-        slippageBps: raw.slippageBps,
-        priceImpactPct: raw.priceImpactPct || "0",
-        platformFee: raw.platformFee ?? null,
-        routePlan: normalizeDflowRoutePlan(raw.routePlan),
-        contextSlot: raw.contextSlot,
-        router: "dflow",
-        _dflowRaw: raw,
-      }));
-      qcache.set(dfKey, { at: Date.now(), p: dfPromise });
-      dfPromise.catch(() => qcache.delete(dfKey));
-    }
-    // Best-Execution Multi-Router Race: compete DFlow JIT vs Jupiter Metis in parallel and pick strictly higher outAmount
-    const [dfRes, jupRes] = await Promise.allSettled([dfPromise, fetchJup()]);
-    const dfQ = dfRes.status === "fulfilled" ? dfRes.value : null;
-    const jupQ = jupRes.status === "fulfilled" ? { ...jupRes.value, router: "jupiter" as const } : null;
-    if (dfQ && jupQ) {
-      const dfOut = BigInt(dfQ.outAmount || "0");
-      const jupOut = BigInt(jupQ.outAmount || "0");
-      priced = jupOut > dfOut ? jupQ : dfQ;
-    } else {
-      priced = dfQ || jupQ;
-    }
-    if (!priced) {
-      throw (dfRes.status === "rejected" ? dfRes.reason : jupRes.status === "rejected" ? jupRes.reason : new Error("No swap quote available"));
-    }
-  } else {
-    priced = await fetchJup();
+  let priced: Quote;
+  try { priced = await cachedQuote(q.toString()); }
+  catch (e) {
+    if (!opts?.ticket || !/quote (400|404|422) /.test(String(e))) throw e;
+    q.delete("instructionVersion"); priced = await cachedQuote(q.toString());
   }
   const j = structuredClone(priced);
   if (opts?.ticket && !auto) {
@@ -341,24 +278,13 @@ async function recentBlockhashCached(): Promise<{ blockhash: string; lastValidBl
  * its compute-budget instructions apart, the swap itself in order, and the lookup tables it uses.
  */
 export async function swapPieces(q: Quote, user: string): Promise<{ budget: JupIx[]; body: JupIx[]; tables: string[] }> {
-  const { fee, requested, auto, router: routerKind, _dflowRaw, ...quoteResponse } = q;
+  const { fee, requested, auto, ...quoteResponse } = q;
   void fee; void requested; void auto;
-  let ins: { computeBudgetInstructions: JupIx[]; setupInstructions: JupIx[]; swapInstruction: JupIx; cleanupInstruction?: JupIx | null; otherInstructions?: JupIx[]; addressLookupTableAddresses: string[]; error?: string };
-  if (routerKind === "dflow" && _dflowRaw) {
-    const dfQuote: DflowRawQuote = { ..._dflowRaw, slippageBps: q.slippageBps, otherAmountThreshold: q.otherAmountThreshold };
-    ins = await dflowSwapInstructions(dfQuote, user, {
-      wrapAndUnwrapSol: true,
-      dynamicComputeUnitLimit: true,
-      prioritizationFeeLamports: { priorityLevelWithMaxLamports: { maxLamports: 400_000, priorityLevel: "medium" } },
-      timeoutMs: 10_000,
-    });
-  } else {
-    const body = { quoteResponse, userPublicKey: user, wrapAndUnwrapSol: true, dynamicComputeUnitLimit: true, prioritizationFeeLamports: { priorityLevelWithMaxLamports: { maxLamports: 400_000, priorityLevel: "medium" } } };
-    const r = await router("/swap-instructions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, 10000);
-    if (!r.ok) throw new Error("swap " + r.status + " " + (await r.text()).slice(0, 160));
-    ins = await r.json();
-    if (ins.error) throw new Error(ins.error);
-  }
+  const body = { quoteResponse, userPublicKey: user, wrapAndUnwrapSol: true, dynamicComputeUnitLimit: true, prioritizationFeeLamports: { priorityLevelWithMaxLamports: { maxLamports: 400_000, priorityLevel: "medium" } } };
+  const r = await router("/swap-instructions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, 10000);
+  if (!r.ok) throw new Error("swap " + r.status + " " + (await r.text()).slice(0, 160));
+  const ins = await r.json() as { computeBudgetInstructions: JupIx[]; setupInstructions: JupIx[]; swapInstruction: JupIx; cleanupInstruction?: JupIx | null; otherInstructions?: JupIx[]; addressLookupTableAddresses: string[]; error?: string };
+  if (ins.error) throw new Error(ins.error);
   return {
     budget: ins.computeBudgetInstructions || [],
     body: [...(ins.setupInstructions || []), ins.swapInstruction, ...(ins.cleanupInstruction ? [ins.cleanupInstruction] : []), ...(ins.otherInstructions || [])],
@@ -369,28 +295,16 @@ export const toInstruction = (ix: JupIx) => toIx(ix);
 
 export async function buildSwap(q: Quote, user: string, priority: "normal" | "fast" | "turbo", refCode = "", phoenix?: { instructions: TransactionInstruction[]; table: string }): Promise<{ swapTransaction: string; lastValidBlockHeight: number; feeLamports: number; refLamports: number; ticketConfirmation: boolean }> {
   const maxLamports = priority === "turbo" ? 5_000_000 : priority === "fast" ? 1_500_000 : 400_000;
-  const { fee, requested, auto, router: routerKind, _dflowRaw, ...quoteResponse } = q;
+  const { fee, requested, auto, ...quoteResponse } = q;
   void requested; void auto;
-  const prioFee = { priorityLevelWithMaxLamports: { maxLamports, priorityLevel: priority === "turbo" ? "veryHigh" : priority === "fast" ? "high" : "medium" } };
-  let ins: { computeBudgetInstructions: JupIx[]; setupInstructions: JupIx[]; swapInstruction: JupIx; cleanupInstruction?: JupIx | null; otherInstructions?: JupIx[]; addressLookupTableAddresses: string[]; error?: string };
-  if (routerKind === "dflow" && _dflowRaw) {
-    const dfQuote: DflowRawQuote = { ..._dflowRaw, slippageBps: q.slippageBps, otherAmountThreshold: q.otherAmountThreshold };
-    ins = await dflowSwapInstructions(dfQuote, user, {
-      wrapAndUnwrapSol: true,
-      dynamicComputeUnitLimit: true,
-      prioritizationFeeLamports: prioFee,
-      timeoutMs: 10_000,
-    });
-  } else {
-    const body = {
-      quoteResponse, userPublicKey: user, wrapAndUnwrapSol: true, dynamicComputeUnitLimit: true,
-      prioritizationFeeLamports: prioFee,
-    };
-    const r = await router("/swap-instructions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, 10000);
-    if (!r.ok) throw new Error("swap " + r.status + " " + (await r.text()).slice(0, 160));
-    ins = await r.json();
-    if (ins.error) throw new Error(ins.error);
-  }
+  const body = {
+    quoteResponse, userPublicKey: user, wrapAndUnwrapSol: true, dynamicComputeUnitLimit: true,
+    prioritizationFeeLamports: { priorityLevelWithMaxLamports: { maxLamports, priorityLevel: priority === "turbo" ? "veryHigh" : priority === "fast" ? "high" : "medium" } },
+  };
+  const r = await router("/swap-instructions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, 10000);
+  if (!r.ok) throw new Error("swap " + r.status + " " + (await r.text()).slice(0, 160));
+  const ins = await r.json() as { computeBudgetInstructions: JupIx[]; setupInstructions: JupIx[]; swapInstruction: JupIx; cleanupInstruction?: JupIx | null; otherInstructions?: JupIx[]; addressLookupTableAddresses: string[]; error?: string };
+  if (ins.error) throw new Error(ins.error);
 
   const payer = new PublicKey(user);
   if (phoenix && (!phoenix.instructions.length || [...phoenix.instructions, ...[...(ins.setupInstructions || []), ins.swapInstruction, ...(ins.cleanupInstruction ? [ins.cleanupInstruction] : []), ...(ins.otherInstructions || [])].map(toIx)].some(ix => ix.keys.some(k => k.isSigner && !k.pubkey.equals(payer)))))

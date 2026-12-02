@@ -16,24 +16,22 @@ import {
 } from "./flashmultiply";
 import { buildJupLendAtomicLong, buildJupLendAtomicUnwind, listJupLendAtomicPools, readJupLendAtomicPositions } from "./jupmultiply";
 import { buildSaveAtomicPosition, buildSaveAtomicUnwind, listSaveAtomicPools, readSaveAtomicPositions } from "./savemultiply";
-import { buildP0AtomicPosition, buildP0AtomicUnwind, listP0AtomicPools, readP0AtomicPositions } from "./p0multiply";
 import { VENUE_FEE_BPS } from "@/features/perps/server/venuetrade/fee";
 import type { VenuePosition } from "@/features/perps/model/venuetrade";
 
 /**
- * Aggregates live borrowable pools across ALL 4 Solana lending money-blocks:
+ * Aggregates live borrowable pools across ALL 3 verified non-Drift Solana lending protocols:
  *   1. Kamino KLend V2 (Main + Altcoins + xStocks)
  *   2. Jupiter Lend / Fluid Vaults (80-85% LTV Long up to 5.5x)
- *   3. Save / Solend Main Pool (100% borrowWeight Short up to 1.8x)
- *   4. 0.xyz / Project 0 (Unified Cross-Margin, eMode & deep LST/Crypto/Short pools)
+ *   3. Save / Solend Main Pool (100% borrowWeight Short up to 1.8x, cheaper SOL borrow APY)
+ * Strictly scoped to our 110+ supported Perp / Tokenized Equities universe (zero new/unverified memecoins).
  */
 export async function listMultiPoolAtomicMarkets(): Promise<UnifiedAtomicMarket[]> {
   const supported = getSupportedPerpSymbols();
-  const [kaminoRes, jupRes, saveRes, p0Res] = await Promise.allSettled([
+  const [kaminoRes, jupRes, saveRes] = await Promise.allSettled([
     listAtomicMultiplyMarkets(),
     listJupLendAtomicPools(supported),
     listSaveAtomicPools(supported),
-    listP0AtomicPools(supported),
   ]);
 
   const allPools: LendPoolCandidate[] = [];
@@ -72,7 +70,6 @@ export async function listMultiPoolAtomicMarkets(): Promise<UnifiedAtomicMarket[
   }
   if (jupRes.status === "fulfilled") allPools.push(...jupRes.value);
   if (saveRes.status === "fulfilled") allPools.push(...saveRes.value);
-  if (p0Res.status === "fulfilled") allPools.push(...p0Res.value);
 
   return mergeMultiPoolMarkets(allPools, VENUE_FEE_BPS);
 }
@@ -115,9 +112,7 @@ export async function buildMultiPoolAtomicOpen(
       ? await buildJupLendAtomicLong(req, pool, solPriceUsd)
       : pool.venue === "save"
         ? await buildSaveAtomicPosition(req, pool)
-        : pool.venue === "p0"
-          ? await buildP0AtomicPosition(req, pool)
-          : await buildAtomicMultiply({ ...req, reserveId: pool.reserveId });
+        : await buildAtomicMultiply({ ...req, reserveId: pool.reserveId });
     if (res.ok) return res;
     lastFail = res;
     // Never retry across pools if the user simply lacks wallet USDC/SOL
@@ -127,13 +122,12 @@ export async function buildMultiPoolAtomicOpen(
   return lastFail || { ok: false, code: "sim-failed", message: "Could not verify 1-TX atomic position across lending pools." };
 }
 
-/** Dispatches 1-TX Atomic Close seamlessly across Kamino, Jupiter Lend, Save, and 0.xyz. */
+/** Dispatches 1-TX Atomic Close seamlessly across Kamino, Jupiter Lend, and Save. */
 export async function buildMultiPoolAtomicClose(opts: {
   wallet: string;
   protocol?: LendingPoolVenue;
   collReserveId?: string;
   debtReserveId?: string;
-  accountAddress?: string;
   vaultId?: number;
   positionId?: number;
   slippageBps?: number;
@@ -157,15 +151,6 @@ export async function buildMultiPoolAtomicClose(opts: {
       slippageBps: opts.slippageBps,
     });
   }
-  if (opts.protocol === "p0" && opts.collReserveId && opts.debtReserveId) {
-    return buildP0AtomicUnwind({
-      wallet: opts.wallet,
-      collReserveId: opts.collReserveId,
-      debtReserveId: opts.debtReserveId,
-      accountAddress: opts.accountAddress,
-      slippageBps: opts.slippageBps,
-    });
-  }
   if (!opts.collReserveId || !opts.debtReserveId) {
     return { ok: false, code: "bad-close", message: "Collateral and debt reserve IDs are required." };
   }
@@ -177,16 +162,14 @@ export async function buildMultiPoolAtomicClose(opts: {
   });
 }
 
-/** Reads active leveraged positions across Jupiter Lend + Save + 0.xyz in parallel. */
+/** Reads active leveraged positions across Jupiter Lend + Save in parallel (combined with Kamino in venuetrade/index.ts). */
 export async function readExternalAtomicLendPositions(wallet: string): Promise<VenuePosition[]> {
-  const [jupPos, savePos, p0Pos] = await Promise.allSettled([
+  const [jupPos, savePos] = await Promise.allSettled([
     readJupLendAtomicPositions(wallet),
     readSaveAtomicPositions(wallet),
-    readP0AtomicPositions(wallet),
   ]);
   return [
     ...(jupPos.status === "fulfilled" ? jupPos.value : []),
     ...(savePos.status === "fulfilled" ? savePos.value : []),
-    ...(p0Pos.status === "fulfilled" ? p0Pos.value : []),
   ];
 }

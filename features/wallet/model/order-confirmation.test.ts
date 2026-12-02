@@ -37,19 +37,4 @@ test("isTrustedEmbeddedOrderWire allows Phoenix/Jupiter/GMX trading & registrati
   const sendTx = new Transaction({ feePayer: user, recentBlockhash: bh });
   sendTx.add(SystemProgram.transfer({ fromPubkey: user, toPubkey: onboarder, lamports: 1_000_000 }));
   assert.equal(isTrustedEmbeddedOrderWire(sendTx.serialize({ requireAllSignatures: false, verifySignatures: false }), user.toBase58()), false);
-
-  for (const prog of [
-    "DF1ow4tspfHX9JwWJsAb9epbkA8hmpSEAtxXy1V27QBH",
-    "MFv2hWf31Z9kbCa1snEPYctwafyhdvnV7FZnsebVacA",
-    "jupr81YtYssSyPt8jbnGuiWon5f6x9TcDEFxYe3Bdzi",
-    "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
-  ]) {
-    const tx = new Transaction({ feePayer: user, recentBlockhash: bh });
-    tx.add(new TransactionInstruction({
-      programId: new PublicKey(prog),
-      keys: [{ pubkey: user, isSigner: true, isWritable: true }],
-      data: Buffer.from([1]),
-    }));
-    assert.equal(isTrustedEmbeddedOrderWire(tx.serialize({ requireAllSignatures: false, verifySignatures: false }), user.toBase58()), true);
-  }
 });

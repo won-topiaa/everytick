@@ -22,14 +22,12 @@ import path from "node:path";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { shared } from "../../../lib/server/shared";
 import { jupHeaders, jupTake, JUP_HOST } from "./jupbudget";
-import { cgOnchainRequest, cgProEnabled } from "./coingecko";
 import { rpc, rpcRaw } from "../../../lib/server/rpc";
 import { live } from "../../perps/server/live";
 import { ROLE, WEB_URL } from "../../../lib/server/role";
-import { aggregate, foldTrimmed, type Bar } from "../../charts/server/bars";
+import { foldTrimmed, type Bar } from "../../charts/server/bars";
 import { cleanOutside } from "../../charts/model/spread";
 import { jupBars, jupHasInterval } from "../../charts/server/jupcharts";
-import { spotfeedSolUsd } from "./spotfeed";
 import { OutlierGuard, sane } from "@/features/spot/model/tapefilter";
 import { joinBars } from "@/features/charts/model/joinbars";
 import { busiestPools, MAX_TAPE_POOLS, wholeFrom } from "@/features/spot/model/tapepools";
@@ -133,16 +131,9 @@ async function refreshSolUsd() {
 }
 let webSol = { v: 0, at: 0 };
 if (ROLE === "worker") {
-  // Fast local SOL/USD mark: prefer Rust et-spotfeed (:8925) sub-slot mark, fallback to web /api/ping every 500 ms.
-  const poll = async () => {
-    const sf = await spotfeedSolUsd();
-    if (sf && sf > 0) { webSol = { v: sf, at: Date.now() }; return; }
-    fetch(WEB_URL + "/api/ping", { signal: AbortSignal.timeout(1200) })
-      .then((r) => r.json())
-      .then((j) => { if (j?.sol > 0) webSol = { v: j.sol, at: Date.now() }; })
-      .catch(() => undefined);
-  };
-  shared("tapeSolPoll", () => { void poll(); return setInterval(() => { void poll(); }, 500); });
+  // the worker has no market hub of its own: it reads SOL's mark from the web process every 2 s
+  const poll = () => fetch(WEB_URL + "/api/ping", { signal: AbortSignal.timeout(1500) }).then((r) => r.json()).then((j) => { if (j?.sol > 0) webSol = { v: j.sol, at: Date.now() }; }).catch(() => undefined);
+  shared("tapeSolPoll", () => { void poll(); return setInterval(poll, 2000); });
 }
 export function solUsd(): number {
   if (ROLE === "worker") {
@@ -462,15 +453,7 @@ async function startStream() {
         // a scheduled multiplier has just taken effect: everything held is in the old unit
         if (multAt(t.scale, rx) !== t.mult) { reprice(t, multAt(t.scale, rx)); }
         const p = parsePrint(n, t.mint, sol, t.mult, t.poolSet);
-        if (p) {
-          geo.ticks++;
-          t.add([p]);
-          // Keep worker/web SOL/USD mark slot-fresh whenever a SOL-USD swap prints directly on Yellowstone.
-          if (t.mint === WSOL && p.price > 1 && p.quote >= 50) {
-            solUsdCache = { v: p.price, at: rx };
-            if (ROLE === "worker") webSol = { v: p.price, at: rx };
-          }
-        }
+        if (p) { geo.ticks++; t.add([p]); }
       }
     });
     const reset = (why: string) => { console.error("[tape] stream " + why); geo.stream = null; geo.connected = false; setTimeout(() => { if (tapes.size || watchedWallets().length) void startStream(); }, 2000); };
@@ -640,20 +623,9 @@ shared("tapeEvict", () => setInterval(() => evict(false), 60_000));
 
 export function subscribeTape(t: Tape, fn: Listener) { const first = !t.listeners.size; t.listeners.add(fn); t.touched = Date.now(); if (first) rewrite(); return () => { t.listeners.delete(fn); t.touched = Date.now(); }; }
 
-/** Latest live on-chain swap print price for a watched mint (no network). */
-export function tapeLastPrice(mint: string): { price: number; slot: number; time: number } | null {
-  const t = tapes.get(mint);
-  const last = t?.prints[t.prints.length - 1];
-  return last && last.price > 0 ? { price: last.price, slot: last.slot, time: last.time } : null;
-}
-
-/**
- * Fold tick prints into OHLCV bars. Regular SPL spot/meme/DEX tokens use raw exact `aggregate()`
- * (100% authentic on-chain wicks matching Pump.fun/Axiom); only Token-2022 scaled-UI stocks use `foldTrimmed()`.
- */
-export function foldPrints(prints: TapePrint[], interval: number, from = 0, trim = false): Bar[] {
-  const mapped = prints.filter((p) => p.time >= from).map((p) => ({ id: p.id, time: Math.floor(p.time / 1000), price: p.price, base: p.base, quote: p.quote, side: p.side }));
-  return trim ? foldTrimmed(mapped, interval) : aggregate(mapped, interval);
+export function foldPrints(prints: TapePrint[], interval: number, from = 0): Bar[] {
+  // a candle's range is where its money traded, not every wallet's all-in price (features/charts/server/bars.ts trimBar)
+  return foldTrimmed(prints.filter((p) => p.time >= from).map((p) => ({ id: p.id, time: Math.floor(p.time / 1000), price: p.price, base: p.base, quote: p.quote, side: p.side })), interval);
 }
 
 // ---------- minute history beyond our ticks (GeckoTerminal) ----------
@@ -666,14 +638,8 @@ export function foldPrints(prints: TapePrint[], interval: number, from = 0, trim
 // A caller that cannot be served now is told `later`: the page keeps what it has and asks again.
 
 const GT_DIR = path.join(process.env.DATA_DIR || "/opt/everytick-terminal/data", "gt");
-// CoinGecko Pro Analyst plan provides 500 req/min on `/onchain/...` (~8 req/s) vs ~30 req/min on public GeckoTerminal.
-const GT_PRO = cgProEnabled();
-const GT_GAP_MIN = GT_PRO ? 150 : 3000;
-const GT_GAP_START = GT_PRO ? 180 : 4000;
-const GT_GAP_MAX = GT_PRO ? 4000 : 15_000;
-const GT_QUEUE = GT_PRO ? 40 : 10;
-const GT_BACKOFF = GT_PRO ? 8_000 : 45_000;
-const SERIES_MS = 6 * 3600_000;
+// The pace adapts: every 429 widens the gap between calls, a run of good answers narrows it again.
+const GT_GAP_MIN = 3000, GT_GAP_START = 4000, GT_GAP_MAX = 15_000, GT_QUEUE = 10, GT_BACKOFF = 45_000, SERIES_MS = 6 * 3600_000;
 interface Series { bars: Bar[]; at: number }
 const gt = shared("gtCache4", () => ({
   gap: GT_GAP_START, streak: 0, badHint: new Set<string>(),
@@ -682,7 +648,7 @@ const gt = shared("gtCache4", () => ({
   chain: Promise.resolve() as Promise<unknown>, queued: 0, last: 0, backoffUntil: 0,
   stats: { ok: 0, limited: 0, failed: 0, shed: 0, lastStatus: 0, lastAt: 0 },
 }));
-export function historyStatus() { return { ...gt.stats, pro: cgProEnabled(), gapMs: Math.round(gt.gap), queued: gt.queued, paused: Date.now() < gt.backoffUntil, series: gt.bars.size, pools: gt.pools.size }; }
+export function historyStatus() { return { ...gt.stats, gapMs: Math.round(gt.gap), queued: gt.queued, paused: Date.now() < gt.backoffUntil, series: gt.bars.size, pools: gt.pools.size }; }
 
 /** One paced call. "later": not now (queue full, or the API asked us to slow down). null: asked and failed. */
 function gtGet(path: string): Promise<unknown | "later" | null> {
@@ -694,8 +660,7 @@ function gtGet(path: string): Promise<unknown | "later" | null> {
       if (gap > 0) await new Promise((r) => setTimeout(r, gap));
       if (Date.now() < gt.backoffUntil) { gt.stats.shed += 1; return "later"; }
       gt.last = Date.now();
-      const req = cgOnchainRequest(path);
-      const r = await fetch(req.url, { headers: req.headers, signal: AbortSignal.timeout(6000) });
+      const r = await fetch("https://api.geckoterminal.com/api/v2" + path, { headers: { accept: "application/json;version=20230302" }, signal: AbortSignal.timeout(6000) });
       gt.stats.lastStatus = r.status; gt.stats.lastAt = Date.now();
       if (r.status === 429) { gt.stats.limited += 1; gt.streak = 0; gt.gap = Math.min(GT_GAP_MAX, gt.gap * 1.5); gt.backoffUntil = Date.now() + GT_BACKOFF; return "later"; }
       if (!r.ok) { gt.stats.failed += 1; return null; }
@@ -791,54 +756,27 @@ function cleaned(bars: Bar[]): Bar[] {
   if (!c) { c = cleanOutside(bars); CLEANED.set(bars, c); }
   return c;
 }
-async function outsideBars(mint: string, interval: number, needFrom: number, hint: string | null, clean = false): Promise<{ bars: Bar[]; later: boolean }> {
-  // Exact raw OHLCV for crypto/meme/DEX spot tokens; spread-cleaning only for scaled-UI tokenized equities.
+async function outsideBars(mint: string, interval: number, needFrom: number, hint: string | null): Promise<{ bars: Bar[]; later: boolean }> {
+  // an outside index's bars are of every swap's all-in price: the spread and stray prints come out of their wicks
+  // before they are drawn beside ours (features/charts/model/spread.ts)
   if (jupHasInterval(interval)) {
     const j = await jupBars(mint, interval, needFrom);
-    if (j.ok && j.bars.length) return { bars: clean ? cleaned(j.bars) : j.bars, later: false };
+    if (j.ok && j.bars.length) return { bars: cleaned(j.bars), later: false };
   }
   const g = await geckoBars(mint, interval, needFrom, hint);
-  return { bars: clean ? cleaned(g.bars) : g.bars, later: g.later };
+  return { bars: cleaned(g.bars), later: g.later };
 }
 
 /**
- * Strips unconfirmed single-bar router/arb outlier spikes while preserving authentic CEX/DEX price action.
- * Never alters normal wicks; only clamps extreme >22% single-candle deviations that adjacent bars contradict.
- */
-function sanitizeSpikeBars(bars: Bar[]): Bar[] {
-  if (bars.length < 3) return bars;
-  const out: Bar[] = [];
-  for (let i = 0; i < bars.length; i++) {
-    const b = bars[i];
-    if (!(b.open > 0 && b.close > 0 && b.high > 0 && b.low > 0)) continue;
-    const prev = out[out.length - 1];
-    const next = bars[i + 1];
-    const ref = prev ? prev.close : next ? next.open : b.close;
-    // Drop a lone corrupted bar whose entire body jumped >3x or <0.33x while next bar snaps right back
-    if (prev && next) {
-      const farFromPrev = b.close > prev.close * 2.5 || b.close < prev.close * 0.4;
-      const nextNearPrev = next.close <= prev.close * 1.4 && next.close >= prev.close * 0.7;
-      if (farFromPrev && nextNearPrev) continue;
-    }
-    const bodyHi = Math.max(b.open, b.close);
-    const bodyLo = Math.min(b.open, b.close);
-    const capHi = Math.max(bodyHi * 1.18, ref * 1.22);
-    const capLo = Math.min(bodyLo * 0.82, ref * 0.78);
-    const high = b.high > capHi ? bodyHi : b.high;
-    const low = b.low < capLo ? bodyLo : b.low;
-    out.push(high === b.high && low === b.low ? b : { ...b, high, low });
-  }
-  return out;
-}
-
-/**
- * Candles for a mint:
- * Uses Everytick's clean original Ticking token pipeline (Jupiter Charts / CoinGecko Pro OHLCV +
- * OutlierGuard-filtered live Yellowstone tape) rather than raw multi-pool DEX swap aggregates.
+ * Candles for a mint: our own ticks wherever we hold them, an outside series for what came before.
+ * Answers as soon as there is something to draw — the outside history usually arrives in a third of a second,
+ * before our own load of a busy token — and at the latest after about a second; `loading` tells the page to ask
+ * again shortly for the rest.
+ * born (ms): when the token was created, if we know. A token minutes old has its whole history on our node and
+ * nothing else needs asking; one older than the node's ledger never does.
  */
 export async function tokenCandles(mint: string, interval: number, pools: string[] = [], born: number | null = null) {
   const t = openTape(mint, pools);
-  const isScaled = Boolean(t.scale && t.scale !== NO_SCALE);
   const started = Date.now();
   const BUDGET = 1100;
   const age = born ? started - born : Infinity;
@@ -847,24 +785,20 @@ export async function tokenCandles(mint: string, interval: number, pools: string
   const from = () => (whole() ? 0 : t.coverFrom || t.prints[0]?.time || t.opened);
   const hint = pools[0] || null;   // the graduation pool when there is one, else the launch pool
   // older tokens: start the outside history now, beside our own load, instead of after it
-  let hist: Promise<{ bars: Bar[]; later: boolean }> | null = !young && !whole() ? outsideBars(mint, interval, t.loaded ? from() : Date.now(), hint, isScaled) : null;
+  let hist: Promise<{ bars: Bar[]; later: boolean }> | null = !young && !whole() ? outsideBars(mint, interval, t.loaded ? from() : Date.now(), hint) : null;
   // whichever comes first: our own ticks, or an outside series worth drawing while they load
   const early = hist ? hist.then((r) => (r.bars.length ? r : new Promise<never>(() => undefined))) : new Promise<never>(() => undefined);
   await Promise.race([wait(t.ready, BUDGET), early]);
-  if (!hist && t.loaded && !whole()) hist = outsideBars(mint, interval, from(), hint, isScaled);
+  if (!hist && t.loaded && !whole()) hist = outsideBars(mint, interval, from(), hint);
   let old: Bar[] = [], histPending = false;
   if (hist && !whole()) {
     const r = await wait(hist, Math.max(50, BUDGET - (Date.now() - started)));
     if (r.done) { old = r.value.bars; histPending = r.value.later; } else histPending = true;
   }
-  // Prefer clean institutional/aggregated OHLCV (Jupiter Charts / CoinGecko Pro) for all established tokens
-  // so raw multi-pool DEX swap outliers never distort candles; use live node prints only for brand-new tokens.
+  // see features/charts/model/joinbars.ts for how the two series meet
   const cover = from();
   const wholeFrom = !cover ? 0 : Math.ceil(cover / 1000 / interval) * interval;
-  const rawBars = old.length && !young
-    ? old
-    : joinBars(foldPrints(t.prints, interval, 0, isScaled), old, wholeFrom, interval);
-  const bars = sanitizeSpikeBars(rawBars);
+  const bars = joinBars(foldPrints(t.prints, interval, 0), old, wholeFrom, interval);
   return { bars: bars.slice(-5000), prints: t.prints.slice(-120), coverFrom: cover, complete: whole(), live: geo.connected, loading: !t.loaded || histPending };
 }
 
@@ -872,11 +806,10 @@ export async function tokenCandles(mint: string, interval: number, pools: string
 export async function tokenCandlesBefore(mint: string, interval: number, before: number, born: number | null) {
   if (born && Math.floor(born / 1000 / interval) * interval >= before) return { bars: [], more: false };
   const tape = tapes.get(mint);
-  const isScaled = Boolean(tape?.scale && tape.scale !== NO_SCALE);
-  const own = tape ? foldPrints(tape.prints, interval, 0, isScaled).filter(b => b.time < before) : [];
+  const own = tape ? foldPrints(tape.prints, interval).filter(b => b.time < before) : [];
   const complete = !!(tape?.complete && born && Date.now() - born < RETAIN_MS);
   const coverage = tape?.coverFrom ? Math.ceil(tape.coverFrom / 1000 / interval) * interval : Infinity;
-  if (complete) return { bars: sanitizeSpikeBars(own).slice(-1000), more: own.length > 1000 };
+  if (complete) return { bars: own.slice(-1000), more: own.length > 1000 };
   const j = await jupBars(mint, interval, Date.now(), before);
   let older = j.bars;
   if (!older.length) {
@@ -884,7 +817,7 @@ export async function tokenCandlesBefore(mint: string, interval: number, before:
     older = g.bars;
     if (!older.length && (g.later || !j.ok) && !own.length) throw Error("Spot history temporarily unavailable");
   }
-  const bars = sanitizeSpikeBars(joinBars(own, isScaled ? cleaned(older) : older, coverage, interval)).slice(-1000);
+  const bars = joinBars(own, cleaned(older), coverage, interval).slice(-1000);
   return { bars, more: bars.length > 0 && (!born || bars[0].time > Math.floor(born / 1000 / interval) * interval) };
 }
 

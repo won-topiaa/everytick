@@ -2,7 +2,7 @@
  * Composable workspaces: a trader lays our widgets on a grid, binds each to a symbol or a link group, and
  * saves it as a tab. Templates are workspaces with a fixed id that get copied on open.
  */
-export type WidgetKind = "lego" | "habits" | "lpyields" | "newsfront" | "chart" | "liquidity" | "traders" | "book" | "order" | "whales" | "liq" | "tokens" | "token" | "news" | "positions" | "swap" | "note" | "funding" | "movers" | "compare" | "tokenomics" | "company" | "releases" | "about" | "holders" | "pools" | "lp" | "wallet" | "signals" | "options" | "read" | "maker" | "optboard" | "risk" | "activity" | "stocks" | "markets" | "alerts" | "trades" | "summary" | "earn" | "points" | "referral" | "record" | "predict" | "talk" | "agent" | "plan";
+export type WidgetKind = "lpyields" | "newsfront" | "chart" | "liquidity" | "traders" | "book" | "order" | "whales" | "liq" | "tokens" | "token" | "news" | "positions" | "swap" | "note" | "funding" | "movers" | "compare" | "tokenomics" | "company" | "releases" | "about" | "holders" | "pools" | "lp" | "wallet" | "signals" | "options" | "read" | "maker" | "optboard" | "risk" | "activity" | "stocks" | "markets" | "alerts" | "trades" | "summary" | "earn" | "points" | "referral" | "record" | "predict" | "talk" | "agent" | "plan";
 export type LinkGroup = "a" | "b" | "c" | "d";
 export interface Widget {
   id: string; kind: WidgetKind;
@@ -36,7 +36,7 @@ export const ROW = 28;
  * A board drawn taller than 26 rows (a page of lists: Earn, News, a token) is a page and scrolls, at the same row.
  * Between 12 px (below that a block's head takes most of a short block) and the 28 px the boards were drawn at.
  */
-export const SCREEN_ROWS: [number, number] = [22, 26], GRID_GAP = 6, ROW_MIN = 12, ROW_MAX = 80;
+export const SCREEN_ROWS: [number, number] = [22, 26], GRID_GAP = 6, ROW_MIN = 12;
 /** how many rows a board's blocks reach down to */
 export function rowsOf(widgets: { y: number; h: number }[]): number { return widgets.reduce((m, w) => Math.max(m, w.y + w.h), 0); }
 export function rowFor(windowHeight: number, gridTop: number, boardRows = SCREEN_ROWS[1]): number {
@@ -44,16 +44,14 @@ export function rowFor(windowHeight: number, gridTop: number, boardRows = SCREEN
   // n rows and the gaps between them, and one gap left under the last: n * row + (n - 1) * gap <= room - gap
   const room = windowHeight - gridTop;
   if (!(room > 0)) return ROW;
-  return Math.max(ROW_MIN, Math.min(ROW_MAX, Math.floor((room / n - GRID_GAP) * 10) / 10));
+  return Math.max(ROW_MIN, Math.min(ROW, Math.floor((room / n - GRID_GAP) * 10) / 10));
 }
 
 export const WIDGETS: Record<WidgetKind, { title: string; blurb: string; w: number; h: number; minW?: number; minH?: number; symbol: boolean; /** shows a token: it follows a group when the group is on one, and a token picked in it moves the group */ token?: boolean }> = {
-  chart: { title: "Chart", blurb: "Live Solana candles with average entry and liq lines", w: 18, h: 17, minW: 8, minH: 8, symbol: true },
-  book: { title: "Order book", blurb: "Retired legacy perp order book", w: 6, h: 14, minW: 5, minH: 8, symbol: true },
-  order: { title: "Order ticket", blurb: "1× Spot and 0% funding Prime cross-margin execution", w: 6, h: 18, minW: 6, minH: 12, symbol: true },
-  positions: { title: "Positions", blurb: "Prime positions and 0.xyz unified cross-margin collateral", w: 18, h: 8, minW: 8, minH: 5, symbol: false },
-  lego: { title: "Money-Lego Studio", blurb: "Compose, verify and execute multi-leg Solana strategies", w: 16, h: 22, minW: 10, minH: 12, symbol: false },
-  habits: { title: "Spend-to-Own", blurb: "Turn daily spending and round-ups into stocks and yield", w: 12, h: 14, minW: 8, minH: 8, symbol: false },
+  chart: { title: "Chart", blurb: "Price with your drawings, liquidation levels and whale trades", w: 14, h: 14, minW: 8, minH: 8, symbol: true },
+  book: { title: "Order book", blurb: "Bids, asks and trades; tap a price to trade there", w: 6, h: 14, minW: 5, minH: 8, symbol: true },
+  order: { title: "Order ticket", blurb: "Place a perp order: size, leverage, exits", w: 6, h: 18, minW: 6, minH: 12, symbol: true },
+  positions: { title: "Positions", blurb: "Your positions, orders, history and funding; close and set exits", w: 10, h: 8, minW: 8, minH: 5, symbol: false },
   whales: { title: "Whales", blurb: "Large accounts on a market: positions and trades", w: 8, h: 10, symbol: true },
   liq: { title: "Liquidation map", blurb: "Where longs and shorts get liquidated", w: 8, h: 12, minW: 6, minH: 8, symbol: true },
   funding: { title: "Funding board", blurb: "Funding on every market, highest first", w: 8, h: 10, symbol: false },
@@ -105,20 +103,7 @@ export function isBlock(kind: unknown): kind is WidgetKind {
 }
 
 export function archivedBlock(kind: unknown) {
-  return (
-    kind === "read"
-    || kind === "record"
-    || kind === "agent"
-    || kind === "book"
-    || kind === "funding"
-    || kind === "whales"
-    || kind === "liq"
-    || kind === "maker"
-    || kind === "optboard"
-    || kind === "options"
-    || kind === "traders"
-    || kind === "markets"
-  );
+  return kind === "read" || kind === "record" || kind === "agent";
 }
 
 export function availableBlock(kind: unknown): kind is WidgetKind {
@@ -126,45 +111,12 @@ export function availableBlock(kind: unknown): kind is WidgetKind {
 }
 
 function currentLayout(ws: Workspace): Workspace {
-  const hadArchived = ws.widgets.some((w) => archivedBlock(w.kind));
-  const widgets = ws.widgets.filter((w) => !archivedBlock(w.kind));
-
-  // Auto-heal returning browsers' cached Trade board (which previously had a 5-col perp orderbook) into full 18-col Zero-Perp layout.
-  if (ws.template === "os-trade" && hadArchived) {
-    const chart = widgets.find((w) => w.kind === "chart");
-    const order = widgets.find((w) => w.kind === "order");
-    const pos = widgets.find((w) => w.kind === "positions");
-    if (chart && order) {
-      const next: Widget[] = [
-        { ...chart, x: 0, y: 0, w: 18, h: 17, link: "a" },
-        { ...order, x: 18, y: 0, w: 6, h: 25, link: "a" },
-        ...(pos ? [{ ...pos, x: 0, y: 17, w: 18, h: 8, link: null }] : []),
-      ];
-      return { ...ws, widgets: next };
-    }
-  }
-
-  // Auto-heal returning browsers' cached Home board (which previously showed Perp markets + Perp funding) into Solana Spot + Equities + Macro.
-  if (ws.template === "os-home" && hadArchived) {
-    const rel = widgets.find((w) => w.kind === "releases");
-    const tok = widgets.find((w) => w.kind === "tokens");
-    const stk = widgets.find((w) => w.kind === "stocks");
-    return {
-      ...ws,
-      widgets: [
-        { id: tok?.id || uid(), kind: "tokens", x: 0, y: 0, w: 16, h: 24, link: null, props: { column: "all" } },
-        { id: stk?.id || uid(), kind: "stocks", x: 16, y: 0, w: 8, h: 14, link: null },
-        { id: rel?.id || uid(), kind: "releases", x: 16, y: 14, w: 8, h: 10, link: null },
-      ],
-    };
-  }
-
-  // Auto-upgrade only the factory two-block Predict layouts (side-by-side or stacked with 55px crushed News sliver),
-  // preserving any trader-resized custom Predict board.
+  const widgets = ws.widgets.filter(w => !archivedBlock(w.kind));
+  // Move only the original, unedited two-block Predict layout.
   if (ws.template === "os-predict" && widgets.length === 2) {
-    const market = widgets.find((w) => w.kind === "predict" && w.x === 0 && w.y === 0 && ((w.w === 16 && w.h === 24) || (w.w === 24 && w.h === 24)));
-    const news = widgets.find((w) => w.kind === "news" && ((w.x === 16 && w.y === 0 && w.w === 8 && w.h === 24) || (w.x === 0 && w.y === 24 && w.w === 24 && w.h === 8)));
-    if (market && news) return { ...ws, widgets: [{ ...market, x: 0, y: 0, w: 24, h: 26, link: null }] };
+    const market = widgets.find(w => w.kind === "predict" && w.x === 0 && w.y === 0 && w.w === 16 && w.h === 24);
+    const news = widgets.find(w => w.kind === "news" && w.x === 16 && w.y === 0 && w.w === 8 && w.h === 24);
+    if (market && news) return { ...ws, widgets: [{ ...market, w: 24 }, { ...news, x: 0, y: 24, w: 24, h: 8 }] };
   }
   // Upgrade only the original, unedited 3-column Spot layout into the unified Spot Explorer.
   if (ws.template === "os-spot" && widgets.length === 5) {
@@ -184,37 +136,40 @@ function currentLayout(ws: Workspace): Workspace {
       };
     }
   }
-  // Auto-upgrade cached Lego/Earn desk so it fills cleanly without a 60px crushed LP sliver
-  if (ws.template === "os-earn") {
-    const lego = widgets.find((w) => w.kind === "lego");
-    const earn = widgets.find((w) => w.kind === "earn");
-    const hasCrushedLp = widgets.some((w) => w.kind === "lpyields" && w.y >= 24);
-    if (!lego || hasCrushedLp) {
+  // Upgrade only the original, unedited 7-widget Home soup into the full-width CEX Home Command Center.
+  if (ws.template === "os-home" && widgets.length === 7) {
+    const movers = widgets.find(w => w.kind === "movers" && w.x === 0 && w.y === 0 && w.w === 7 && w.h === 13);
+    const tokens = widgets.find(w => w.kind === "tokens" && w.x === 7 && w.y === 0 && w.w === 7 && w.h === 13);
+    const chart = widgets.find(w => w.kind === "chart" && w.x === 14 && w.y === 0 && w.w === 10 && w.h === 13);
+    const signals = widgets.find(w => w.kind === "signals" && w.x === 0 && w.y === 13 && w.w === 7 && w.h === 11);
+    const whales = widgets.find(w => w.kind === "whales" && w.x === 7 && w.y === 13 && w.w === 7 && w.h === 11);
+    const releases = widgets.find(w => w.kind === "releases" && w.x === 14 && w.y === 13 && w.w === 6 && w.h === 11);
+    const news = widgets.find(w => w.kind === "news" && w.x === 20 && w.y === 13 && w.w === 4 && w.h === 11);
+    if (movers && tokens && chart && signals && whales && releases && news) {
       return {
         ...ws,
-        name: "Lego",
         widgets: [
-          { id: lego?.id || uid(), kind: "lego", x: 0, y: 0, w: 16, h: 26, link: null },
-          { id: earn?.id || uid(), kind: "earn", x: 16, y: 0, w: 8, h: 26, link: null },
+          { id: movers.id, kind: "markets", x: 0, y: 0, w: 24, h: 24, link: null },
+          { id: signals.id, kind: "funding", x: 0, y: 24, w: 12, h: 10, link: null },
+          { ...releases, x: 12, y: 24, w: 12, h: 10, link: null },
         ],
       };
     }
   }
-  // Upgrade cached factory Portfolio layouts so Account + Spend-to-Own + Positions fit cleanly with zero 230px void,
-  // while preserving custom trader-resized Portfolio boards.
-  if (ws.template === "os-portfolio") {
-    const summary = widgets.find((w) => w.kind === "summary");
-    const positions = widgets.find((w) => w.kind === "positions");
-    const habits = widgets.find((w) => w.kind === "habits");
-    const isFactoryTall = summary && summary.x === 0 && summary.y === 0 && summary.w === 24 && summary.h === 24;
-    const isFactoryLegacy = summary && summary.x === 0 && summary.y === 0 && summary.w === 11 && summary.h === 14 && positions && positions.x === 11 && positions.w === 13;
-    if (isFactoryTall || isFactoryLegacy) {
+  // Upgrade only the original, unedited cramped Portfolio layout (summary w:11) into full-width w:24 CEX Portfolio.
+  if (ws.template === "os-portfolio" && widgets.length === 5) {
+    const summary = widgets.find(w => w.kind === "summary" && w.x === 0 && w.y === 0 && w.w === 11 && w.h === 14);
+    const positions = widgets.find(w => w.kind === "positions" && w.x === 11 && w.y === 0 && w.w === 13 && w.h === 14);
+    const alerts = widgets.find(w => w.kind === "alerts" && w.x === 10 && w.y === 14 && w.w === 6 && w.h === 12);
+    const funding = widgets.find(w => w.kind === "funding" && w.x === 16 && w.y === 14 && w.w === 8 && w.h === 12);
+    const swap = widgets.find(w => w.kind === "swap" && w.x === 0 && w.y === 26 && w.w === 8 && w.h === 12);
+    if (summary && positions && alerts && funding && swap) {
       return {
         ...ws,
         widgets: [
-          { ...summary, x: 0, y: 0, w: 24, h: 15, link: null },
-          { id: habits?.id || uid(), kind: "habits", x: 0, y: 15, w: 12, h: 11, link: null },
-          { id: positions?.id || uid(), kind: "positions", x: 12, y: 15, w: 12, h: 11, link: null },
+          { ...summary, x: 0, y: 0, w: 24, h: 24, link: null },
+          { ...positions, x: 0, y: 24, w: 16, h: 10, link: null },
+          { ...alerts, x: 16, y: 24, w: 8, h: 10, link: "a" },
         ],
       };
     }
@@ -257,8 +212,8 @@ export function blank(name = "My workspace"): Workspace {
 /** Starter layouts. Copied, never edited in place. */
 export const TEMPLATES: { id: string; name: string; blurb: string; tags: string[]; build: () => Workspace }[] = [
   {
-    id: "scalper", name: "Active Trader", blurb: "Chart, liquidity, whales, and positions on one market.", tags: ["trade", "fast"],
-    build: () => ({ ...blank("Active Trader"), template: "scalper", widgets: [
+    id: "scalper", name: "Perps Scalper", blurb: "Chart + book on one market, whales and liq map beside it, positions below.", tags: ["perps", "fast"],
+    build: () => ({ ...blank("Perps Scalper"), template: "scalper", widgets: [
       { id: uid(), kind: "chart", x: 0, y: 0, w: 12, h: 14, link: "a" },
       { id: uid(), kind: "book", x: 12, y: 0, w: 5, h: 14, link: "a" },
       { id: uid(), kind: "liq", x: 17, y: 0, w: 7, h: 14, link: "a" },
