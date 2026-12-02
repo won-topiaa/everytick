@@ -23,6 +23,21 @@ but package-lock.json was not regenerated): install with `npm install --no-packa
 - Stale words: the Trade desk guide still says "whale markers and liquidation levels"; Portfolio's empty state has
   "Trade perps".
 
+### Put back after the remodel (owner, 2 Dec 2026: "bring them all back"; not deployed yet)
+- Board chart drawings: `features/prime/PrimeChart.tsx` `TickingPrimeChart` keeps them as `<market>:ws` again; the
+  ones drawn since the remodel (`et-draw:<market>`) are joined once (`features/charts/model/drawmerge.ts`
+  `adoptDrawings`, mark `et-draw-adopted:<market>:ws<<market>`; the plain key is left as it was). The plain key was
+  also the old standalone terminal's (`features/terminal/Trade.tsx`, no longer routed), so its lines join too.
+- Drawing / pattern alerts: `alertSymbol={tickingSymbol}`; the server watcher reads the same `/api/live/candles`.
+  Only the Ticking (majors) path has them; spot tokens (TokenChart) and stocks never had drawing alerts.
+- Portfolio "Today's PnL (UTC) / All-time PnL" row back under the equity figure (`EtPnlRow`). Prime positions
+  (`v.atomic`) are left out (no entry price; their collateral would only dilute the return). The 00:00 UTC mark is
+  now read from hourly `/api/live/candles` (`markAtFromBars`): `/api/live/history` has had no points since the
+  remodel turned the market-history writer off. Also fixed a step-1 bug: the 00:00 marks request was dropped
+  whenever the symbol list was recomputed and never asked again, so "today" left out the move since 00:00.
+- Checked with fixtures (scratch `remodel/restore.mjs`, `remodel/pf2.mjs`): old + new line both listed, Alert
+  posts `{symbol: BTC, interval: 3600, drawingId: old-line}`; today −$0.55 = Phoenix +1.98 − GMX 2.53 by hand.
+
 - Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Before the remodel, live (Frankfurt + Tokyo) was `77d3d68`, release
   20261201151034 (2 Dec 2026 KST: positions show the leverage set, fixed; canonical had not moved; deploy22 scratch
   copy; live chunk 7883-e66e813045e56470.js). Before: `341d1c5`, release

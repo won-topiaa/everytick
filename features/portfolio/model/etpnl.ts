@@ -79,6 +79,19 @@ export function readPhxTransfers(payload: unknown): PhxTransfer[] {
     .filter((x) => x.t > 0 && x.usd !== 0);
 }
 
+/**
+ * A market's price at 00:00 UTC from its hourly candles (time in seconds): the open of the hour that starts then, or
+ * the close of the last hour before it. The five-minute market record this was read from stopped with the remodel
+ * (2 Dec 2026: its writer runs only with ET_ENABLE_LEGACY_PERPS=1); the chart's candles go on.
+ */
+export function markAtFromBars(bars: { time: number; open: number; close: number }[], dayStart: number): number | null {
+  const at = dayStart / 1000;
+  const hour = bars.find((b) => b.time === at && b.open > 0);
+  if (hour) return hour.open;
+  const before = bars.filter((b) => b.time < at && b.close > 0).sort((a, b) => b.time - a.time)[0];
+  return before?.close ?? null;
+}
+
 export function everytickPnl(i: EtPnlInput): EtPnl {
   // Phoenix
   const ours = i.fills.filter((f) => i.routed.has(f.sig));
