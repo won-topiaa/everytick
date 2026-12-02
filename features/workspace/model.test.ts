@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { GRID_GAP, ROW, ROW_MIN, availableBlock, barSecFor, blank, decodeShare, encodeShare, rowFor, rowsOf, type Widget } from "./model.ts";
+import { GRID_GAP, ROW, ROW_MAX, ROW_MIN, availableBlock, barSecFor, blank, decodeShare, encodeShare, rowFor, rowsOf, type Widget } from "./model.ts";
 
 const board = (widgets: Partial<Widget>[]) => ({ ...blank("T"), widgets: widgets.map((w, i) => ({ id: "w" + i, kind: "book", x: 0, y: 0, w: 4, h: 4, ...w } as Widget)) });
 
@@ -28,12 +28,12 @@ test("a board is one screen: its rows fill what the window leaves under the bar"
   const foot = (h: number, n: number, top = 100) => top + n * rowFor(h, top, n) + (n - 1) * GRID_GAP;
   // the owner's laptop (about 650 px of page), a 14-inch one, a desktop: the trading board (25 rows), the portfolio (26)
   // and the home board (24) end on the screen, a gap above its edge and not more than a row short of it
-  for (const h of [650, 756, 900]) for (const n of [24, 25, 26]) {
+  for (const h of [650, 756, 900, 1080, 1440, 1800]) for (const n of [24, 25, 26]) {
     assert.ok(foot(h, n) <= h - GRID_GAP + 0.01, h + "/" + n + ": " + foot(h, n));
     assert.ok(foot(h, n) > h - GRID_GAP - n * 0.1 - 0.01, h + "/" + n + " leaves room unused: " + foot(h, n));
   }
-  // a large monitor keeps the rows the boards were drawn at; a very short window stops shrinking
-  assert.equal(rowFor(1200, 100, 25), ROW); assert.equal(rowFor(2000, 100, 26), ROW);
+  // ultra-tall screens stop at ROW_MAX; very short windows stop at ROW_MIN
+  assert.equal(rowFor(3000, 100, 25), ROW_MAX);
   assert.equal(rowFor(400, 100, 25), ROW_MIN); assert.equal(rowFor(0, 0, 25), ROW);
   // a page of lists (Earn is 42 rows) scrolls, at the row of a 26-row board; a short board is not blown up past 22
   assert.equal(rowFor(650, 100, 42), rowFor(650, 100, 26)); assert.equal(rowFor(650, 100, 8), rowFor(650, 100, 22));
