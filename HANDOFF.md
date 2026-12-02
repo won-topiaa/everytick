@@ -4,7 +4,8 @@
 
 Canonical went back to our `77d3d68` (the original Phoenix perps terminal: ChartW board chart, compare, drawing
 alerts, Layers, set leverage, the PnL row) plus the colleague's 12-file ticket / signing / access changes (`38c1401`).
-Work now continues on branch `won-topiaa-chart-after-revert` (worktree `won-topiaa-after-revert`), made from
+Live (Frankfurt + Tokyo) is `814b59b`, release 20261202105716 (2 Dec 2026: the ports below; deploy24 scratch copy,
+both servers switched, CloudFront invalidated, `/api/rates` live). Work now continues on branch `won-topiaa-chart-after-revert` (worktree `won-topiaa-after-revert`), made from
 canonical; the old branch `won-topiaa-chart-double-tap-pane-scroll-jolt` (worktree `won-topiaa-cautious-guide`) keeps
 the remodel-era work and is not merged (its board-chart fixes were for PrimeChart, which is gone). Ported here:
 - Rates in compare on the original picker (`MarketPick`: a "Rates" group on a chart's ＋ and the rates after the
