@@ -36,7 +36,7 @@ export const ROW = 28;
  * A board drawn taller than 26 rows (a page of lists: Earn, News, a token) is a page and scrolls, at the same row.
  * Between 12 px (below that a block's head takes most of a short block) and the 28 px the boards were drawn at.
  */
-export const SCREEN_ROWS: [number, number] = [22, 26], GRID_GAP = 6, ROW_MIN = 12;
+export const SCREEN_ROWS: [number, number] = [22, 26], GRID_GAP = 6, ROW_MIN = 12, ROW_MAX = 80;
 /** how many rows a board's blocks reach down to */
 export function rowsOf(widgets: { y: number; h: number }[]): number { return widgets.reduce((m, w) => Math.max(m, w.y + w.h), 0); }
 export function rowFor(windowHeight: number, gridTop: number, boardRows = SCREEN_ROWS[1]): number {
@@ -44,7 +44,7 @@ export function rowFor(windowHeight: number, gridTop: number, boardRows = SCREEN
   // n rows and the gaps between them, and one gap left under the last: n * row + (n - 1) * gap <= room - gap
   const room = windowHeight - gridTop;
   if (!(room > 0)) return ROW;
-  return Math.max(ROW_MIN, Math.min(ROW, Math.floor((room / n - GRID_GAP) * 10) / 10));
+  return Math.max(ROW_MIN, Math.min(ROW_MAX, Math.floor((room / n - GRID_GAP) * 10) / 10));
 }
 
 export const WIDGETS: Record<WidgetKind, { title: string; blurb: string; w: number; h: number; minW?: number; minH?: number; symbol: boolean; /** shows a token: it follows a group when the group is on one, and a token picked in it moves the group */ token?: boolean }> = {
@@ -257,8 +257,8 @@ export function blank(name = "My workspace"): Workspace {
 /** Starter layouts. Copied, never edited in place. */
 export const TEMPLATES: { id: string; name: string; blurb: string; tags: string[]; build: () => Workspace }[] = [
   {
-    id: "scalper", name: "Perps Scalper", blurb: "Chart + book on one market, whales and liq map beside it, positions below.", tags: ["perps", "fast"],
-    build: () => ({ ...blank("Perps Scalper"), template: "scalper", widgets: [
+    id: "scalper", name: "Active Trader", blurb: "Chart, liquidity, whales, and positions on one market.", tags: ["trade", "fast"],
+    build: () => ({ ...blank("Active Trader"), template: "scalper", widgets: [
       { id: uid(), kind: "chart", x: 0, y: 0, w: 12, h: 14, link: "a" },
       { id: uid(), kind: "book", x: 12, y: 0, w: 5, h: 14, link: "a" },
       { id: uid(), kind: "liq", x: 17, y: 0, w: 7, h: 14, link: "a" },
