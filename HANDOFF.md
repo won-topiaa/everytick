@@ -1,6 +1,29 @@
 # Chart interaction handoff
 
-- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Live (Frankfurt + Tokyo) is `77d3d68`, release
+## Remodel by everytick-release (canonical `497f80a`, live release 20261202052646, checked 2 Dec 2026)
+
+Nine commits on top of our `77d3d68` (1–2 Dec UTC, 83 files), merged here as `57e42a2`; test 1342/1342, tsc, build
+all pass. `npm ci` fails on canonical (package.json gained p0-ts-sdk, pump-sdk, pump-swap-sdk, spl-token, bn.js
+but package-lock.json was not regenerated): install with `npm install --no-package-lock` locally.
+- "Zero-Perp": the Perps desk is now "Trade" (`features/os/OrderBlock.tsx` → `features/prime/PrimeTicket.tsx`):
+  1× spot (DFlow / Jupiter) and "Prime" margin up to ~4.4× with 0% funding (Kamino, Jupiter Lend, Save, 0.xyz).
+  No Phoenix / GMX / Jupiter Perps ticket; the book, whales, funding, liq map, maker and options blocks are archived
+  (`archivedBlock`), legacy perp scanners off unless `ET_ENABLE_LEGACY_PERPS=1`.
+- Nav: Home · Trade · Predict · Lego (`features/lego/MoneyLegoStudio.tsx` + Earn) · Portfolio (+ Spend-to-Own block).
+- Alpha email gate opened to the public (`AlphaPage` "Terminal is open").
+- Earn: WSOL-debt LST Multiply vaults on Jupiter Lend (JupSOL / INF / JitoSOL / japanSOL / mSOL, up to ~13×) —
+  part of the on-hold yield looping spec (below) is now there.
+- Board chart = `features/prime/PrimeChart.tsx`: majors use our `ChartPane` (rail, patterns, drawings work), but
+  (a) `symbol` is now `BTC`, not `BTC:ws`, so drawings saved on the old board chart (`et-draw:BTC:ws`) do not show;
+  (b) no `alertSymbol`, so drawing / pattern alerts are not offered on the board chart; (c) `chips={[]}`: no
+  Layers menu ("My position" is always on).
+- Our work no longer shown: Portfolio "Today's PnL (UTC) / All-time PnL" row (`EtPnlRow` removed; model and
+  `/api/portfolio/routed` still in the tree); the set-leverage figure (Trade's positions block is now
+  `PrimePositionsBlock`; Phoenix positions are still listed and closable in Portfolio).
+- Stale words: the Trade desk guide still says "whale markers and liquidation levels"; Portfolio's empty state has
+  "Trade perps".
+
+- Branch: `won-topiaa-chart-double-tap-pane-scroll-jolt`. Before the remodel, live (Frankfurt + Tokyo) was `77d3d68`, release
   20261201151034 (2 Dec 2026 KST: positions show the leverage set, fixed; canonical had not moved; deploy22 scratch
   copy; live chunk 7883-e66e813045e56470.js). Before: `341d1c5`, release
   20261201145149 (1 Dec 2026 KST: pattern alerts / target ratios drop-down / axis tags / Fit targets, drawings list,
