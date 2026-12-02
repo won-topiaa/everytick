@@ -17,6 +17,8 @@ import path from "path";
 import { rpc } from "../../../lib/server/rpc";
 import { onDiscovered, geyserStatus, mintStreamStats, type Discovered } from "./geyser";
 import { prefetch as prefetchIcon } from "./icons";
+import { localHolderSummary, spotfeedToken } from "./spotfeed";
+import { tapeLastPrice } from "./tokentape";
 
 const JUP = process.env.JUP_TOKENS_URL || JUP_HOST + "/tokens/v2";
 import { parseMintMeta } from "@/features/spot/model/mintmeta";
@@ -869,13 +871,14 @@ export function catalogTokens(opts: {
   }
   const snap = catalogSnap;
   const cat: ExplorerTab = opts.cat && Object.hasOwn(snap.byCat, opts.cat) ? opts.cat : "all";
-  const sortKey: SortKey = opts.sort || (cat === "trending" ? "default" : cat === "traded" ? "vol24h" : cat === "fresh" ? "age" : "mcap");
+  const sortKey: SortKey = opts.sort || (cat === "trending" ? "default" : cat === "fresh" ? "age" : "vol24h");
   const sortDir: SortDir = opts.dir === "asc" ? "asc" : "desc";
   const risk: RiskPass = opts.risk || "all";
   const pad = canonicalPad(opts.pad);
   const q = (opts.q || "").trim();
   const limit = Math.max(20, Math.min(120, Math.floor(opts.limit || 80)));
   const offset = Math.max(0, Math.floor(opts.offset || 0));
+  const allowUnlisted = cat === "fresh" || cat === "stretch" || cat === "migrated";
 
   let filtered: Token[];
   if (!q) {
@@ -884,7 +887,7 @@ export function catalogTokens(opts: {
     if (hit) {
       filtered = hit;
     } else {
-      filtered = filterAndSortTokens(snap.byCat[cat], { query: "", risk, pad, namedPads: snap.namedPads, sortKey, sortDir });
+      filtered = filterAndSortTokens(snap.byCat[cat], { query: "", risk, pad, namedPads: snap.namedPads, sortKey, sortDir, allowUnlisted });
       if (snap.sortedCache.size >= 32) snap.sortedCache.clear();
       snap.sortedCache.set(cacheKey, filtered);
     }
@@ -1069,7 +1072,39 @@ export async function tokenLookup(mint: string): Promise<{ token: Token | null; 
   if (!raw) return { token: null, busy };
   let curve = cached?.curve ?? null;
   if ((raw.launchpad || "").startsWith("pump") && !raw.graduatedPool) curve = (await curveProgress([mint])).get(mint) ?? curve;
-  return { token: shape(raw, curve), busy: false };
+  const shapedToken = shape(raw, curve);
+  // Real-time local node enrichment (et-spotfeed :8925 + et-holders :8920 + live Yellowstone tape)
+  // overrides stale Jupiter v2 caches (e.g. price:null or 45s delayed holder/dev counts).
+  const [sf, hold] = await Promise.all([
+    spotfeedToken(mint),
+    localHolderSummary(mint, shapedToken.dev),
+  ]);
+  const livePrint = tapeLastPrice(mint);
+  const supply = raw.circSupply || raw.totalSupply || (hold && hold.totalSupplyRaw !== "0" ? Number(hold.totalSupplyRaw) / 10 ** (raw.decimals ?? 6) : null);
+  const livePrice = sf?.price ?? livePrint?.price ?? shapedToken.price;
+  if (livePrice && livePrice > 0) {
+    shapedToken.price = livePrice;
+    if (sf?.mcap && sf.mcap > 0) shapedToken.mcap = sf.mcap;
+    else if (supply && supply > 0) shapedToken.mcap = livePrice * supply;
+    if (supply && supply > 0) shapedToken.fdv = livePrice * supply;
+  }
+  if (sf) {
+    if (sf.liqUsd != null && sf.liqUsd > 0) shapedToken.liquidity = sf.liqUsd;
+    if (sf.curve != null) shapedToken.curve = sf.curve;
+    if (sf.vol5m > 0) shapedToken.vol5m = sf.vol5m;
+    if (sf.vol1h > 0) shapedToken.vol1h = sf.vol1h;
+    if (sf.vol24h > shapedToken.vol24h) shapedToken.vol24h = sf.vol24h;
+    if (sf.buys1h > 0) shapedToken.buys1h = sf.buys1h;
+    if (sf.sells1h > 0) shapedToken.sells1h = sf.sells1h;
+    if (sf.launchpad && !shapedToken.launchpad) shapedToken.launchpad = sf.launchpad;
+    if (sf.graduatedPool && !shapedToken.graduatedPool) shapedToken.graduatedPool = sf.graduatedPool;
+  }
+  if (hold) {
+    shapedToken.holders = hold.holders;
+    if (hold.top10Pct != null) shapedToken.top10_pct = hold.top10Pct;
+    if (hold.devPct != null) shapedToken.dev_pct = hold.devPct;
+  }
+  return { token: shapedToken, busy: false };
 }
 export async function tokenDetail(mint: string): Promise<Token | null> { return (await tokenLookup(mint)).token; }
 

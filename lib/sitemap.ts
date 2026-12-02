@@ -59,7 +59,7 @@ export type MenuKey = "perps" | "predict" | "portfolio";
 export interface MenuItem { key: MenuKey; label: string; href: string; pages: readonly string[] }
 
 export const MENU: readonly MenuItem[] = [
-  { key: "perps", label: "Perps", href: TERMINAL, pages: ["trade", "markets", "positions", "liquidations"] },
+  { key: "perps", label: "Trade", href: TERMINAL, pages: ["trade", "markets", "positions", "liquidations"] },
   { key: "predict", label: "Predict", href: placeHref("predict"), pages: ["predict"] },
   { key: "portfolio", label: "Portfolio", href: placeHref("portfolio"), pages: ["portfolio", "account"] },
 ];

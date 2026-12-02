@@ -11,14 +11,18 @@
     "feel": "node scripts/feel-reach.mjs http://127.0.0.1:3100 all && node scripts/feel-conventions.mjs http://127.0.0.1:3100 && node scripts/feel-flow.mjs http://127.0.0.1:3100 && node scripts/feel-signed.mjs http://127.0.0.1:3100"
   },
   "dependencies": {
+    "@0dotxyz/p0-ts-sdk": "2.12.0",
     "@ellipsis-labs/rise": "^0.8.2",
     "@gmsol-labs/gmsol-sdk": "0.11.0",
     "@privy-io/react-auth": "^3.51.3",
+    "@pump-fun/pump-sdk": "4.3.1",
+    "@pump-fun/pump-swap-sdk": "2.2.0",
     "@solana-mobile/wallet-standard-mobile": "^0.6.0",
     "@solana-program/memo": "^0.16.0",
     "@solana-program/system": "^0.16.0",
     "@solana-program/token": "^0.18.0",
     "@solana/kit": "^8.6.0",
+    "@solana/spl-token": "0.4.14",
     "@solana/wallet-adapter-backpack": "^0.1.14",
     "@solana/wallet-adapter-base": "^0.9.23",
     "@solana/wallet-adapter-phantom": "^0.9.24",
@@ -28,6 +32,7 @@
     "@solana/web3.js": "^1.98.0",
     "@stripe/stripe-js": "^10.2.1",
     "@triton-one/yellowstone-grpc": "^10.0.0",
+    "bn.js": "^5.2.1",
     "bs58": "^5.0.0",
     "buffer": "^6.0.3",
     "geist": "^1.9.2",
@@ -41,6 +46,7 @@
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "@types/bn.js": "^5.1.6",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/ws": "^8.5.12",

@@ -4,6 +4,7 @@ import {
   buildMultiPoolAtomicOpen,
   listMultiPoolAtomicMarkets,
 } from "@/features/earn/server/multipool";
+import { buildP0CollateralTx } from "@/features/earn/server/p0multiply";
 import type { LendingPoolVenue } from "@/features/earn/model/lend-router";
 import { allow, clientIp } from "@/lib/server/ratelimit";
 import { readObjectBody } from "@/lib/server/request-body";
@@ -33,17 +34,21 @@ export async function POST(req: Request) {
     return Response.json({ ok: false, message: "Too many atomic multiply requests. Wait a moment." }, { status: 429 });
   }
   const input = await readObjectBody<{
-    action?: "open" | "close";
+    action?: "open" | "close" | "p0-deposit" | "p0-withdraw";
     protocol?: LendingPoolVenue;
     wallet?: string;
     reserveId?: string;
+    bankAddress?: string;
     mint?: string;
     collReserveId?: string;
     debtReserveId?: string;
+    accountAddress?: string;
     vaultId?: number;
     positionId?: number;
     side?: "long" | "short";
     marginUsd?: number;
+    amountUi?: number;
+    withdrawAll?: boolean;
     leverage?: number;
     slippageBps?: number;
   }>(req, 8192);
@@ -54,8 +59,27 @@ export async function POST(req: Request) {
   if (!KEY.test(wallet)) return Response.json({ ok: false, message: "Connect a wallet first." }, { status: 400 });
 
   try {
+    if (b.action === "p0-deposit" || b.action === "p0-withdraw") {
+      const bankAddress = typeof b.bankAddress === "string" && KEY.test(b.bankAddress) ? b.bankAddress : undefined;
+      const mint = typeof b.mint === "string" && KEY.test(b.mint) ? b.mint : undefined;
+      const accountAddress = typeof b.accountAddress === "string" && KEY.test(b.accountAddress) ? b.accountAddress : undefined;
+      if (!bankAddress && !mint) {
+        return Response.json({ ok: false, message: "Collateral bank or token mint is required." }, { status: 400 });
+      }
+      const out = await buildP0CollateralTx({
+        wallet,
+        action: b.action === "p0-deposit" ? "deposit" : "withdraw",
+        bankAddress,
+        mint,
+        amountUi: Number(b.amountUi || 0),
+        withdrawAll: Boolean(b.withdrawAll),
+        accountAddress,
+      });
+      return Response.json(out, { status: out.ok ? 200 : 400, headers: { "cache-control": "no-store" } });
+    }
+
     if (b.action === "close") {
-      const protocol: LendingPoolVenue = b.protocol === "juplend" || b.protocol === "save" ? b.protocol : "kamino";
+      const protocol: LendingPoolVenue = b.protocol === "juplend" || b.protocol === "save" || b.protocol === "p0" ? b.protocol : "kamino";
       if (protocol === "juplend") {
         const vaultId = Number(b.vaultId);
         const positionId = Number(b.positionId);
@@ -67,10 +91,11 @@ export async function POST(req: Request) {
       }
       const collReserveId = String(b.collReserveId || "");
       const debtReserveId = String(b.debtReserveId || "");
+      const accountAddress = typeof b.accountAddress === "string" && KEY.test(b.accountAddress) ? b.accountAddress : undefined;
       if (!KEY.test(collReserveId) || !KEY.test(debtReserveId)) {
         return Response.json({ ok: false, message: "Collateral and debt reserve IDs are required." }, { status: 400 });
       }
-      const out = await buildMultiPoolAtomicClose({ wallet, protocol, collReserveId, debtReserveId, slippageBps: b.slippageBps });
+      const out = await buildMultiPoolAtomicClose({ wallet, protocol, collReserveId, debtReserveId, accountAddress, slippageBps: b.slippageBps });
       return Response.json(out, { status: out.ok ? 200 : 400, headers: { "cache-control": "no-store" } });
     }
 

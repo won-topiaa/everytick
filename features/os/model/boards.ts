@@ -9,33 +9,32 @@ import { tokenId } from "../../workspace/marketid.ts";
 
 const TRADE_SLOTS = [{ x: 0, y: 0, w: 13, h: 17 }, { x: 13, y: 0, w: 5, h: 17 }, { x: 18, y: 0, w: 6, h: 25 }, { x: 0, y: 17, w: 11, h: 8 }, { x: 11, y: 17, w: 7, h: 8 }];
 
-/** The board a first visit opens on: the perp screen as blocks. Chart, book and ticket on one market, positions and whales under them. */
+/**
+ * The opening board: pure Zero-Perp Solana Money-Block desk.
+ * Full-width 18-col chart + unified 1x Spot / Max x Prime ticket (0% funding, Kamino · JupLend · Save · 0.xyz)
+ * + unified Prime positions & cross-margin hub underneath. Zero orderbook clutter.
+ */
 export function tradeBoard(): Workspace {
   return { ...blank("Trade"), template: "os-trade", widgets: [
-    { id: uid(), kind: "chart", x: 0, y: 0, w: 13, h: 17, link: "a" },
-    { id: uid(), kind: "book", x: 13, y: 0, w: 5, h: 17, link: "a" },
+    { id: uid(), kind: "chart", x: 0, y: 0, w: 18, h: 17, link: "a" },
     { id: uid(), kind: "order", x: 18, y: 0, w: 6, h: 25, link: "a" },
-    { id: uid(), kind: "positions", x: 0, y: 17, w: 11, h: 8, link: null },
-    { id: uid(), kind: "whales", x: 11, y: 17, w: 7, h: 8, link: "a" },
+    { id: uid(), kind: "positions", x: 0, y: 17, w: 18, h: 8, link: null },
   ] };
 }
 
 /**
- * A token's board: the same anatomy as the perp screen (the chart top left, the ticket down the right), with what a
- * token needs under and beside the chart. Every block follows group A, which is on the token; picking another
- * token in any of them moves the whole board. One such board is kept and reused (`tokenBoardIn`).
+ * A token's board: full-width ultra-low-latency TokenChart (1s~1d raw exact ticks + live tape) on the left,
+ * instant Spot swap ticket down the right, real-time local holders (et-holders) and pools directly underneath.
  */
 export function tokenBoard(mint: string, name = "Token"): Workspace {
   const ws = blank(name);
   return { ...ws, template: "os-token", links: { ...ws.links, a: tokenId(mint) }, widgets: [
-    { id: uid(), kind: "chart", x: 0, y: 0, w: 12, h: 17, link: "a" },
-    { id: uid(), kind: "read", x: 12, y: 0, w: 6, h: 8, link: "a" },
-    { id: uid(), kind: "pools", x: 12, y: 8, w: 6, h: 9, link: "a" },
+    { id: uid(), kind: "chart", x: 0, y: 0, w: 18, h: 17, link: "a" },
     { id: uid(), kind: "order", x: 18, y: 0, w: 6, h: 25, link: "a" },
-    { id: uid(), kind: "holders", x: 0, y: 17, w: 12, h: 8, link: "a" },
-    { id: uid(), kind: "about", x: 12, y: 17, w: 6, h: 8, link: "a" },
-    // what people holding it are saying, under the chart (owner, 17 Nov: a board for every token, like a brokerage's)
-    { id: uid(), kind: "talk", x: 0, y: 25, w: 12, h: 13, link: "a" },
+    { id: uid(), kind: "holders", x: 0, y: 17, w: 9, h: 8, link: "a" },
+    { id: uid(), kind: "pools", x: 9, y: 17, w: 9, h: 8, link: "a" },
+    { id: uid(), kind: "about", x: 18, y: 25, w: 6, h: 10, link: "a" },
+    { id: uid(), kind: "talk", x: 0, y: 25, w: 18, h: 10, link: "a" },
   ] };
 }
 
@@ -74,17 +73,18 @@ export function tokenBoardIn(boards: { id: string; template?: string | null }[],
  * other board, and theirs to change from then on. One board a place is kept and reused (`placeBoardIn`).
  */
 export type Place = "home" | "spot" | "stocks" | "portfolio" | "earn" | "predict" | "points" | "news" | "agent";
-export type CoreDesk = "home" | "perps" | "predict" | "portfolio";
-export const CORE_DESKS: readonly CoreDesk[] = ["home", "perps", "predict", "portfolio"] as const;
+export type CoreDesk = "home" | "perps" | "predict" | "earn" | "portfolio";
+export const CORE_DESKS: readonly CoreDesk[] = ["home", "perps", "predict", "earn", "portfolio"] as const;
 
 export function isCoreDesk(v: unknown): v is CoreDesk {
-  return v === "home" || v === "perps" || v === "predict" || v === "portfolio";
+  return v === "home" || v === "perps" || v === "predict" || v === "earn" || v === "portfolio";
 }
 
 export function coreDeskOfTemplate(template?: string | null): CoreDesk | null {
   if (template === "os-trade") return "perps";
   if (template === "os-home") return "home";
   if (template === "os-predict") return "predict";
+  if (template === "os-earn") return "earn";
   if (template === "os-portfolio") return "portfolio";
   return null;
 }
@@ -93,7 +93,7 @@ export function buildCoreDesk(desk: CoreDesk): Workspace {
   return desk === "perps" ? tradeBoard() : placeBoard(desk);
 }
 
-const DEFAULT_AUTO_NAMES = new Set(["Trade", "Home", "Predict", "Portfolio", "Spot", "Stocks", "Earn", "News", "Points", "Token", "Agent"]);
+const DEFAULT_AUTO_NAMES = new Set(["Trade", "Home", "Predict", "Lego", "Portfolio", "Spot", "Stocks", "Earn", "News", "Points", "Token", "Agent"]);
 
 /**
  * Splits legacy `os-boards` into the 4 persistent core desks (`Home`, `Perps`, `Predict`, `Portfolio`) and genuinely
@@ -140,12 +140,12 @@ export function uniqueTabName(name: string, taken: string[]): string {
   }
 }
 export const PLACES: Record<Place, { name: string; hint: string }> = {
-  home: { name: "Home", hint: "Live perpetuals, 24h movers, market breadth, funding rates, and macro calendar." },
-  spot: { name: "Spot", hint: "Explore all Solana tokens and memecoins in one view, with instant swap beside it." },
-  stocks: { name: "Stocks", hint: "Buy tokenized shares and hold them in your wallet, around the clock." },
-  portfolio: { name: "Portfolio", hint: "Unified exchange account: balances, open perpetuals, margin health, earn, and history." },
+  home: { name: "Home", hint: "Live Solana spot & Prime markets, 24h movers, market breadth, and macro calendar." },
+  spot: { name: "Spot", hint: "All Solana DEX tokens and launchpads at slot speed, with instant DFlow execution." },
+  stocks: { name: "Stocks", hint: "Trade tokenized equities 24/7 — 1× spot or 0% funding Prime margin." },
+  portfolio: { name: "Portfolio", hint: "Unified Solana account: spot balances, Prime cross-margin positions, earn, and history." },
   agent: { name: "Agent", hint: "Study a chart with Scout, revisit research, and open your wallet agent." },
-  earn: { name: "Earn", hint: "Lend what is idle or borrow against it." },
+  earn: { name: "Lego", hint: "Build, inspect, and 1-click execute Solana Money-Lego recipes across Spot, xStocks, 0.xyz, and Predictions." },
   news: { name: "News", hint: "The day's stories from every publisher, by subject; a market in a headline opens it." },
   predict: { name: "Predict", hint: "Polymarket and Kalshi events, bought in USDC from your wallet." },
   points: { name: "Points", hint: "What your trading has earned, your rank and your referral link." },
@@ -156,9 +156,9 @@ export function placeBoard(place: Place): Workspace {
   const from = (id: string) => TEMPLATES.find((t) => t.id === id)!.build();
   const base = place === "stocks" ? from("stocks") : blank(PLACES[place].name);
   const widgets: Workspace["widgets"] = place === "home" ? [
-    { id: uid(), kind: "markets", x: 0, y: 0, w: 24, h: 24, link: null },
-    { id: uid(), kind: "funding", x: 0, y: 24, w: 12, h: 10, link: null },
-    { id: uid(), kind: "releases", x: 12, y: 24, w: 12, h: 10, link: null },
+    { id: uid(), kind: "tokens", x: 0, y: 0, w: 16, h: 24, link: null, props: { column: "all" } },
+    { id: uid(), kind: "stocks", x: 16, y: 0, w: 8, h: 14, link: null },
+    { id: uid(), kind: "releases", x: 16, y: 14, w: 8, h: 10, link: null },
   ] : place === "stocks" ? [
     // bought like a share: the company's chart, the share's ticket beside it, the list of companies with a share;
     // its news and earnings under the chart. No perp block (owner, 16 Nov).
@@ -168,20 +168,18 @@ export function placeBoard(place: Place): Workspace {
     { id: uid(), kind: "news", x: 0, y: 14, w: 9, h: 10, link: "a" },
     { id: uid(), kind: "company", x: 9, y: 14, w: 9, h: 10, link: "a" },
   ] : place === "portfolio" ? [
-    { id: uid(), kind: "summary", x: 0, y: 0, w: 24, h: 24, link: null },
-    { id: uid(), kind: "positions", x: 0, y: 24, w: 16, h: 10, link: null },
-    { id: uid(), kind: "alerts", x: 16, y: 24, w: 8, h: 10, link: "a" },
+    { id: uid(), kind: "summary", x: 0, y: 0, w: 24, h: 15, link: null },
+    { id: uid(), kind: "habits", x: 0, y: 15, w: 12, h: 11, link: null },
+    { id: uid(), kind: "positions", x: 12, y: 15, w: 12, h: 11, link: null },
   ] : place === "earn" ? [
-    { id: uid(), kind: "earn", x: 0, y: 0, w: 16, h: 22, link: null },
-    { id: uid(), kind: "summary", x: 16, y: 0, w: 8, h: 22, link: null },
-    { id: uid(), kind: "lpyields", x: 0, y: 22, w: 24, h: 20, link: null },
+    { id: uid(), kind: "lego", x: 0, y: 0, w: 16, h: 26, link: null },
+    { id: uid(), kind: "earn", x: 16, y: 0, w: 8, h: 26, link: null },
   ] : place === "news" ? [
     { id: uid(), kind: "newsfront", x: 0, y: 0, w: 17, h: 28, link: null },
     { id: uid(), kind: "releases", x: 17, y: 0, w: 7, h: 14, link: null },
     { id: uid(), kind: "movers", x: 17, y: 14, w: 7, h: 14, link: null },
   ] : place === "predict" ? [
-    { id: uid(), kind: "predict", x: 0, y: 0, w: 24, h: 24, link: null },
-    { id: uid(), kind: "news", x: 0, y: 24, w: 24, h: 8, link: "a" },
+    { id: uid(), kind: "predict", x: 0, y: 0, w: 24, h: 26, link: null },
   ] : place === "points" ? [
     { id: uid(), kind: "points", x: 0, y: 0, w: 15, h: 22, link: null },
     { id: uid(), kind: "referral", x: 15, y: 0, w: 9, h: 22, link: null },

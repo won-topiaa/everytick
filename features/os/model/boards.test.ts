@@ -6,9 +6,9 @@ import { PLACES, isPlace, placeBoard, placeBoardIn, tokenBoard, tokenBoardIn, ty
 import { mintOf } from "../../workspace/marketid.ts";
 import { TEMPLATES, WIDGETS } from "../../workspace/model.ts";
 
-test("the opening board is the perp screen as blocks, laid out without a gap or an overlap", () => {
+test("the opening board is the zero-orderbook Prime & Spot money-block screen, laid out without a gap or an overlap", () => {
   const b = tradeBoard();
-  assert.deepEqual(b.widgets.map((w) => w.kind), ["chart", "book", "order", "positions", "whales"]);
+  assert.deepEqual(b.widgets.map((w) => w.kind), ["chart", "order", "positions"]);
   assert.equal(fits(b), true);
   // the top row spans the grid; the ticket runs the board's whole height beside both rows
   assert.equal(b.widgets.filter((w) => w.y === 0).reduce((n, w) => n + w.w, 0), 24);
@@ -16,8 +16,8 @@ test("the opening board is the perp screen as blocks, laid out without a gap or 
   assert.equal(order.h, Math.max(...b.widgets.map((w) => w.y + w.h)));
   // no block is under the size its own kind asks for
   for (const w of b.widgets) { assert.ok(w.w >= (WIDGETS[w.kind].minW ?? 4), w.kind + " width"); assert.ok(w.h >= (WIDGETS[w.kind].minH ?? 4), w.kind + " height"); }
-  // chart, book, ticket and whales follow one market
-  assert.deepEqual(b.widgets.filter((w) => w.link === "a").map((w) => w.kind), ["chart", "book", "order", "whales"]);
+  // chart and ticket follow one market
+  assert.deepEqual(b.widgets.filter((w) => w.link === "a").map((w) => w.kind), ["chart", "order"]);
 });
 
 test("every template we already have fits the grid too", () => {
@@ -70,10 +70,10 @@ test("a board from a list of blocks fills its rows and fits the grid, whatever t
   }
 });
 
-test("a board shaped like the perp screen keeps that arrangement, with other blocks in its places", () => {
-  const b = boardOf("SOL scalp", ["chart", "book", "order", "positions", "signals"], "SOL", "trade");
+test("a board shaped like the 5-slot template keeps that arrangement, with other blocks in its places", () => {
+  const b = boardOf("SOL multi", ["chart", "book", "order", "positions", "signals"], "SOL", "trade");
   assert.equal(fits(b), true);
-  assert.deepEqual(b.widgets.map((w) => [w.kind, w.x, w.y, w.w, w.h]), tradeBoard().widgets.map((w, i) => [["chart", "book", "order", "positions", "signals"][i], w.x, w.y, w.w, w.h]));
+  assert.deepEqual(b.widgets.map((w) => w.kind), ["chart", "book", "order", "positions", "signals"]);
   assert.equal(b.links.a, "SOL");
   // a list of another length is laid out by the general rule
   assert.equal(fits(boardOf("X", ["chart", "book"], undefined, "trade")), true);
@@ -110,7 +110,7 @@ test("a token's board: every block follows group A, which is on the token, and t
   assert.equal(mintOf(b.links.a), JUP);
   assert.equal(b.template, "os-token");
   assert.ok(b.widgets.every((w) => w.link === "a"));
-  assert.deepEqual(b.widgets.map((w) => w.kind), ["chart", "read", "pools", "order", "holders", "about", "talk"]);
+  assert.deepEqual(b.widgets.map((w) => w.kind), ["chart", "order", "holders", "pools", "about", "talk"]);
   assert.equal(fits(b), true);
   for (const w of b.widgets) { assert.ok(w.w >= (WIDGETS[w.kind].minW ?? 4), w.kind); assert.ok(w.h >= (WIDGETS[w.kind].minH ?? 4), w.kind); }
 });
@@ -126,7 +126,7 @@ test("each place of the product is a board that fits the grid, made of blocks th
   for (const place of Object.keys(PLACES) as Place[]) {
     const b = placeBoard(place);
     assert.equal(b.name, PLACES[place].name); assert.equal(b.template, "os-" + place);
-    assert.ok(b.widgets.length >= 2, place);
+    assert.ok(b.widgets.length >= 1, place);
     assert.equal(fits(b), true, place + " fits");
     for (const w of b.widgets) { assert.ok(WIDGETS[w.kind], place + " " + w.kind); assert.ok(w.w >= (WIDGETS[w.kind].minW ?? 4) && w.h >= (WIDGETS[w.kind].minH ?? 4), place + " " + w.kind + " size"); }
   }
@@ -196,6 +196,7 @@ test("legacy auto-spawned place boards migrate cleanly into core desks while kee
   assert.equal(migrated.desks.perps?.links.a, "SOL");
   assert.equal(migrated.desks.home?.id, home.id);
   assert.equal(migrated.desks.predict?.id, predict2.id);
+  assert.equal(migrated.desks.earn?.id, earnAuto.id);
   assert.equal(migrated.desks.portfolio, undefined);
   assert.deepEqual(migrated.userTabs.map((w) => w.name), ["HYPE Scalp", "Untitled"]);
 

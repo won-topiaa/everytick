@@ -1,27 +1,26 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { GROUPS, findBlocks, groupOf, step } from "./drawer.ts";
-import { WIDGETS, isBlock, type WidgetKind } from "./model.ts";
+import { WIDGETS, archivedBlock, isBlock, type WidgetKind } from "./model.ts";
 
-test("every block is listed once, under one group", () => {
+test("every active block is listed once, under one group, with zero archived perp blocks", () => {
   const listed = GROUPS.flatMap((g) => g.kinds);
   assert.equal(new Set(listed).size, listed.length);
-  assert.deepEqual([...listed].sort(), (Object.keys(WIDGETS) as WidgetKind[]).filter(k => !["read", "record", "agent"].includes(k)).sort());
+  assert.deepEqual([...listed].sort(), (Object.keys(WIDGETS) as WidgetKind[]).filter(k => !archivedBlock(k)).sort());
 });
 
 test("nothing typed: the whole list in its order, or one group's", () => {
-  assert.equal(findBlocks("").length, Object.keys(WIDGETS).filter(k => !["read", "record", "agent"].includes(k)).length);
-  assert.deepEqual(findBlocks("  ", "yours"), ["plan", "summary", "earn", "lpyields", "points", "referral", "note"]);
-  assert.deepEqual(findBlocks("", "perps").slice(0, 3), ["chart", "book", "order"]);
+  assert.equal(findBlocks("").length, Object.keys(WIDGETS).filter(k => !archivedBlock(k)).length);
+  assert.deepEqual(findBlocks("  ", "yours"), ["lego", "habits", "plan", "summary", "earn", "lpyields", "points", "referral", "note"]);
+  assert.deepEqual(findBlocks("", "trade").slice(0, 3), ["chart", "order", "positions"]);
 });
 
 test("a block is found by its name, by what it shows and by what a trader calls it", () => {
-  assert.equal(findBlocks("liq")[0], "liq");
-  assert.equal(findBlocks("order b")[0], "book");
-  assert.equal(findBlocks("gamma")[0], "options");
+  assert.equal(findBlocks("predict")[0], "predict");
+  assert.equal(findBlocks("lego")[0], "lego");
+  assert.equal(findBlocks("roundup")[0], "habits");
   assert.equal(findBlocks("cpi")[0], "releases");
-  assert.equal(findBlocks("고래")[0], "whales");
-  assert.equal(findBlocks("청산")[0], "liq");
+  assert.equal(findBlocks("머니레고")[0], "lego");
   assert.ok(findBlocks("meteora").includes("lp"));
   assert.deepEqual(findBlocks("zzzz"), []);
 });
