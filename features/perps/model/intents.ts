@@ -7,6 +7,15 @@ export type TriggerBy = "mark" | "last";
 export const INTENT_ID_PREFIX = "intent:";
 export const MAX_INTENTS_PER_WALLET = 64;
 
+export interface EventTriggerCondition {
+  provider: "polymarket" | "kalshi";
+  marketId: string;
+  title: string;
+  outcome: "yes" | "no";
+  operator: "gte" | "lte";
+  thresholdProb: number;
+}
+
 export interface PerpIntent {
   id: string;
   owner: string;
@@ -33,6 +42,8 @@ export interface PerpIntent {
   sl: number | null;
   slippageBps: number;
   source?: IntentSource;
+  /** Optional prediction-market probability trigger watched directly by et-node */
+  eventCondition?: EventTriggerCondition | null;
   createdAt: number;
   updatedAt: number;
 }
