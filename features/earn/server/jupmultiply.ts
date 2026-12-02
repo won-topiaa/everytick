@@ -2,11 +2,23 @@ import "server-only";
 import {
   ComputeBudgetProgram,
   PublicKey,
+  SystemProgram,
   TransactionInstruction,
   TransactionMessage,
   VersionedTransaction,
 } from "@solana/web3.js";
 import { USDC } from "@/features/wallet/model/pnl";
+
+const WSOL_MINT = "So11111111111111111111111111111111111111112";
+const KAMINO_WSOL_RESERVE = "d4A2prbA2whesmvHaL88BH6Ewn5N4bTSU2Ze8P6Bc4Q";
+
+function ixSyncNative(wsolAta: PublicKey): TransactionInstruction {
+  return new TransactionInstruction({
+    programId: new PublicKey(TOKEN_PROGRAM),
+    keys: [{ pubkey: wsolAta, isSigner: false, isWritable: true }],
+    data: Buffer.from([17]), // SPL Token SyncNative
+  });
+}
 import { rpc } from "@/lib/server/rpc";
 import { jupHeaders, JUP_HOST } from "@/features/spot/server/jupbudget";
 import { lookupTables, quote, toInstruction, type Quote } from "@/features/spot/server/swap";
@@ -137,26 +149,31 @@ export async function listJupLendAtomicPools(supportedSymbols: Set<string>): Pro
   for (const v of vaults) {
     const st = v.supplyToken;
     const bt = v.borrowToken;
-    if (!st?.address || !bt?.address || bt.address !== USDC) continue;
+    if (!st?.address || !bt?.address) continue;
+    const isWsolDebt = bt.address === WSOL_MINT;
+    if (bt.address !== USDC && !isWsolDebt) continue;
     const rawSym = String(st.uiSymbol || st.symbol || "").replace(/^WSOL$/i, "SOL");
     if (!rawSym || STABLE_RE.test(rawSym)) continue;
+    if (isWsolDebt && st.address === WSOL_MINT) continue;
 
     const perpSymbol = canonicalAtomicPerpSymbol(rawSym);
-    // Unlock all liquid Jupiter Lend USDC vaults (crypto, xStocks, LSTs, yield-bearing institutional carry)
+    // Unlock all liquid Jupiter Lend USDC & WSOL-correlated LST vaults (up to 13.4x on 94% CF JupSOL/JitoSOL/INF)
     if (!/^[A-Za-z0-9._-]{1,16}$/.test(rawSym)) continue;
 
     const dec = Number(st.decimals ?? 6);
-    const bdec = Number(bt.decimals ?? 6);
+    const bdec = Number(bt.decimals ?? (isWsolDebt ? 9 : 6));
     const priceUsd = Number(st.price || 0);
-    const borPrice = Number(bt.price || 1);
-    if (!(priceUsd > 0)) continue;
+    const borPrice = Number(bt.price || (isWsolDebt ? 0 : 1));
+    if (!(priceUsd > 0) || !(borPrice > 0)) continue;
 
     const suppliedUsd = (Number(v.totalSupply || 0) / 10 ** dec) * priceUsd;
-    const availUsdcUsd = (Number(v.borrowable || v.totalBorrowLiquidity || 0) / 10 ** bdec) * borPrice;
-    if (suppliedUsd < 50_000 || availUsdcUsd < 10_000) continue;
+    const availDebtUsd = (Number(v.borrowable || v.totalBorrowLiquidity || 0) / 10 ** bdec) * borPrice;
+    if (suppliedUsd < 50_000 || availDebtUsd < 10_000) continue;
 
     const cfPct = Number(v.collateralFactor || 0) / 10;
     const ltPct = Number(v.liquidationThreshold || 0) / 10;
+    // Only expose WSOL-debt vaults when they provide high-LTV correlated LST Multiply (>= 85% CF)
+    if (isWsolDebt && cfPct < 85) continue;
     const maxLongLeverage = jupLendMaxLongLeverage(cfPct);
     if (maxLongLeverage < 1.2) continue;
 
@@ -164,10 +181,13 @@ export async function listJupLendAtomicPools(supportedSymbols: Set<string>): Pro
       venue: "juplend",
       poolId: `juplend:${v.id}`,
       vaultId: v.id,
+      debtMint: bt.address,
+      debtDecimals: bdec,
+      debtPriceUsd: borPrice,
       reserveId: v.address,
-      usdcReserveId: KAMINO_USDC_RESERVE,
+      usdcReserveId: isWsolDebt ? KAMINO_WSOL_RESERVE : KAMINO_USDC_RESERVE,
       market: JUP_LEND_VAULTS_PROGRAM,
-      marketName: "Jupiter Lend",
+      marketName: isWsolDebt ? "Jupiter Lend Multiply" : "Jupiter Lend",
       symbol: rawSym,
       perpSymbol,
       mint: st.address,
@@ -186,7 +206,7 @@ export async function listJupLendAtomicPools(supportedSymbols: Set<string>): Pro
       usdcBorrowApy: Number(v.borrowRate || 0) / 10_000,
       suppliedUsd,
       availBorrowUsd: 0,
-      availUsdcUsd,
+      availUsdcUsd: availDebtUsd,
       flashFeeBps: 0.1,
     });
   }
@@ -214,8 +234,15 @@ export async function buildJupLendAtomicLong(
   if (!pool.vaultId) return { ok: false, code: "no-vault", message: "Jupiter Lend vault ID missing." };
   const slippageBps = Math.max(10, Math.min(250, Math.round(req.slippageBps ?? 50)));
 
-  const usdcDecoded = (await getDecodedReserves([KAMINO_USDC_RESERVE])).get(KAMINO_USDC_RESERVE);
-  if (!usdcDecoded) return { ok: false, code: "no-flash", message: "Flash liquidity reserve unavailable." };
+  const isWsolDebt = pool.debtMint === WSOL_MINT;
+  const debtMint = isWsolDebt ? WSOL_MINT : USDC;
+  const debtDecimals = isWsolDebt ? 9 : 6;
+  const debtPrice = isWsolDebt ? (pool.debtPriceUsd || solPriceUsd || 0) : 1;
+  if (!(debtPrice > 0)) return { ok: false, code: "no-price", message: "Live SOL price unavailable for LST Multiply." };
+
+  const flashReserveId = isWsolDebt ? KAMINO_WSOL_RESERVE : KAMINO_USDC_RESERVE;
+  const debtDecoded = (await getDecodedReserves([flashReserveId])).get(flashReserveId);
+  if (!debtDecoded) return { ok: false, code: "no-flash", message: "Flash liquidity reserve unavailable." };
 
   const plan = computeMultiplyPlan({
     side: "long",
@@ -224,36 +251,55 @@ export async function buildJupLendAtomicLong(
     slippageBps,
     assetPrice: pool.priceUsd,
     assetDecimals: pool.decimals,
-    usdcDecimals: 6,
-    collMaxLtvPct: Math.min(92, pool.maxLtvPct),
+    usdcDecimals: debtDecimals,
+    collMaxLtvPct: Math.min(95, pool.maxLtvPct),
     collLiqThresholdPct: pool.liqThresholdPct,
     debtBorrowFactorPct: 100,
     collSupplyApy: pool.supplyApy,
     debtBorrowApy: pool.usdcBorrowApy,
-    flashLoanFeeSf: usdcDecoded.flashLoanFeeSf,
+    flashLoanFeeSf: debtDecoded.flashLoanFeeSf,
     originationFeeSf: 0n,
   });
   if (!plan.ok) return { ok: false, code: "unsafe-plan", message: plan.message };
 
+  const flashBorrowAtoms = isWsolDebt
+    ? BigInt(Math.round((plan.debtUsd / debtPrice) * 1e9))
+    : plan.flashBorrowAtoms;
+  const marginDebtAtoms = isWsolDebt
+    ? BigInt(Math.round((req.marginUsd / debtPrice) * 1e9))
+    : BigInt(Math.round(req.marginUsd * 1e6));
+  const swapInAtoms = isWsolDebt
+    ? flashBorrowAtoms + marginDebtAtoms
+    : plan.swapInAtoms;
+  const debtFlashFee = scaledFeeAtoms(flashBorrowAtoms, debtDecoded.flashLoanFeeSf);
+  const borrowAtoms = isWsolDebt
+    ? flashBorrowAtoms + debtFlashFee + 2n
+    : plan.borrowAtoms;
+
   const ownerPk = new PublicKey(req.wallet);
   const kLma = deriveLendingMarketAuthority(KAMINO_MAIN_MARKET);
+  const debtAta = deriveAta(req.wallet, debtMint, TOKEN_PROGRAM);
   const usdcAta = deriveAta(req.wallet, USDC, TOKEN_PROGRAM);
   const collAta = deriveAta(req.wallet, pool.mint, TOKEN_PROGRAM);
 
   const [acctRes, bh, solBalRes, treasuryUsdcAta] = await Promise.all([
-    rpc<{ value: (unknown | null)[] }>("getMultipleAccounts", [[usdcAta.toBase58(), collAta.toBase58()], { encoding: "base64", commitment: "confirmed" }], 5000),
+    rpc<{ value: (unknown | null)[] }>("getMultipleAccounts", [[debtAta.toBase58(), collAta.toBase58()], { encoding: "base64", commitment: "confirmed" }], 5000),
     rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }], 5000),
     rpc<{ value: number }>("getBalance", [req.wallet, { commitment: "confirmed" }], 4000).catch(() => null),
     getTreasuryUsdcAta(),
   ]);
-  const hasUsdcAta = acctRes?.value?.[0] != null;
+  const hasDebtAta = acctRes?.value?.[0] != null;
   const hasCollAta = acctRes?.value?.[1] != null;
 
   const userSolLamports = Number(solBalRes?.value ?? 0);
+  if (isWsolDebt && BigInt(userSolLamports) < marginDebtAtoms + 15_000_000n) {
+    const needSol = Number(marginDebtAtoms + 15_000_000n) / 1e9;
+    return { ok: false, code: "low-sol", message: `High-leverage ${pool.symbol} Multiply requires at least ${needSol.toFixed(3)} SOL in wallet.` };
+  }
   const rawPlatFee = venueFee(plan.notionalUsd, solPriceUsd);
-  const platFee = rawPlatFee && userSolLamports >= rawPlatFee.lamports + 10_000_000 ? rawPlatFee : null;
+  const platFee = rawPlatFee && userSolLamports >= rawPlatFee.lamports + (isWsolDebt ? Number(marginDebtAtoms) : 0) + 10_000_000 ? rawPlatFee : null;
   const usdcFeeUsd = VENUE_FEE_BPS > 0 ? (plan.notionalUsd * VENUE_FEE_BPS) / 10_000 : 0;
-  const usdcFeeAtoms = !platFee && treasuryUsdcAta && usdcFeeUsd >= 0.01
+  const usdcFeeAtoms = !platFee && !isWsolDebt && treasuryUsdcAta && usdcFeeUsd >= 0.01
     ? BigInt(Math.min(250_000_000, Math.floor(usdcFeeUsd * 1e6)))
     : 0n;
   const feeIx: TransactionInstruction | null = platFee
@@ -264,7 +310,7 @@ export async function buildJupLendAtomicLong(
 
   const caps = [14, 20, 28] as const;
   const quoteResults = await Promise.allSettled(
-    caps.map((maxAccts) => quote(USDC, pool.mint, plan.swapInAtoms.toString(), slippageBps, maxAccts, { noFee: true })),
+    caps.map((maxAccts) => quote(debtMint, pool.mint, swapInAtoms.toString(), slippageBps, maxAccts, { noFee: true })),
   );
   const validQuotes: Quote[] = [];
   const seen = new Set<string>();
@@ -290,12 +336,12 @@ export async function buildJupLendAtomicLong(
             positionId: 0,
             signer: req.wallet,
             colAmount: minOutAtoms.toString(),
-            debtAmount: plan.borrowAtoms.toString(),
+            debtAmount: borrowAtoms.toString(),
           }),
         ]);
 
         const existingAtas = new Set<string>();
-        if (hasUsdcAta) existingAtas.add(usdcAta.toBase58());
+        if (hasDebtAta) existingAtas.add(debtAta.toBase58());
         if (hasCollAta) existingAtas.add(collAta.toBase58());
         const cleanSwapIxs = swapPieces.body.filter((ix) => {
           if (ix.programId.toBase58() === ATA_PROGRAM && ix.keys[1] && existingAtas.has(ix.keys[1].pubkey.toBase58())) return false;
@@ -307,13 +353,17 @@ export async function buildJupLendAtomicLong(
             ComputeBudgetProgram.setComputeUnitLimit({ units: cuLimit }),
             ComputeBudgetProgram.setComputeUnitPrice({ microLamports: cuPrice }),
           ];
-          if (!hasUsdcAta) list.push(ixCreateAtaIdempotent(ownerPk, ownerPk, new PublicKey(USDC)));
+          if (!hasDebtAta) list.push(ixCreateAtaIdempotent(ownerPk, ownerPk, new PublicKey(debtMint)));
           if (!hasCollAta) list.push(ixCreateAtaIdempotent(ownerPk, ownerPk, new PublicKey(pool.mint)));
+          if (isWsolDebt) {
+            list.push(SystemProgram.transfer({ fromPubkey: ownerPk, toPubkey: debtAta, lamports: Number(marginDebtAtoms) }));
+            list.push(ixSyncNative(debtAta));
+          }
           const borrowIxIndex = list.length;
-          list.push(ixFlashBorrow(ownerPk, kLma, usdcDecoded, usdcAta, plan.flashBorrowAtoms));
+          list.push(ixFlashBorrow(ownerPk, kLma, debtDecoded, debtAta, flashBorrowAtoms));
           list.push(...cleanSwapIxs);
           list.push(...operate.instructions);
-          list.push(ixFlashRepay(ownerPk, kLma, usdcDecoded, usdcAta, plan.flashBorrowAtoms, borrowIxIndex));
+          list.push(ixFlashRepay(ownerPk, kLma, debtDecoded, debtAta, flashBorrowAtoms, borrowIxIndex));
           if (feeIx) list.push(feeIx);
           return list;
         };
@@ -421,9 +471,9 @@ export async function buildJupLendAtomicUnwind(opts: {
 }): Promise<{ ok: true; tx: string; bytes: number; cuUsed: number; cuLimit: number; routeLabel: string; summary: string } | { ok: false; code: string; message: string }> {
   const slippageBps = Math.max(15, Math.min(300, Math.round(opts.slippageBps ?? 75)));
   const url = `${JUP_LEND_API}/positions?users=${encodeURIComponent(opts.wallet)}`;
-  const [posRes, usdcMap, bh, solBalRes, treasuryUsdcAta] = await Promise.all([
+  const [posRes, resMap, bh, solBalRes, treasuryUsdcAta] = await Promise.all([
     fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000), headers: { accept: "application/json", ...jupHeaders(url) } }).then((r) => (r.ok ? r.json() : [])),
-    getDecodedReserves([KAMINO_USDC_RESERVE]),
+    getDecodedReserves([KAMINO_USDC_RESERVE, KAMINO_WSOL_RESERVE]),
     rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }], 5000),
     rpc<{ value: number }>("getBalance", [opts.wallet, { commitment: "confirmed" }], 4000).catch(() => null),
     getTreasuryUsdcAta(),
@@ -431,8 +481,10 @@ export async function buildJupLendAtomicUnwind(opts: {
 
   const list = Array.isArray(posRes) ? (posRes as RawJupPosition[]) : [];
   const pos = list.find((p) => p.vaultId === opts.vaultId && p.id === opts.positionId);
-  const usdcRes = usdcMap.get(KAMINO_USDC_RESERVE);
-  if (!pos || !pos.vault?.supplyToken?.address || !usdcRes) {
+  const isWsolDebt = pos?.vault?.borrowToken?.address === WSOL_MINT;
+  const debtMint = isWsolDebt ? WSOL_MINT : USDC;
+  const debtRes = resMap.get(isWsolDebt ? KAMINO_WSOL_RESERVE : KAMINO_USDC_RESERVE);
+  if (!pos || !pos.vault?.supplyToken?.address || !debtRes) {
     return { ok: false, code: "no-position", message: "Matching leveraged vault position was not found." };
   }
 
@@ -444,12 +496,12 @@ export async function buildJupLendAtomicUnwind(opts: {
 
   // Repay full debt (+0.05% interest accrual buffer, Fluid caps exact repay to live debt)
   const flashBorrowAtoms = borrowAtoms + (borrowAtoms * 5n) / 10_000n + 10n;
-  const flashFee = scaledFeeAtoms(flashBorrowAtoms, usdcRes.flashLoanFeeSf);
-  const needUsdcOut = flashBorrowAtoms + flashFee;
+  const flashFee = scaledFeeAtoms(flashBorrowAtoms, debtRes.flashLoanFeeSf);
+  const needDebtOut = flashBorrowAtoms + flashFee;
 
   const collMint = pos.vault.supplyToken.address;
-  const q = await quote(collMint, USDC, supplyAtoms.toString(), slippageBps, 20, { noFee: true });
-  if (BigInt(q.otherAmountThreshold) < needUsdcOut) {
+  const q = await quote(collMint, debtMint, supplyAtoms.toString(), slippageBps, 20, { noFee: true });
+  if (BigInt(q.otherAmountThreshold) < needDebtOut) {
     return { ok: false, code: "underwater", message: "Swap proceeds at max slippage are below debt repayment." };
   }
 
@@ -466,6 +518,7 @@ export async function buildJupLendAtomicUnwind(opts: {
 
   const ownerPk = new PublicKey(opts.wallet);
   const kLma = deriveLendingMarketAuthority(KAMINO_MAIN_MARKET);
+  const debtAta = deriveAta(opts.wallet, debtMint, TOKEN_PROGRAM);
   const usdcAta = deriveAta(opts.wallet, USDC, TOKEN_PROGRAM);
 
   const collDec = Number(pos.vault.supplyToken.decimals ?? 6);
@@ -474,7 +527,7 @@ export async function buildJupLendAtomicUnwind(opts: {
   const rawCloseFee = unwindUsd > 0 ? venueFee(unwindUsd, opts.solPriceUsd ?? null) : null;
   const closeFee = rawCloseFee && Number(solBalRes?.value ?? 0) >= rawCloseFee.lamports + 5_000_000 ? rawCloseFee : null;
   const closeUsdcFeeUsd = VENUE_FEE_BPS > 0 && unwindUsd > 0 ? (unwindUsd * VENUE_FEE_BPS) / 10_000 : 0;
-  const closeUsdcAtoms = !closeFee && treasuryUsdcAta && closeUsdcFeeUsd >= 0.01
+  const closeUsdcAtoms = !closeFee && !isWsolDebt && treasuryUsdcAta && closeUsdcFeeUsd >= 0.01
     ? BigInt(Math.min(250_000_000, Math.floor(closeUsdcFeeUsd * 1e6)))
     : 0n;
   const closeFeeIx = closeFee
@@ -489,10 +542,10 @@ export async function buildJupLendAtomicUnwind(opts: {
       ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 40_000 }),
     ];
     const borrowIxIdx = out.length;
-    out.push(ixFlashBorrow(ownerPk, kLma, usdcRes, usdcAta, flashBorrowAtoms));
+    out.push(ixFlashBorrow(ownerPk, kLma, debtRes, debtAta, flashBorrowAtoms));
     out.push(...operate.instructions);
     out.push(...swapPieces.body);
-    out.push(ixFlashRepay(ownerPk, kLma, usdcRes, usdcAta, flashBorrowAtoms, borrowIxIdx));
+    out.push(ixFlashRepay(ownerPk, kLma, debtRes, debtAta, flashBorrowAtoms, borrowIxIdx));
     if (closeFeeIx) out.push(closeFeeIx);
     return out;
   };

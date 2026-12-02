@@ -17,6 +17,9 @@ export interface LendPoolCandidate {
   venue: LendingPoolVenue;
   poolId: string;
   vaultId?: number;
+  debtMint?: string;
+  debtDecimals?: number;
+  debtPriceUsd?: number;
   reserveId: string;
   usdcReserveId: string;
   market: string;
@@ -186,10 +189,11 @@ export function mergeMultiPoolMarkets(allPools: readonly LendPoolCandidate[], fe
 /** Max safe leverage helper for Jupiter Lend Fluid vaults (zero borrowFactor drag, cf in 0..100). */
 export function jupLendMaxLongLeverage(collateralFactorPct: number): number {
   if (!(collateralFactorPct >= 30)) return 0;
-  // Unlocks full real on-chain Fluid/Jupiter Lend vault leverage (up to 12x on 92%+ LTV vaults) with 3% safety buffer
-  const safeLtv = Math.min(0.92, (collateralFactorPct / 100) * 0.97);
-  if (safeLtv >= 0.92) return 12.0;
-  return Math.min(12.0, Math.max(1.2, Math.floor((1 / (1 - safeLtv)) * 10) / 10));
+  // Unlocks real on-chain Jupiter Lend vault leverage: 94% CF correlated LST/SOL vaults -> 13.4x, 92% -> 10.6x, 90% -> 8.8x
+  const factor = collateralFactorPct >= 88 ? 0.985 : 0.97;
+  const safeLtv = Math.min(0.938, (collateralFactorPct / 100) * factor);
+  if (safeLtv >= 0.938) return 16.0;
+  return Math.min(16.0, Math.max(1.2, Math.floor((1 / (1 - safeLtv)) * 10) / 10));
 }
 
 /** Max safe leverage helper for Save (Solend) reserves (uses loanToValuePct and borrowWeightPct). */

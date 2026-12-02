@@ -194,8 +194,10 @@ test("p0MaxLeverage computes safe 0.xyz cross-margin long & short leverage and r
   const solShort = p0MaxLeverage(0.8, 1.14, "short");
   assert.ok(solLong >= 3.2 && solLong <= 3.6, `expected ~3.3x, got ${solLong}`);
   assert.ok(solShort >= 4.2 && solShort <= 5.0, `expected ~4.7x, got ${solShort}`);
-  // eMode 92% LTV unlocks up to 9x+ safely
-  assert.ok(jupLendMaxLongLeverage(90) >= 7.5);
+  // High-LTV Jupiter Lend vaults unlock 8.8x (90% CF), 10.6x (92% CF), and 13.4x (94% CF WSOL LST Multiply)
+  assert.ok(jupLendMaxLongLeverage(90) >= 8.5);
+  assert.ok(jupLendMaxLongLeverage(92) >= 10.0);
+  assert.ok(jupLendMaxLongLeverage(94) >= 13.0);
 
   // High liability weight asset (e.g. lw=2.5) is not safely shortable
   assert.equal(p0MaxLeverage(0.5, 2.5, "short"), 0);

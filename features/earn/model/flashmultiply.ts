@@ -635,7 +635,8 @@ export interface MultiplyPlan {
 }
 
 export function maxSafeLeverageFor(maxLtvPct: number, side: "long" | "short" = "long", debtBorrowFactorPct = 100): number {
-  const safeLtv = Math.max(0.1, Math.min(0.92, (maxLtvPct / 100) * 0.96));
+  const factor = maxLtvPct >= 88 ? 0.985 : 0.96;
+  const safeLtv = Math.max(0.1, Math.min(0.938, (maxLtvPct / 100) * factor));
   const bf = Math.max(1, (debtBorrowFactorPct || 100) / 100);
   if (side === "short") {
     const denom = bf - safeLtv;
@@ -643,8 +644,8 @@ export function maxSafeLeverageFor(maxLtvPct: number, side: "long" | "short" = "
     return Math.min(8.0, Math.max(1.0, Math.floor((safeLtv / denom) * 10) / 10));
   }
   const eff = safeLtv / bf;
-  if (eff >= 0.92) return 12.0;
-  return Math.min(12.0, Math.max(1.0, Math.floor((1 / (1 - eff)) * 10) / 10));
+  if (eff >= 0.938) return 16.0;
+  return Math.min(16.0, Math.max(1.0, Math.floor((1 / (1 - eff)) * 10) / 10));
 }
 
 export function computeMultiplyPlan(inp: MultiplyPlanInput): MultiplyPlan | { ok: false; message: string } {
