@@ -114,10 +114,12 @@ test("CEX Spot categories classify Blue Chip, DeFi, LST/Stables, and Memes accur
 test("rejects spoofed-MCap / dead-volume LaunchLab rug bait from Home explorer", () => {
   const buffett = tok({ mint: "Buffett111111111111111111111111111111111111", symbol: "BUFFETTCOIN", launchpad: "raydium-launchlab", mcap: 973_400_000_000, liquidity: 852, vol24h: 0, verified: false });
   const warren = tok({ mint: "Warren1111111111111111111111111111111111111", symbol: "WARREN", launchpad: "raydium-launchlab", mcap: 157_400_000_000, liquidity: 922, vol24h: 0, verified: false });
+  const deadRug = tok({ mint: "HoodRug111111111111111111111111111111111111", symbol: "HOOD", launchpad: "pump.fun", price: null, mcap: null, liquidity: 0, vol24h: 28_000_000, change24h: -100, verified: false });
   const legit = tok({ mint: "Legit11111111111111111111111111111111111111", symbol: "BONK", launchpad: null, mcap: 1_500_000_000, liquidity: 18_000_000, vol24h: 45_000_000, verified: true });
   assert.equal(isSuspiciousRugMcap(buffett), true);
   assert.equal(isSuspiciousRugMcap(warren), true);
+  assert.equal(isSuspiciousRugMcap(deadRug), true);
   assert.equal(isSuspiciousRugMcap(legit), false);
-  const res = filterAndSortTokens([buffett, warren, legit], { query: "", risk: "all", pad: null, namedPads: [], sortKey: "mcap", sortDir: "desc" });
+  const res = filterAndSortTokens([buffett, warren, deadRug, legit], { query: "", risk: "all", pad: null, namedPads: [], sortKey: "vol24h", sortDir: "desc" });
   assert.deepEqual(res.map((r) => r.symbol), ["BONK"]);
 });

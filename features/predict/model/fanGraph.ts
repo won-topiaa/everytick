@@ -8,14 +8,27 @@ import type { Holding } from "./predict.ts";
 const STOP = new Set([
   "will", "the", "a", "an", "in", "on", "of", "to", "by", "be", "for", "at", "vs", "v",
   "win", "game", "match", "over", "under", "2025", "2026", "2027", "who", "what", "next",
+  "stage", "major", "series", "team", "bo3", "bo5", "bo1", "map", "price", "hit", "open",
+  "counter", "strike", "pgl", "final", "round", "cup",
 ]);
 
 function keyWords(text: string): string[] {
-  return text
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
+  // Keep hyphenated game names together (e.g. "Counter-Strike" != "counter"), and reject pure numbers like "100"
+  const normalized = text.toLowerCase().replace(/counter-strike/g, "cs2").replace(/[^a-z0-9\s]/g, " ");
+  return normalized
     .split(/\s+/)
-    .filter((w) => w.length >= 3 && !STOP.has(w));
+    .filter((w) => w.length >= 3 && !/^\d+$/.test(w) && !STOP.has(w));
+}
+
+/** Formats raw venue score strings like `5-10|1-0|Bo3` into clean broadcast scoreboards (`Map 1-0 · 5–10 (Bo3)`). */
+export function formatLiveScore(raw?: string | null): string {
+  if (!raw) return "";
+  const s = raw.trim();
+  if (!s.includes("|")) return s;
+  const parts = s.split("|").map((p) => p.trim()).filter(Boolean);
+  if (parts.length >= 3) return `Series ${parts[1]} · ${parts[0]} (${parts[2]})`;
+  if (parts.length === 2) return `${parts[0]} · ${parts[1]}`;
+  return parts[0] || s;
 }
 
 export interface FanRecommendation {

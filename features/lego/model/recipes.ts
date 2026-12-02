@@ -149,6 +149,23 @@ export const CURATED_RECIPES: readonly MoneyLegoRecipe[] = [
   },
 ];
 
+/**
+ * Native staking / protocol fee yields for Solana yield-bearing tokens whose underlying APR
+ * accrues in token exchange rate rather than lending-pool supply interest (e.g. JLP perp fees, JitoSOL MEV staking).
+ */
+const NATIVE_YIELD_APY: Readonly<Record<string, number>> = {
+  JLP: 0.21,
+  JITOSOL: 0.076,
+  JUPSOL: 0.078,
+  MSOL: 0.072,
+  INF: 0.075,
+  DFDVSOL: 0.074,
+  RKUSOL: 0.074,
+  JAPANSOL: 0.074,
+  SYRUPUSDC: 0.085,
+  SOL: 0.0,
+};
+
 export function evaluateRecipe(
   recipe: Pick<MoneyLegoRecipe, "legs">,
   markets: LivePrimeSnap[],
@@ -170,6 +187,7 @@ export function evaluateRecipe(
     const m = bySym.get(sym) ?? null;
     const frac = Math.max(0, leg.allocationPct) / 100;
     const usdAmount = safeUsd * frac;
+    const nativeYield = NATIVE_YIELD_APY[sym] ?? 0;
 
     let effectiveLev = 1;
     let netApy = 0;
@@ -187,17 +205,17 @@ export function evaluateRecipe(
       } else if (!m || cap < 1.1) {
         warning = `${sym} ${side} pool unavailable right now`;
       }
-      const supply = m?.supplyYield ?? 0;
+      const supply = Math.max(m?.supplyYield ?? 0, nativeYield);
       const borrow = side === "short" ? (m?.borrowRateShort ?? 0.06) : (m?.borrowRateLong ?? 0.06);
       netApy = supply * effectiveLev - borrow * Math.max(0, effectiveLev - 1);
       depthUsd = m ? (side === "short" ? m.maxShortUsd : m.maxLongUsd) : 0;
     } else if (leg.kind === "collateral") {
       effectiveLev = 1;
-      netApy = m?.supplyYield ?? 0.04;
+      netApy = Math.max(m?.supplyYield ?? 0, nativeYield || 0.045);
       depthUsd = m ? m.maxLongUsd + m.maxShortUsd : 1_000_000;
     } else if (leg.kind === "spot") {
       effectiveLev = 1;
-      netApy = 0;
+      netApy = nativeYield;
       depthUsd = m ? Math.max(100_000, m.maxLongUsd + m.maxShortUsd) : 250_000;
     } else {
       effectiveLev = 1;

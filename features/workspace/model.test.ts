@@ -52,7 +52,7 @@ test("old shared boards discard retired blocks and preserve unrelated blocks and
 test("Predict expands the factory layout and preserves a trader's resized board", () => {
   const ws = { ...board([{ kind: "predict", x: 0, y: 0, w: 16, h: 24 }, { kind: "news", x: 16, y: 0, w: 8, h: 24 }]), template: "os-predict" };
   const copy = decodeShare(btoa(JSON.stringify(ws)));
-  assert.deepEqual(copy?.widgets.map(({x,y,w,h}) => [x,y,w,h]), [[0,0,24,24],[0,24,24,8]]);
+  assert.deepEqual(copy?.widgets.map(({x,y,w,h}) => [x,y,w,h]), [[0,0,24,26]]);
   ws.widgets[0].h = 22;
   assert.deepEqual(decodeShare(btoa(JSON.stringify(ws)))?.widgets, ws.widgets);
 });
@@ -124,9 +124,9 @@ test("Home, Trade, and Portfolio auto-heal legacy perp layouts into clean Zero-P
   };
   const pUp = decodeShare(btoa(JSON.stringify(pf)));
   assert.deepEqual(pUp?.widgets.map(({ kind, x, y, w, h }) => [kind, x, y, w, h]), [
-    ["summary", 0, 0, 24, 24],
-    ["positions", 0, 24, 16, 10],
-    ["alerts", 16, 24, 8, 10],
+    ["summary", 0, 0, 24, 15],
+    ["habits", 0, 15, 12, 11],
+    ["positions", 12, 15, 12, 11],
   ]);
   pf.widgets[0].w = 12;
   assert.equal(decodeShare(btoa(JSON.stringify(pf)))?.widgets.length, 4);

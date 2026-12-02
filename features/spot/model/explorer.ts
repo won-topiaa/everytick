@@ -246,6 +246,9 @@ export function isSuspiciousRugMcap(t: Token): boolean {
   if (mcap > 100_000_000_000) return true;
   if (mcap > 1_000_000 && mcap / Math.max(1, liq) > 350) return true;
   if (mcap > 5_000_000 && vol < 250) return true;
+  // Dead/drained rug pool (e.g. $0.0 liquidity and -100% 24h after an earlier wash-volume burst)
+  if ((t.change24h ?? 0) <= -95 && liq < 10_000) return true;
+  if (liq < 500 && (t.price == null || t.price <= 0)) return true;
   return false;
 }
 
@@ -259,7 +262,7 @@ export function filterAndSortTokens(
     if (!q && !opts.allowUnlisted && !t.verified) {
       const liq = t.liquidity ?? 0;
       const vol = Math.max(t.vol24h ?? 0, t.vol1h ?? 0);
-      if (liq < 2_500 && vol < 500) return false;
+      if (liq < 1_000 || (liq < 2_500 && vol < 500)) return false;
     }
     if (!passesRisk(t.risk, opts.risk)) return false;
     if (opts.pad && !inPad(t.launchpad, opts.pad, opts.namedPads)) return false;

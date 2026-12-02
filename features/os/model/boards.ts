@@ -168,20 +168,18 @@ export function placeBoard(place: Place): Workspace {
     { id: uid(), kind: "news", x: 0, y: 14, w: 9, h: 10, link: "a" },
     { id: uid(), kind: "company", x: 9, y: 14, w: 9, h: 10, link: "a" },
   ] : place === "portfolio" ? [
-    { id: uid(), kind: "summary", x: 0, y: 0, w: 24, h: 20, link: null },
-    { id: uid(), kind: "habits", x: 0, y: 20, w: 12, h: 14, link: null },
-    { id: uid(), kind: "positions", x: 12, y: 20, w: 12, h: 14, link: null },
+    { id: uid(), kind: "summary", x: 0, y: 0, w: 24, h: 15, link: null },
+    { id: uid(), kind: "habits", x: 0, y: 15, w: 12, h: 11, link: null },
+    { id: uid(), kind: "positions", x: 12, y: 15, w: 12, h: 11, link: null },
   ] : place === "earn" ? [
-    { id: uid(), kind: "lego", x: 0, y: 0, w: 16, h: 24, link: null },
-    { id: uid(), kind: "earn", x: 16, y: 0, w: 8, h: 24, link: null },
-    { id: uid(), kind: "lpyields", x: 0, y: 24, w: 24, h: 16, link: null },
+    { id: uid(), kind: "lego", x: 0, y: 0, w: 16, h: 26, link: null },
+    { id: uid(), kind: "earn", x: 16, y: 0, w: 8, h: 26, link: null },
   ] : place === "news" ? [
     { id: uid(), kind: "newsfront", x: 0, y: 0, w: 17, h: 28, link: null },
     { id: uid(), kind: "releases", x: 17, y: 0, w: 7, h: 14, link: null },
     { id: uid(), kind: "movers", x: 17, y: 14, w: 7, h: 14, link: null },
   ] : place === "predict" ? [
-    { id: uid(), kind: "predict", x: 0, y: 0, w: 24, h: 24, link: null },
-    { id: uid(), kind: "news", x: 0, y: 24, w: 24, h: 8, link: "a" },
+    { id: uid(), kind: "predict", x: 0, y: 0, w: 24, h: 26, link: null },
   ] : place === "points" ? [
     { id: uid(), kind: "points", x: 0, y: 0, w: 15, h: 22, link: null },
     { id: uid(), kind: "referral", x: 15, y: 0, w: 9, h: 22, link: null },

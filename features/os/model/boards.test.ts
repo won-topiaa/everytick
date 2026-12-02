@@ -126,7 +126,7 @@ test("each place of the product is a board that fits the grid, made of blocks th
   for (const place of Object.keys(PLACES) as Place[]) {
     const b = placeBoard(place);
     assert.equal(b.name, PLACES[place].name); assert.equal(b.template, "os-" + place);
-    assert.ok(b.widgets.length >= 2, place);
+    assert.ok(b.widgets.length >= 1, place);
     assert.equal(fits(b), true, place + " fits");
     for (const w of b.widgets) { assert.ok(WIDGETS[w.kind], place + " " + w.kind); assert.ok(w.w >= (WIDGETS[w.kind].minW ?? 4) && w.h >= (WIDGETS[w.kind].minH ?? 4), place + " " + w.kind + " size"); }
   }

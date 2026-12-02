@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { parseEmbedUrl, recommendForFan, summarizeOpenRisk } from "./fanGraph.ts";
+import { formatLiveScore, parseEmbedUrl, recommendForFan, summarizeOpenRisk } from "./fanGraph.ts";
 import type { DeskEvent } from "./crossvenue.ts";
 import type { Holding } from "./predict.ts";
 
@@ -79,5 +79,13 @@ describe("Kyle Samani Watch-Party fanGraph engine", () => {
     assert.equal(s.maxPayoutUsd, 150);
     assert.equal(s.pnlUsd, 50);
     assert.equal(s.claimableCount, 1);
+  });
+
+  it("ignores numeric noise like '100' and formats raw pipe scoreboards cleanly", () => {
+    const cs = ev("cs1", "Counter-Strike: Team Falcons vs 100 Thieves (BO3)", "Esports", true);
+    const btc = ev("btc1", "What price will Bitcoin hit in 2026? $100k?", "Crypto", false, "crypto");
+    const recs = recommendForFan([cs, btc], new Set(["polymarket:cs1"]), [], 4);
+    assert.ok(!recs[0].reason.includes("100"));
+    assert.equal(formatLiveScore("5-10|1-0|Bo3"), "Series 1-0 · 5-10 (Bo3)");
   });
 });

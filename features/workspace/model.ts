@@ -159,11 +159,12 @@ function currentLayout(ws: Workspace): Workspace {
     };
   }
 
-  // Move only the original, unedited two-block Predict layout.
+  // Auto-upgrade only the factory two-block Predict layouts (side-by-side or stacked with 55px crushed News sliver),
+  // preserving any trader-resized custom Predict board.
   if (ws.template === "os-predict" && widgets.length === 2) {
-    const market = widgets.find(w => w.kind === "predict" && w.x === 0 && w.y === 0 && w.w === 16 && w.h === 24);
-    const news = widgets.find(w => w.kind === "news" && w.x === 16 && w.y === 0 && w.w === 8 && w.h === 24);
-    if (market && news) return { ...ws, widgets: [{ ...market, w: 24 }, { ...news, x: 0, y: 24, w: 24, h: 8 }] };
+    const market = widgets.find((w) => w.kind === "predict" && w.x === 0 && w.y === 0 && ((w.w === 16 && w.h === 24) || (w.w === 24 && w.h === 24)));
+    const news = widgets.find((w) => w.kind === "news" && ((w.x === 16 && w.y === 0 && w.w === 8 && w.h === 24) || (w.x === 0 && w.y === 24 && w.w === 24 && w.h === 8)));
+    if (market && news) return { ...ws, widgets: [{ ...market, x: 0, y: 0, w: 24, h: 26, link: null }] };
   }
   // Upgrade only the original, unedited 3-column Spot layout into the unified Spot Explorer.
   if (ws.template === "os-spot" && widgets.length === 5) {
@@ -183,32 +184,37 @@ function currentLayout(ws: Workspace): Workspace {
       };
     }
   }
-  // Auto-upgrade cached Lego/Earn desk so returning users immediately get Money-Lego Studio
-  if (ws.template === "os-earn" && !widgets.some((w) => w.kind === "lego")) {
+  // Auto-upgrade cached Lego/Earn desk so it fills cleanly without a 60px crushed LP sliver
+  if (ws.template === "os-earn") {
+    const lego = widgets.find((w) => w.kind === "lego");
     const earn = widgets.find((w) => w.kind === "earn");
-    const lp = widgets.find((w) => w.kind === "lpyields");
-    return {
-      ...ws,
-      name: "Lego",
-      widgets: [
-        { id: uid(), kind: "lego", x: 0, y: 0, w: 16, h: 24, link: null },
-        { id: earn?.id || uid(), kind: "earn", x: 16, y: 0, w: 8, h: 24, link: null },
-        { id: lp?.id || uid(), kind: "lpyields", x: 0, y: 24, w: 24, h: 16, link: null },
-      ],
-    };
+    const hasCrushedLp = widgets.some((w) => w.kind === "lpyields" && w.y >= 24);
+    if (!lego || hasCrushedLp) {
+      return {
+        ...ws,
+        name: "Lego",
+        widgets: [
+          { id: lego?.id || uid(), kind: "lego", x: 0, y: 0, w: 16, h: 26, link: null },
+          { id: earn?.id || uid(), kind: "earn", x: 16, y: 0, w: 8, h: 26, link: null },
+        ],
+      };
+    }
   }
-  // Upgrade only the original, unedited cramped Portfolio layout (summary w:11) into full-width w:24 CEX Portfolio.
-  if (ws.template === "os-portfolio" && widgets.length >= 3 && widgets.length <= 5) {
-    const summary = widgets.find(w => w.kind === "summary" && w.x === 0 && w.y === 0 && w.w === 11 && w.h === 14);
-    const positions = widgets.find(w => w.kind === "positions" && w.x === 11 && w.y === 0 && w.w === 13 && w.h === 14);
-    const alerts = widgets.find(w => w.kind === "alerts" && w.x === 10 && w.y === 14 && w.w === 6 && w.h === 12);
-    if (summary && positions && alerts) {
+  // Upgrade cached factory Portfolio layouts so Account + Spend-to-Own + Positions fit cleanly with zero 230px void,
+  // while preserving custom trader-resized Portfolio boards.
+  if (ws.template === "os-portfolio") {
+    const summary = widgets.find((w) => w.kind === "summary");
+    const positions = widgets.find((w) => w.kind === "positions");
+    const habits = widgets.find((w) => w.kind === "habits");
+    const isFactoryTall = summary && summary.x === 0 && summary.y === 0 && summary.w === 24 && summary.h === 24;
+    const isFactoryLegacy = summary && summary.x === 0 && summary.y === 0 && summary.w === 11 && summary.h === 14 && positions && positions.x === 11 && positions.w === 13;
+    if (isFactoryTall || isFactoryLegacy) {
       return {
         ...ws,
         widgets: [
-          { ...summary, x: 0, y: 0, w: 24, h: 24, link: null },
-          { ...positions, x: 0, y: 24, w: 16, h: 10, link: null },
-          { ...alerts, x: 16, y: 24, w: 8, h: 10, link: "a" },
+          { ...summary, x: 0, y: 0, w: 24, h: 15, link: null },
+          { id: habits?.id || uid(), kind: "habits", x: 0, y: 15, w: 12, h: 11, link: null },
+          { id: positions?.id || uid(), kind: "positions", x: 12, y: 15, w: 12, h: 11, link: null },
         ],
       };
     }
