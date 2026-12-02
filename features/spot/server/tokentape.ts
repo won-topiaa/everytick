@@ -29,7 +29,7 @@ import { ROLE, WEB_URL } from "../../../lib/server/role";
 import { aggregate, foldTrimmed, type Bar } from "../../charts/server/bars";
 import { cleanOutside } from "../../charts/model/spread";
 import { jupBars, jupHasInterval } from "../../charts/server/jupcharts";
-import { spotfeedCandles, spotfeedSolUsd } from "./spotfeed";
+import { spotfeedSolUsd } from "./spotfeed";
 import { OutlierGuard, sane } from "@/features/spot/model/tapefilter";
 import { joinBars } from "@/features/charts/model/joinbars";
 import { busiestPools, MAX_TAPE_POOLS, wholeFrom } from "@/features/spot/model/tapepools";
@@ -833,34 +833,12 @@ function sanitizeSpikeBars(bars: Bar[]): Bar[] {
 
 /**
  * Candles for a mint:
- *  1. Local Rust `et-spotfeed` (:8925) when running (<2ms in-memory Yellowstone PROCESSED OHLCV),
- *     stitched seamlessly onto CoinGecko Pro historical backfill when local coverage is <180 bars.
- *  2. Our own Yellowstone tape (`t.prints`) folded with exact raw OHLCV (scaled-UI stocks opt into trim/clean).
- *  3. Outside fallback only for history older than our node's coverage.
+ * Uses Everytick's clean original Ticking token pipeline (Jupiter Charts / CoinGecko Pro OHLCV +
+ * OutlierGuard-filtered live Yellowstone tape) rather than raw multi-pool DEX swap aggregates.
  */
 export async function tokenCandles(mint: string, interval: number, pools: string[] = [], born: number | null = null) {
   const t = openTape(mint, pools);
   const isScaled = Boolean(t.scale && t.scale !== NO_SCALE);
-  // Fast-path: always-on local Rust Yellowstone all-DEX indexer (et-spotfeed :8925)
-  const sf = await spotfeedCandles(mint, interval, 1000);
-  if (sf && sf.bars.length) {
-    if (sf.solUsd && sf.solUsd > 0) {
-      solUsdCache = { v: sf.solUsd, at: Date.now() };
-      if (ROLE === "worker") webSol = { v: sf.solUsd, at: Date.now() };
-    }
-    const cleanSf = sanitizeSpikeBars(sf.bars);
-    const own = foldPrints(t.prints, interval, 0, isScaled);
-    let merged = own.length ? joinBars(own, cleanSf, Math.floor((t.prints[0]?.time || Date.now()) / 1000 / interval) * interval, interval) : cleanSf;
-    // Stitch CoinGecko Pro historical bars before et-spotfeed's start so 1m/5m/15m/1h charts always show full depth
-    if (merged.length < 180 && interval >= 60) {
-      const oldestMs = (merged[0]?.time || Math.floor(Date.now() / 1000)) * 1000;
-      const hist = await outsideBars(mint, interval, oldestMs, pools[0] || null, isScaled).catch(() => ({ bars: [] as Bar[], later: false }));
-      if (hist.bars.length) {
-        merged = joinBars(merged, hist.bars, merged[0]?.time || Math.floor(Date.now() / 1000), interval);
-      }
-    }
-    return { bars: sanitizeSpikeBars(merged).slice(-5000), prints: t.prints.slice(-120), coverFrom: 0, complete: sf.complete, live: true, loading: false };
-  }
   const started = Date.now();
   const BUDGET = 1100;
   const age = born ? started - born : Infinity;
@@ -882,23 +860,19 @@ export async function tokenCandles(mint: string, interval: number, pools: string
   // see features/charts/model/joinbars.ts for how the two series meet
   const cover = from();
   const wholeFrom = !cover ? 0 : Math.ceil(cover / 1000 / interval) * interval;
-  const bars = joinBars(foldPrints(t.prints, interval, 0, isScaled), old, wholeFrom, interval);
+  const bars = sanitizeSpikeBars(joinBars(foldPrints(t.prints, interval, 0, isScaled), old, wholeFrom, interval));
   return { bars: bars.slice(-5000), prints: t.prints.slice(-120), coverFrom: cover, complete: whole(), live: geo.connected, loading: !t.loaded || histPending };
 }
 
 /** An exclusive, mint-specific history page. Recent node trades override an index only within our own coverage. */
 export async function tokenCandlesBefore(mint: string, interval: number, before: number, born: number | null) {
   if (born && Math.floor(born / 1000 / interval) * interval >= before) return { bars: [], more: false };
-  const sf = await spotfeedCandles(mint, interval, 1000, before);
-  if (sf && sf.bars.length) {
-    return { bars: sf.bars.slice(-1000), more: sf.bars.length > 0 && (!born || sf.bars[0].time > Math.floor(born / 1000 / interval) * interval) };
-  }
   const tape = tapes.get(mint);
   const isScaled = Boolean(tape?.scale && tape.scale !== NO_SCALE);
   const own = tape ? foldPrints(tape.prints, interval, 0, isScaled).filter(b => b.time < before) : [];
   const complete = !!(tape?.complete && born && Date.now() - born < RETAIN_MS);
   const coverage = tape?.coverFrom ? Math.ceil(tape.coverFrom / 1000 / interval) * interval : Infinity;
-  if (complete) return { bars: own.slice(-1000), more: own.length > 1000 };
+  if (complete) return { bars: sanitizeSpikeBars(own).slice(-1000), more: own.length > 1000 };
   const j = await jupBars(mint, interval, Date.now(), before);
   let older = j.bars;
   if (!older.length) {
@@ -906,7 +880,7 @@ export async function tokenCandlesBefore(mint: string, interval: number, before:
     older = g.bars;
     if (!older.length && (g.later || !j.ok) && !own.length) throw Error("Spot history temporarily unavailable");
   }
-  const bars = joinBars(own, isScaled ? cleaned(older) : older, coverage, interval).slice(-1000);
+  const bars = sanitizeSpikeBars(joinBars(own, isScaled ? cleaned(older) : older, coverage, interval)).slice(-1000);
   return { bars, more: bars.length > 0 && (!born || bars[0].time > Math.floor(born / 1000 / interval) * interval) };
 }
 
