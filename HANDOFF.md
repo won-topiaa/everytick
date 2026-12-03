@@ -1,5 +1,67 @@
 # Chart interaction handoff
 
+## Stock charts open on Price (owner, 3 Dec 2026: "주식은 기본 price로"; pushed, NOT deployed)
+
+Merged canonical `d65b260` (clean) and added `chartScale(asset)` in `features/trench/model/trench.ts`: a stock's
+`TokenChart` opens on Price, memes and Pre-IPO keep MCap; `TokenChart` takes `scale` (default "mcap", the other
+callers unchanged) and `TrenchTradeView` keys it by mint so the default applies when one trade view switches token.
+Checked locally (next start 3100 + preview-proxy 3200): NVDAx opens on Price ($149), meme on MCap, meme → TSLAx
+on Price, TSLAx → OPENAI on MCap. Gate: 1,355 tests, tsc, build. Seen, not ours (rechecked in code): `TrenchTradeView` is
+not keyed by asset (TrenchTerminal ~1147), so switching token from inside it (Picks strip, search: `openAsset`) keeps
+its state: the amount/unit set once from `assetClass` (meme 0.1 SOL, stock $50) stays, and `useTokenTape`'s
+`setPrints(cur => cur.length ? cur : …)` keeps the old token's trades and skips the new one's history. Unintended
+(the per-class initial values show the intent); FIXED (owner asked): `key={selectedAsset.mint}` on
+`TrenchTradeView`; checked locally: meme (5 trades, 0.1 SOL) → TSLAx shows TSLAx's 122 trades, $50, Price. The TP/SL preset is NOT a
+carry-over: it is one global setting (`et-trench-tpsl-cfg-v1`, default 2x Moonbag) for every token by design; whether
+stocks should start on "Stock Swing" is the colleague's call.
+
+## Payment methods vs our plan (checked 3 Dec 2026, colleague's `b0475e3` Deposit Hub)
+
+Plan A (all users): 1 card/Apple Pay/bank = Privy `fundWallet` when the wallet has it, else a MoonPay link (copy says
+"Stripe / MoonPay", no Stripe in code); 2 other chains = deBridge and Relay links + Solana QR; 3 one "$" = USDC+USDG
+merged in AccountSheet, perps Ticket converts only the shortfall USDG→USDC→Phoenix in one tx, spot/predict/Trench via
+`ensureUnifiedUsdc` (separate swap tx); 4 region / sanctioned-wallet screening: NOT built (no code). Plan B: 5 the
+"Hold idle $ as USDG" switch is off by default, but turning it on only shows a "Park … now" button (no automatic
+parking after deposits or closes as planned); built before Paxos answered, which the plan made the gate; 6 Paxos
+partner deal unknown: without it parking earns Everytick nothing and costs the user a swap.
+
+## /os is now the "Trench" terminal (colleague everytick-release, canonical `1ec8a41`, live 20261203095533, checked 10:15 UTC 3 Dec 2026)
+
+Seven commits on our `ab25866` (kept: `features/similarity`, ChartPane, failover.ts untouched): `0130937`/`673acef`
+Node Data-Lake home (then reverted in `381702b`), `b0475e3` CEX Deposit Hub in AccountSheet (card/Apple Pay, bridge,
+optional USDG 1-TX, `features/wallet/usdg.ts`), `a921a92`/`56e9bf3`/`1ec8a41` `features/trench` (memecoin Pulse
+3 columns + Explore + Stocks & Pre-IPO + Monitor + Portfolio, Geist font, SSE `/api/tokens/pulse/stream`, Anti-Bot
+shield). `app/os/page.tsx` renders `TrenchTerminal`, not `features/os/Os`: nothing in `app/` mounts the old terminal
+now, and every old page redirects to `/os`, so the perps terminal (Phoenix ticket, Predict, Earn, board) is reachable
+only through `/intent`. The token view (`TrenchTradeView`) uses `TokenChart`, so Fractal is there for tokens/stocks.
+Seen on the live site, not fixed (not ours to change without the owner):
+- Stocks: the 09:55 restart emptied prices again (`pricedAt` 0, 0 with liquidity at 10:17 UTC, see below). Trench
+  counts a company as tradable when it has a price OR `dayReference` price OR liquidity OR volume, so it shows
+  "587 tradable" / "Stocks & Pre-IPO 600" with Buy buttons while the catalog has no live prices; normally ~169 have
+  liquidity. Ondo rows then show yesterday's reference price.
+- Update 10:40 UTC: colleague deployed `d65b260` / 20261203103235 (Trench wallets/callouts/auto TP-SL; stock code
+  untouched). After that restart Frankfurt had prices within ~1 min (169). Journals of `everytick` and
+  `everytick-worker` on both servers since 09:50 UTC have no stock-catalog, `jup budget` or Jupiter 429 lines:
+  `price()` swallows its failures, so the logs cannot say why it sometimes takes 1 min and sometimes 2 h.
+  Write-up for the colleague: Claude Docs "Everytick 주식 가격이 재시작 뒤 비는 문제".
+- `resolveUnifiedCollateral` (ticketsize.ts) now adds the wallet's USDG to USDC collateral 1:1.
+- Mobile 390 px: the header's logo and tabs sit under the search box (Portfolio at x=436), footer links hidden: no
+  way to switch tabs on a phone.
+- A launchpad filter with no tokens (e.g. Bonk) shows "Streaming live Solana tokens…" instead of an empty state;
+  `ACCEL 12.0x` (vol5m×12/vol1h) saturates on many cards; stock views default to MCap and show a "DEV %" row.
+- `/api/tokens/icon/<mint>` 404 for new tokens (placeholders shown).
+
+## Stock list empty for ~2 h after a restart (3 Dec 2026, seen, not fixed)
+
+After the 06:22 UTC deploy restarted the worker, `/api/tokens/stocks` had no prices (`pricedAt` 0, error `jup budget`):
+every company showed no liquidity, so the Stocks block and catalog listed 0 buyable shares until the 5-minute price
+loop got Jupiter's 5 MB verified list at 08:29 UTC (169 again). Cause: keyless Jupiter (lite-api, `bg` budget 2 per
+10 s in `features/spot/server/jupbudget.ts`; Jupiter's keyless limit is 0.5 req/s since its grace period ended
+30 Jun 2026) and prices kept only in memory (`features/stocks/server/catalog.ts`, the disk file has rows, not prices).
+Every restart risks this. Fix: `JUP_API_KEY` on the servers (owner's free key exists, "server-main", Jupiter org
+"Main"; NOT on the servers; a free key is 1 req/s per org, shared by everything using it), and/or keep the last prices
+on disk. Swap V2 / RFQ proposal for more stocks: Claude Docs "Everytick 주식 종목 확대: Jupiter Swap V2(RFQ) 연결 제안".
+
 ## Chart "Matches" searches deeper and is led by the shape (3 Dec 2026, LIVE 7635153 / release 20261203054143)
 
 Deployed on the owner's request ("final code check, then deploy", 3 Dec 2026 ~05:46 UTC), both regions, clean
@@ -38,8 +100,12 @@ weeks) and at the default 50/50 the indicator state outranked the shape (hourly 
   its back-forward cache would keep its last value; this one was not.)
 - Renamed "Fractal" (owner, 3 Dec 2026: "Matches → Fractal"; I had advised against it because the indicator list
   has "Williams Fractals", so the button's tooltip says "…(not the Williams Fractals indicator)"): the chart toolbar
-  button, the panel title and a line under it ("Past charts shaped like the latest bars"), aria labels. Branch only,
-  not deployed. The research workspace's "Historical chart matches" task and the brief's wording are unchanged.
+  button, the panel title and a line under it ("Past charts shaped like the latest bars"), aria labels. LIVE ab25866 /
+  release 20261203061817 on both servers (owner: "deploy", 3 Dec 2026 ~06:22 UTC; scratch deploy26). Tokyo's first
+  install timed out at the switch handshake (the primary's SSM agent started the monitor's lock wait 4 min late, past
+  the standby's 180 s window; Tokyo stayed on 7635153, healthy); retried Tokyo alone with the same guard and a fresh
+  nonce (deploy26/standby26.sh + monitor26b.sh): switched and healthy. CloudFront invalidated by hand (the failed run
+  stops before it). The research workspace's "Historical chart matches" task and the brief's wording are unchanged.
 - FOUND, not fixed (pre-existing, `features/terminal/failover.ts`): an aborted POST counts as a dropped network.
   `attempt()` swallows every rejection, so when a panel aborts its own request (Matches does on every slider move,
   window change or close while a search runs) the wrapper retries, then trips the circuit: for 15 s every POST to
