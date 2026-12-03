@@ -1,6 +1,15 @@
 # Chart interaction handoff
 
-## Chart "Matches" searches deeper and is led by the shape (3 Dec 2026, branch only, NOT deployed)
+## Chart "Matches" searches deeper and is led by the shape (3 Dec 2026, LIVE 7635153 / release 20261203054143)
+
+Deployed on the owner's request ("final code check, then deploy", 3 Dec 2026 ~05:46 UTC), both regions, clean
+guarded deploy (scratch deploy25: per-region guard, since the regions differed). Before it: the colleague had pushed
+canonical `a1bcc7b` (5 commits on 814b59b: /intent machine, unified wallet auto-pull, relay SOL rescue) and put it on
+Frankfurt only (release 20261203033355; Tokyo stayed on 8621c03 / 20261203031238, and S3 HEAD.json still named
+031238). Their commits share no file with ours; merged as `7635153` (merge, not rebase), gate 1,343 tests + tsc +
+build here and on the canonical push. Both servers now run 7635153 (Tokyo brought up to the colleague's a1bcc7b too).
+Live check: hourly BTC 6,000 bars from 2026-03-28, shape weight 0.8, floor 0.6, top shape 0.78; first search of a
+market/frame 2-4.4 s from Korea, then 0.5-0.9 s. The failover finding below is still not fixed.
 
 Owner, 3 Dec 2026: "Matches finds fractals, check it", then "do 1 and 2" (1: search more history, 2: let the shape
 lead). Live 814b59b searched only the chart's first page (~2,000 bars: hourly BTC three months, 15-minute ETH five
