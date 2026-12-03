@@ -1,4 +1,4 @@
-import { floorTokenAmount, sanitizeDecimalInput } from "./trench.ts";
+import { floorTokenAmount, safeExternalUrl, sanitizeDecimalInput } from "./trench.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -136,4 +136,52 @@ test("audit regressions: stock dayReference.change exact ratio, Pre-IPO 9 decima
   assert.equal(floorTokenAmount(0.0001999, 6), 0.000199);
   assert.ok(floorTokenAmount(0.0001999, 6) <= 0.0001999);
   assert.equal(sanitizeDecimalInput("12.34.56abc"), "12.3456");
+});
+
+test("security: safeExternalUrl blocks javascript/data/http/localhost/SSRF and deep-link infers Token-2022 stocks & Pre-IPO", () => {
+  for (const bad of [
+    "javascript:alert(1)",
+    "JAVASCRIPT:alert(1)",
+    "data:text/html,<script>alert(1)</script>",
+    "http://evil.com",
+    "https://user:pass@x.com/a",
+    "https://localhost/admin",
+    "https://127.0.0.1:8925/v1/sol",
+    "https://169.254.169.254/latest/meta-data/",
+    "https://10.0.0.1/internal",
+    "",
+  ]) {
+    assert.equal(safeExternalUrl(bad), null, String(bad));
+  }
+  assert.equal(safeExternalUrl("https://x.com/everytick"), "https://x.com/everytick");
+
+  const sanitizedMeme = normalizePulseToken({
+    mint: "So11111111111111111111111111111111111111112",
+    symbol: "XSS",
+    socials: { website: "javascript:alert(1)", twitter: "https://x.com/real" },
+  });
+  assert.equal(sanitizedMeme.socials.website, undefined);
+  assert.equal(sanitizedMeme.socials.twitter, "https://x.com/real");
+
+  // Cold deep-link to Token-2022 NVDAx & OPENAI infers stock/preipo immediately
+  const nvda = normalizePulseToken({
+    mint: "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
+    symbol: "NVDAx",
+    name: "NVIDIA xStock",
+    decimals: 8,
+    program: "token-2022",
+    price: 146.7,
+  });
+  assert.equal(nvda.assetClass, "stock");
+  assert.equal(chartScale(nvda), "price");
+
+  const openai = normalizePulseToken({
+    mint: "PreweJYECqtQwBtpxHL171nL2K6umo692gTm7Q3rpgF",
+    symbol: "OPENAI",
+    name: "OpenAI",
+    decimals: 9,
+    program: "token-2022",
+    price: 864.3,
+  });
+  assert.equal(openai.assetClass, "preipo");
 });

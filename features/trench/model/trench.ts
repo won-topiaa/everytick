@@ -205,6 +205,34 @@ export function floorTokenAmount(amount: number, decimals: number): number {
   return Math.floor(amount * factor) / factor;
 }
 
+/**
+ * Strict external URL sanitizer: allows ONLY https:// public web URLs.
+ * Blocks javascript:, data:, http:, embedded credentials, and localhost/private IP SSRF targets.
+ */
+export function safeExternalUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== "https:") return null;
+    if (u.username || u.password) return null;
+    const host = u.hostname.toLowerCase();
+    if (
+      !host ||
+      !host.includes(".") ||
+      host === "localhost" ||
+      host.endsWith(".local") ||
+      /^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)
+    ) {
+      return null;
+    }
+    return u.href;
+  } catch {
+    return null;
+  }
+}
+
 /** Sanitize decimal input string: digits only with at most one decimal point. */
 export function sanitizeDecimalInput(raw: string): string {
   const cleaned = raw.replace(/[^0-9.]/g, "");
@@ -227,19 +255,32 @@ export function normalizePulseToken(raw: unknown, fallbackStage: "new" | "stretc
       ? t.stage
       : fallbackStage;
   const socialsRaw = asRec(t.socials);
+  const safeTw = safeExternalUrl(socialsRaw.twitter);
+  const safeTg = safeExternalUrl(socialsRaw.telegram);
+  const safeWeb = safeExternalUrl(socialsRaw.website);
   const socials: TrenchAsset["socials"] = {
-    ...(strOrNull(socialsRaw.twitter) ? { twitter: String(socialsRaw.twitter) } : {}),
-    ...(strOrNull(socialsRaw.telegram) ? { telegram: String(socialsRaw.telegram) } : {}),
-    ...(strOrNull(socialsRaw.website) ? { website: String(socialsRaw.website) } : {}),
+    ...(safeTw ? { twitter: safeTw } : {}),
+    ...(safeTg ? { telegram: safeTg } : {}),
+    ...(safeWeb ? { website: safeWeb } : {}),
   };
+  const sym = String(t.symbol || mint.slice(0, 4) || "TOKEN");
+  const name = String(t.name || t.symbol || "");
+  const decimals = numOrNull(t.decimals) ?? 6;
+  const program = strOrNull(t.program);
+  const inferredClass: TrenchAsset["assetClass"] =
+    program === "token-2022" && decimals === 9 && mint.startsWith("Pre")
+      ? "preipo"
+      : program === "token-2022" && decimals === 8 && (mint.startsWith("Xs") || /xstock/i.test(name) || sym.endsWith("x"))
+        ? "stock"
+        : "meme";
 
   return {
     mint,
-    symbol: String(t.symbol || mint.slice(0, 4) || "TOKEN"),
-    name: String(t.name || t.symbol || ""),
+    symbol: sym,
+    name,
     icon: strOrNull(t.icon),
-    decimals: numOrNull(t.decimals) ?? 6,
-    assetClass: "meme",
+    decimals,
+    assetClass: inferredClass,
     sector: null,
     issuer: null,
     launchpad: strOrNull(t.launchpad),

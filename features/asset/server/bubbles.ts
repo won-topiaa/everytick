@@ -21,6 +21,25 @@ const TX_BATCH = 50;
 const TX_WORKERS = 4;
 const ARCHIVE_CAP = 36;
 const MAX_WALLETS_TRACE = 40;
+const MAX_CONCURRENT_ENRICH = 4;
+const MAX_ENRICH_QUEUE = 20;
+let enrichRunning = 0;
+const enrichQueue: (() => void)[] = [];
+
+async function withEnrichSlot<T>(fn: () => Promise<T>): Promise<T | null> {
+  if (enrichRunning >= MAX_CONCURRENT_ENRICH) {
+    if (enrichQueue.length >= MAX_ENRICH_QUEUE) return null;
+    await new Promise<void>((resolve) => enrichQueue.push(resolve));
+  }
+  enrichRunning += 1;
+  try {
+    return await fn();
+  } finally {
+    enrichRunning -= 1;
+    const next = enrichQueue.shift();
+    if (next) next();
+  }
+}
 
 type Tx = {
   transaction?: { message?: { accountKeys?: (string | { pubkey: string })[] } };
@@ -300,10 +319,14 @@ export async function bubbleMap(mint: string): Promise<BubbleMap | null> {
       cur.map = initial;
       cur.at = Date.now();
       if (!cur.enrichP) {
-        cur.enrichP = enrichOnChain(mint, top)
+        cur.enrichP = withEnrichSlot(() => enrichOnChain(mint, top))
           .then((full) => {
-            cur.map = full;
-            cur.at = Date.now();
+            if (full) {
+              cur.map = full;
+              cur.at = Date.now();
+            } else if (cur.map) {
+              cur.map = { ...cur.map, enriching: false };
+            }
           })
           .catch(() => {
             if (cur.map) cur.map = { ...cur.map, enriching: false };
