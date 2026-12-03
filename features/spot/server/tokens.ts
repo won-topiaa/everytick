@@ -927,14 +927,30 @@ function localSearch(q: string): RawToken[] {
   }
   return [...out.values()];
 }
-/** Best first: the exact symbol, then verified, then where the money is. */
+/** Best first: exact mint/symbol, substring match, verified, then market cap / liquidity / volume. */
 export function rankTokens(rows: RawToken[], q: string): RawToken[] {
   const s = q.toLowerCase();
   const score = (t: RawToken) => {
     const sym = (t.symbol || "").toLowerCase();
-    return (t.id === q ? 8 : 0) + (sym === s ? 4 : sym.startsWith(s) ? 2 : 0) + (t.isVerified ? 3 : 0);
+    const nm = (t.name || "").toLowerCase();
+    const matchTier =
+      t.id === q ? 16
+      : sym === s ? 10
+      : sym.startsWith(s) ? 7
+      : nm === s ? 6
+      : nm.startsWith(s) ? 5
+      : sym.includes(s) ? 4
+      : nm.includes(s) ? 3
+      : 0;
+    return matchTier + (t.isVerified ? 3 : 0);
   };
-  return rows.slice().sort((a, b) => score(b) - score(a) || (b.liquidity || 0) - (a.liquidity || 0) || vol24(b) - vol24(a));
+  return rows.slice().sort(
+    (a, b) =>
+      score(b) - score(a) ||
+      (b.mcap || b.fdv || 0) - (a.mcap || a.fdv || 0) ||
+      (b.liquidity || 0) - (a.liquidity || 0) ||
+      vol24(b) - vol24(a),
+  );
 }
 export async function searchTokens(q: string): Promise<{ items: Token[]; partial: boolean }> {
   startTokens();
@@ -943,12 +959,13 @@ export async function searchTokens(q: string): Promise<{ items: Token[]; partial
   const local = localSearch(query);
   let remote: RawToken[] = [], partial = false;
   const hit = searched.get(key);
-  const known = local.some(t => t.symbol?.toLowerCase() === query.toLowerCase() && (t.isVerified || (t.liquidity || 0) >= 2000));
-  if (query.length === 1 || (mint && local.length) || known) remote = [];
+  // Only skip remote Jupiter search for verified major tickers (SOL, USDC, JUP, etc.) — never for unverified memecoins!
+  const knownVerified = local.some((t) => t.symbol?.toLowerCase() === query.toLowerCase() && t.isVerified);
+  if (query.length === 1 || (mint && local.length) || knownVerified) remote = [];
   else if (hit && Date.now() - hit.at < 60_000) remote = hit.rows;
   else {
     try {
-      remote = await jup<RawToken[]>("/search?query=" + encodeURIComponent(query), 6000, "ask", local.length ? 600 : ASK_WAIT);
+      remote = await jup<RawToken[]>("/search?query=" + encodeURIComponent(query), 6000, "ask", local.length ? 900 : ASK_WAIT);
       if (searched.size > 600) for (const k of [...searched.keys()].slice(0, 200)) searched.delete(k);
       searched.set(key, { at: Date.now(), rows: remote });
     } catch { remote = hit?.rows || []; partial = true; }
@@ -957,15 +974,16 @@ export async function searchTokens(q: string): Promise<{ items: Token[]; partial
   for (const t of local) by.set(t.id, t);
   for (const t of remote) by.set(t.id, t);   // Jupiter's row is the fresher one
   const now = Date.now();
-  // Every popular ticker has hundreds of dead copies. They stay findable by address, but a name search shows the
-  // ones somebody could actually trade, unless that would leave almost nothing.
   let rows = rankTokens([...by.values()], query);
-  if (mint) rows = rows.filter((t) => t.id === query);
-  else {
-    const real = rows.filter((t) => t.isVerified || (t.mcap || 0) >= 5000 || (t.liquidity || 0) >= 2000);
-    if (real.length >= 3) rows = real;
+  if (mint) {
+    rows = rows.filter((t) => t.id === query);
+  } else {
+    // Keep ALL real substring matches (including bonding-curve & low-MC tokens!) and drop unrelated fuzzy noise when direct matches exist.
+    const ql = query.toLowerCase();
+    const direct = rows.filter((t) => (t.symbol || "").toLowerCase().includes(ql) || (t.name || "").toLowerCase().includes(ql));
+    if (direct.length > 0) rows = direct;
   }
-  return { items: rows.slice(0, 30).map((t) => shape(t, reg.get(t.id)?.curve ?? null, now)), partial };
+  return { items: rows.slice(0, 40).map((t) => shape(t, reg.get(t.id)?.curve ?? null, now)), partial };
 }
 // ---- one token, for whoever is looking at it ----
 // Every open token page asks again every few seconds, so the answer is shared: one Jupiter lookup per token per
