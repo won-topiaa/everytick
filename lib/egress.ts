@@ -96,3 +96,9 @@ export class EgressState {
     };
   }
 }
+
+/** Keeps only configured source IPv4 addresses that are currently bound on a local interface. */
+export function filterBoundIps(configured: readonly string[], boundLocalIps: ReadonlySet<string>): string[] {
+  if (!configured.length || !boundLocalIps.size) return [];
+  return configured.filter((ip) => boundLocalIps.has(ip));
+}

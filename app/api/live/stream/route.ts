@@ -1,4 +1,6 @@
 import { sseStream } from "@/lib/server/subscription-stream";
+import { allow, clientIp } from "@/lib/server/ratelimit";
+import { acquireSseSlot } from "@/lib/server/sse-guard";
 import { live, matchSymbol } from "@/features/perps/server/live";
 export const dynamic = "force-dynamic";
 
@@ -6,6 +8,10 @@ const HEARTBEAT = new TextEncoder().encode(": ping\n\n");
 const TOP_BOOK_LEVELS = 30;
 
 export async function GET(req: Request) {
+  const ip = clientIp(req);
+  if (!allow("livestream:" + ip, 1, 2, 10)) return new Response("rate limited", { status: 429 });
+  const release = acquireSseSlot("live", ip, 8);
+  if (!release) return new Response("too many streams", { status: 429 });
   const u = new URL(req.url);
   const hub = live();
   await hub.ensureStats().catch(() => undefined);
@@ -39,6 +45,7 @@ export async function GET(req: Request) {
     return () => {
       clearInterval(ping);
       off();
+      release();
     };
   });
 

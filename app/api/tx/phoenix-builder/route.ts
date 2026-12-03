@@ -7,6 +7,7 @@ import { NextResponse } from "next/server";
 import { phoenixBuilderStatus, phoenixBuilderTx } from "@/features/perps/server/phoenixbuilder";
 import { redact } from "@/lib/server/rpc";
 import { allow, clientIp } from "@/lib/server/ratelimit";
+import { readObjectBody } from "@/lib/server/request-body";
 
 const say = (e: unknown) => redact((e as Error)?.message || "Something failed.").slice(0, 300);
 export const dynamic = "force-dynamic";
@@ -19,7 +20,8 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   if (!allow("tx-phx-b-post:" + clientIp(req), 1, 0.5, 4)) return NextResponse.json({ ok: false, message: "Too many requests." }, { status: 429 });
-  const b = (await req.json().catch(() => null)) as { wallet?: string } | null;
+  const parsed = await readObjectBody<{ wallet?: string }>(req, 32 * 1024);
+  const b = parsed.ok ? parsed.value : null;
   if (!b?.wallet) return NextResponse.json({ ok: false, message: "No wallet." }, { status: 400 });
   try { const r = await phoenixBuilderTx(b.wallet); return NextResponse.json(r ? { ok: true, ...r } : { ok: true, done: true }); }
   catch (e) { return NextResponse.json({ ok: false, message: say(e) }); }

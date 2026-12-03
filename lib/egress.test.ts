@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EgressState, laneCandidates, parseEgressIps } from "./egress.ts";
+import { EgressState, laneCandidates, filterBoundIps, parseEgressIps } from "./egress.ts";
 
 test("parseEgressIps filters invalid values and deduplicates", () => {
   assert.deepEqual(
@@ -31,4 +31,11 @@ test("EgressState rests only the rate-limited (host, ip) and fails over cleanly"
   assert.equal(order.includes("172.31.23.223"), false);
   assert.equal(order[0], "172.31.26.217");
   assert.equal(st.isResting("lite-api.jup.ag", "172.31.23.223", t0 + 5001), false);
+});
+
+test("filterBoundIps strips detached ENI addresses to prevent EADDRNOTAVAIL", () => {
+  const configured = ["172.31.23.223", "172.31.26.217", "172.31.25.230"];
+  const local = new Set(["127.0.0.1", "172.31.25.230"]);
+  assert.deepEqual(filterBoundIps(configured, local), ["172.31.25.230"]);
+  assert.deepEqual(filterBoundIps(["172.31.23.223"], local), []);
 });

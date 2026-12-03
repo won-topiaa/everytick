@@ -7,6 +7,7 @@ import { NextResponse } from "next/server";
 import { builderStatus, claimTx, setupTx } from "@/features/perps/server/venuetrade/gmxbuilder";
 import { redact } from "@/lib/server/rpc";
 import { allow, clientIp } from "@/lib/server/ratelimit";
+import { readObjectBody } from "@/lib/server/request-body";
 
 // errors reach the browser: an RPC failure can carry an endpoint and its key, so they are redacted
 const say = (e: unknown) => redact((e as Error)?.message || "Something failed.").slice(0, 300);
@@ -21,7 +22,8 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   if (!allow("tx-gmx-b-post:" + clientIp(req), 1, 0.5, 4)) return NextResponse.json({ ok: false, message: "Too many requests." }, { status: 429 });
-  const b = (await req.json().catch(() => null)) as { action?: string; wallet?: string; mint?: string } | null;
+  const parsed = await readObjectBody<{ action?: string; wallet?: string; mint?: string }>(req, 32 * 1024);
+  const b = parsed.ok ? parsed.value : null;
   if (!b?.wallet) return NextResponse.json({ ok: false, message: "No wallet." }, { status: 400 });
   try {
     if (b.action === "setup") { const r = await setupTx(b.wallet); return NextResponse.json(r ? { ok: true, ...r } : { ok: true, done: true }); }

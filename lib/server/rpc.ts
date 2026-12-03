@@ -3,6 +3,7 @@
 import "server-only";
 import { Buffer } from "buffer";
 import https from "node:https";
+import { boundLocalIpv4Set } from "./egress";
 import { Horizons, Pacer, isOurs, historyIsApart, historyLanes, isArchive, listAcross, pickRpcPrimary, sourceAddresses, txAcross, type Ask, type Asked } from "@/lib/rpclanes";
 /** the `maxSupportedTransactionVersion` to send with every getTransaction: see features/spot/model/tapeparse.ts for why not 0 */
 export { ANY_TX_VERSION } from "@/features/spot/model/tapeparse";
@@ -143,8 +144,11 @@ const PUBLIC_GAP_MS = 300;
  * own allowance at the endpoint), or the machine's default address when none is set.
  */
 function archivePacer(): Pacer {
-  const key = process.env.RPC_SOURCE_IPS || "";
-  if (!hist.pacer || hist.pacerKey !== key) { hist.pacer = new Pacer(sourceAddresses(key), PUBLIC_GAP_MS); hist.pacerKey = key; }
+  const local = boundLocalIpv4Set();
+  const valid = sourceAddresses(process.env.RPC_SOURCE_IPS || "").filter((ip) => ip === "" || local.has(ip));
+  const addrs = valid.length ? valid : [""];
+  const key = addrs.join(",");
+  if (!hist.pacer || hist.pacerKey !== key) { hist.pacer = new Pacer(addrs, PUBLIC_GAP_MS); hist.pacerKey = key; }
   return hist.pacer;
 }
 /** A POST from one of this machine's addresses ("" = the default one). */

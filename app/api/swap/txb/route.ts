@@ -1,5 +1,6 @@
 import { buildBasketCloseTxs, buildBasketOpenTxs } from "@/features/perps/server/basket-exec";
 import { allow, clientIp } from "@/lib/server/ratelimit";
+import { readObjectBody } from "@/lib/server/request-body";
 
 export const dynamic = "force-dynamic";
 
@@ -11,7 +12,9 @@ export async function POST(req: Request) {
     return Response.json({ ok: false, message: "Too many requests. Try again shortly." }, { status: 429 });
   }
   try {
-    const body = await req.json();
+    const parsed = await readObjectBody<Record<string, unknown>>(req, 64 * 1024);
+    if (!parsed.ok) return Response.json({ ok: false, message: "Invalid request body." }, { status: parsed.status });
+    const body = parsed.value;
     const action = body?.action === "close" ? "close" : "open";
     const out =
       action === "close"

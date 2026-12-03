@@ -1,6 +1,7 @@
 import "server-only";
 import https from "node:https";
-import { EgressState, laneCandidates, parseEgressIps, type EgressLane } from "../egress";
+import os from "node:os";
+import { EgressState, filterBoundIps, laneCandidates, parseEgressIps, type EgressLane } from "../egress";
 import { shared } from "./shared";
 
 export type { EgressLane };
@@ -15,8 +16,25 @@ const rt = shared<EgressRuntime>("egressPool", () => ({
   agents: new Map(),
 }));
 
+let localIpCache: { at: number; ips: Set<string> } | null = null;
+export function boundLocalIpv4Set(): Set<string> {
+  const now = Date.now();
+  if (localIpCache && now - localIpCache.at < 30_000) return localIpCache.ips;
+  const ips = new Set<string>();
+  const ifaces = os.networkInterfaces();
+  for (const list of Object.values(ifaces)) {
+    for (const addr of list || []) {
+      if (addr && (addr.family === "IPv4" || String(addr.family) === "4") && !addr.internal && addr.address) {
+        ips.add(addr.address);
+      }
+    }
+  }
+  localIpCache = { at: now, ips };
+  return ips;
+}
+
 export function cleanEgressIps(): string[] {
-  return parseEgressIps(process.env.RPC_SOURCE_IPS);
+  return filterBoundIps(parseEgressIps(process.env.RPC_SOURCE_IPS), boundLocalIpv4Set());
 }
 
 function agentFor(source: string): https.Agent {
