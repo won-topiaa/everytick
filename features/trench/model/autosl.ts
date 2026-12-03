@@ -26,6 +26,7 @@ export interface ArmedTpSlRule {
   symbol: string;
   icon: string | null;
   decimals: number;
+  assetClass?: "meme" | "stock" | "preipo";
   payoutUnit: "SOL" | "USD";
   entryPrice: number;
   entryAmount: number;
@@ -36,7 +37,8 @@ export interface ArmedTpSlRule {
   tpLevels: TpLevel[];
   slPct: number;
   trailingPct: number;
-  status: "armed" | "executing" | "filled" | "cancelled";
+  status: "armed" | "executing" | "filled" | "cancelled" | "paused";
+  failCount?: number;
   lastSig?: string;
   lastTriggerNote?: string;
 }
@@ -108,12 +110,19 @@ export function configForPreset(id: TpSlPresetId, current?: TpSlConfig): TpSlCon
   return { ...p, tpLevels: p.tpLevels.map((l) => ({ ...l, fired: false })) };
 }
 
+let ruleSeq = 0;
+
+export function autoExitSlippageBps(assetClass?: "meme" | "stock" | "preipo"): number {
+  return assetClass === "stock" || assetClass === "preipo" ? 150 : 450;
+}
+
 export function createArmedRule(opts: {
   owner: string;
   mint: string;
   symbol: string;
   icon: string | null;
   decimals: number;
+  assetClass?: "meme" | "stock" | "preipo";
   payoutUnit: "SOL" | "USD";
   entryPrice: number;
   entryAmount: number;
@@ -127,12 +136,13 @@ export function createArmedRule(opts: {
   if (!hasTp && !hasSl) return null;
   const now = opts.now ?? Date.now();
   return {
-    id: `tpsl-${opts.mint.slice(0, 6)}-${now.toString(36)}`,
+    id: `tpsl-${opts.mint.slice(0, 6)}-${now.toString(36)}-${(++ruleSeq).toString(36)}`,
     owner: opts.owner,
     mint: opts.mint,
     symbol: opts.symbol,
     icon: opts.icon,
     decimals: opts.decimals,
+    assetClass: opts.assetClass,
     payoutUnit: opts.payoutUnit,
     entryPrice: opts.entryPrice,
     entryAmount: opts.entryAmount,
@@ -144,6 +154,7 @@ export function createArmedRule(opts: {
     slPct: Math.max(0, Math.min(95, opts.config.slPct)),
     trailingPct: Math.max(0, Math.min(90, opts.config.trailingPct)),
     status: "armed",
+    failCount: 0,
   };
 }
 

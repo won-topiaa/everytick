@@ -92,6 +92,11 @@ export async function GET(req: Request, ctx: { params: Promise<{ mint: string }>
           }
         } catch { /* closed */ } finally {
           try { reader.releaseLock(); } catch { /* ignore */ }
+          // Seamless auto-fallback to Node Yellowstone tape if et-spotfeed restarts mid-stream
+          if (!sender.closed && !req.signal.aborted) {
+            const fallbackTape = openTape(mint, knownPools(mint));
+            off = subscribeTape(fallbackTape, (prints) => enqueue(prints));
+          }
         }
       })();
     } else if (tape) {

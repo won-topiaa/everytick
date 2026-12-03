@@ -12,7 +12,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ mint: string }>
   const params = new URL(req.url).searchParams;
   const interval = Number(params.get("interval") || 60);
   if (!IVS.has(interval)) return Response.json({ error: "bad interval" }, { status: 400 });
-  const born = tokenKnown(mint)?.createdAt ?? null;
+  const known = tokenKnown(mint);
+  const born = known?.createdAt ?? null;
+  const isToken2022 = known?.program === "token-2022";
   if (params.has("before")) {
     const before = Number(params.get("before"));
     if (!Number.isSafeInteger(before) || before <= 0 || before > Math.ceil(Date.now()/1000)) return Response.json({ error: "Invalid history cursor" }, { status: 400 });
@@ -23,7 +25,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ mint: string }>
       return Response.json({ error: "Spot history temporarily unavailable", more: true }, { status: 503 });
     }
   }
-  const r = await tokenCandles(mint, interval, knownPools(mint), born);
+  const r = await tokenCandles(mint, interval, knownPools(mint), born, isToken2022);
   const b = r.bars;
   // An interior backfill can leave both ends and the length untouched.
   const revision = createHash("sha256").update(JSON.stringify(b)).digest("base64url");

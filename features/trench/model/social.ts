@@ -138,15 +138,22 @@ export function buildXCalloutFeed(assets: TrenchAsset[], watchedHandles: string[
   });
 }
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
-export function extractTopSmartWallets(whales: { positions?: any[] } | null, limit = 12): TrackedWallet[] {
+export interface WhalePositionRow {
+  trader?: string;
+  short?: string;
+  notional?: number;
+  pnl?: number;
+}
+
+export function extractTopSmartWallets(whales: { positions?: WhalePositionRow[] } | null, limit = 12): TrackedWallet[] {
   const byTrader = new Map<string, { short: string; notional: number; pnl: number }>();
   for (const p of whales?.positions || []) {
     if (!p?.trader || !isValidSolanaAddress(String(p.trader))) continue;
-    const cur = byTrader.get(p.trader) || { short: String(p.short || p.trader.slice(0, 4) + "…" + p.trader.slice(-4)), notional: 0, pnl: 0 };
+    const trader = String(p.trader);
+    const cur = byTrader.get(trader) || { short: String(p.short || trader.slice(0, 4) + "…" + trader.slice(-4)), notional: 0, pnl: 0 };
     cur.notional += Math.abs(Number(p.notional || 0));
     cur.pnl += Number(p.pnl || 0);
-    byTrader.set(p.trader, cur);
+    byTrader.set(trader, cur);
   }
   return Array.from(byTrader.entries())
     .sort((a, b) => b[1].notional - a[1].notional)
@@ -159,4 +166,3 @@ export function extractTopSmartWallets(whales: { positions?: any[] } | null, lim
       pnlUsd: v.pnl,
     }));
 }
-/* eslint-enable @typescript-eslint/no-explicit-any */

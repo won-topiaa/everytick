@@ -798,13 +798,14 @@ function mergeTapePrints(nodePrints: TapePrint[], sfPrints: TapePrint[] | null):
   return out.slice(-120);
 }
 
-export async function tokenCandles(mint: string, interval: number, pools: string[] = [], born: number | null = null) {
+export async function tokenCandles(mint: string, interval: number, pools: string[] = [], born: number | null = null, isToken2022 = false) {
   const t = openTape(mint, pools);
   const started = Date.now();
   const BUDGET = 450;
   const age = born ? started - born : Infinity;
   const young = age < 30 * 60_000;
-  const isScaled = Boolean(t.scale && t.scale !== NO_SCALE);
+  // Never mix unscaled spotfeed ticks into Token-2022 scaled-UI stocks before learnScale() confirms NO_SCALE.
+  const isScaled = Boolean((t.scale && t.scale !== NO_SCALE) || (t.scale === null && isToken2022));
   const whole = () => t.complete && age < RETAIN_MS;
   const from = () => (whole() ? 0 : t.coverFrom || t.prints[0]?.time || t.opened);
   const hint = pools[0] || null;   // the graduation pool when there is one, else the launch pool

@@ -179,131 +179,184 @@ export function launchpadShort(lp: string | null | undefined): string {
   return lp.slice(0, 8);
 }
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
-export function normalizePulseToken(t: any, fallbackStage: "new" | "stretch" | "migrated" | "live" = "live"): TrenchAsset {
-  const price = typeof t.price === "number" && t.price > 0 ? t.price : null;
-  const c5 = typeof t.change5m === "number" ? t.change5m : null;
-  const c1 = typeof t.change1h === "number" ? t.change1h : null;
-  const c24 = typeof t.change24h === "number" ? t.change24h : null;
-  const curveRaw = typeof t.curve === "number" ? t.curve : typeof t.curve?.pct === "number" ? t.curve.pct : null;
+type RawRecord = Record<string, unknown>;
+
+function asRec(v: unknown): RawRecord {
+  return v && typeof v === "object" ? (v as RawRecord) : {};
+}
+function numOrNull(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+function posOrNull(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
+}
+function boolOrNull(v: unknown): boolean | null {
+  return typeof v === "boolean" ? v : null;
+}
+function strOrNull(v: unknown): string | null {
+  return typeof v === "string" && v.length > 0 ? v : null;
+}
+
+/** Floor a token quantity to its exact on-chain decimal precision so 100% sells never exceed balance. */
+export function floorTokenAmount(amount: number, decimals: number): number {
+  if (!(amount > 0) || !Number.isFinite(amount)) return 0;
+  const d = Math.max(0, Math.min(9, Math.floor(decimals)));
+  const factor = 10 ** Math.min(d, 6);
+  return Math.floor(amount * factor) / factor;
+}
+
+/** Sanitize decimal input string: digits only with at most one decimal point. */
+export function sanitizeDecimalInput(raw: string): string {
+  const cleaned = raw.replace(/[^0-9.]/g, "");
+  const dot = cleaned.indexOf(".");
+  if (dot < 0) return cleaned;
+  return cleaned.slice(0, dot + 1) + cleaned.slice(dot + 1).replace(/\./g, "");
+}
+
+export function normalizePulseToken(raw: unknown, fallbackStage: "new" | "stretch" | "migrated" | "live" = "live"): TrenchAsset {
+  const t = asRec(raw);
+  const mint = String(t.mint || "");
+  const price = posOrNull(t.price);
+  const c5 = numOrNull(t.change5m);
+  const c1 = numOrNull(t.change1h);
+  const c24 = numOrNull(t.change24h);
+  const curveObj = asRec(t.curve);
+  const curveRaw = numOrNull(t.curve) ?? numOrNull(curveObj.pct);
   const stage: TrenchAsset["stage"] =
     t.stage === "new" || t.stage === "stretch" || t.stage === "migrated" || t.stage === "live"
       ? t.stage
       : fallbackStage;
+  const socialsRaw = asRec(t.socials);
+  const socials: TrenchAsset["socials"] = {
+    ...(strOrNull(socialsRaw.twitter) ? { twitter: String(socialsRaw.twitter) } : {}),
+    ...(strOrNull(socialsRaw.telegram) ? { telegram: String(socialsRaw.telegram) } : {}),
+    ...(strOrNull(socialsRaw.website) ? { website: String(socialsRaw.website) } : {}),
+  };
 
   return {
-    mint: String(t.mint || ""),
-    symbol: String(t.symbol || t.mint?.slice(0, 4) || "TOKEN"),
+    mint,
+    symbol: String(t.symbol || mint.slice(0, 4) || "TOKEN"),
     name: String(t.name || t.symbol || ""),
-    icon: t.icon || null,
-    decimals: Number(t.decimals ?? 6),
+    icon: strOrNull(t.icon),
+    decimals: numOrNull(t.decimals) ?? 6,
     assetClass: "meme",
     sector: null,
     issuer: null,
-    launchpad: t.launchpad ? String(t.launchpad) : null,
-    createdAt: typeof t.createdAt === "number" ? t.createdAt : null,
+    launchpad: strOrNull(t.launchpad),
+    createdAt: numOrNull(t.createdAt),
     price,
-    mcap: typeof t.mcap === "number" && t.mcap > 0 ? t.mcap : typeof t.fdv === "number" && t.fdv > 0 ? t.fdv : null,
-    liquidity: typeof t.liquidity === "number" && t.liquidity > 0 ? t.liquidity : null,
+    mcap: posOrNull(t.mcap) ?? posOrNull(t.fdv),
+    liquidity: posOrNull(t.liquidity),
     vol5m: Number(t.vol5m || 0),
     vol1h: Number(t.vol1h || 0),
     vol24h: Number(t.vol24h || 0),
-    buyUsd1h: typeof t.buyUsd1h === "number" ? t.buyUsd1h : null,
-    sellUsd1h: typeof t.sellUsd1h === "number" ? t.sellUsd1h : null,
+    buyUsd1h: numOrNull(t.buyUsd1h),
+    sellUsd1h: numOrNull(t.sellUsd1h),
     buys1h: Number(t.buys1h || 0),
     sells1h: Number(t.sells1h || 0),
-    holders: typeof t.holders === "number" ? t.holders : null,
+    holders: numOrNull(t.holders),
     traders1h: Number(t.traders1h || 0),
     netBuyers5m: Number(t.netBuyers5m || 0),
     change5m: c5,
     change1h: c1,
     change24h: c24,
-    devPct: typeof t.dev_pct === "number" ? t.dev_pct : null,
-    top10Pct: typeof t.top10_pct === "number" ? t.top10_pct : null,
-    devMints: typeof t.devMints === "number" ? t.devMints : null,
-    devMigrations: typeof t.devMigrations === "number" ? t.devMigrations : null,
-    mintRenounced: typeof t.mintRenounced === "boolean" ? t.mintRenounced : null,
-    freezeRenounced: typeof t.freezeRenounced === "boolean" ? t.freezeRenounced : null,
-    organic: typeof t.organic === "number" ? t.organic : null,
+    devPct: numOrNull(t.dev_pct),
+    top10Pct: numOrNull(t.top10_pct),
+    devMints: numOrNull(t.devMints),
+    devMigrations: numOrNull(t.devMigrations),
+    mintRenounced: boolOrNull(t.mintRenounced),
+    freezeRenounced: boolOrNull(t.freezeRenounced),
+    organic: numOrNull(t.organic),
     verified: Boolean(t.verified),
     risk: Number(t.risk ?? 0),
     curvePct: curveRaw != null ? (curveRaw <= 1 ? curveRaw * 100 : curveRaw) : null,
     stage,
-    socials: t.socials && typeof t.socials === "object" ? t.socials : {},
+    socials,
     spark: realSpark(price, c24, c1, c5),
   };
 }
 
-export function normalizeStockToken(c: any, xstockMap?: Record<string, any>): TrenchAsset {
+export function normalizeStockToken(raw: unknown, xstockMap?: Record<string, unknown>): TrenchAsset {
+  const c = asRec(raw);
   const ticker = String(c.ticker || c.symbol || "").replace(/x$/i, "");
-  const xs = xstockMap?.[ticker] || xstockMap?.[String(c.symbol || "")];
-  const refPx = typeof c.dayReference?.price === "number" && c.dayReference.price > 0 ? c.dayReference.price : null;
-  const refCh = typeof c.dayReference?.change === "number" ? (Math.abs(c.dayReference.change) < 1.5 ? c.dayReference.change * 100 : c.dayReference.change) : null;
-  const price = typeof c.price === "number" && c.price > 0 ? c.price : typeof xs?.price === "number" && xs.price > 0 ? xs.price : refPx;
-  const rawCh24 = typeof c.change24h === "number" ? (Math.abs(c.change24h) < 1.5 ? c.change24h * 100 : c.change24h) : refCh;
-  const ch24 = typeof xs?.change24h === "number" ? xs.change24h : rawCh24;
-  const ch1 = typeof xs?.change1h === "number" ? xs.change1h : null;
-  const ch5 = typeof xs?.change5m === "number" ? xs.change5m : null;
+  const xs = asRec(xstockMap?.[ticker] || xstockMap?.[String(c.symbol || "")]);
+  const dayRef = asRec(c.dayReference);
+  const refPx = posOrNull(dayRef.price);
+  // /api/tokens/stocks dayReference.change is always a decimal ratio (e.g. -0.0489 = -4.89%)
+  const refChRaw = numOrNull(dayRef.change);
+  const refCh = refChRaw != null ? refChRaw * 100 : null;
+  const price = posOrNull(c.price) ?? posOrNull(xs.price) ?? refPx;
+  // Both /api/tokens/stocks company.change24h and dayReference.change are decimal fractions (catalog.ts:34); xs.change24h is already percent.
+  const cCh24Raw = numOrNull(c.change24h);
+  const cCh24 = cCh24Raw != null ? cCh24Raw * 100 : null;
+  const ch24 = numOrNull(xs.change24h) ?? cCh24 ?? refCh;
+  const ch1 = numOrNull(xs.change1h);
+  const ch5 = numOrNull(xs.change5m);
+  const mint = String(c.mint || "");
+  const refSpark = Array.isArray(dayRef.spark) ? (dayRef.spark as unknown[]).filter((n): n is number => typeof n === "number" && Number.isFinite(n)) : [];
 
   return {
-    mint: String(c.mint || ""),
+    mint,
     symbol: String(c.symbol || c.ticker || ""),
     name: String(c.company || c.name || c.symbol || ""),
-    icon: c.icon || (c.mint ? `/api/tokens/icon/${c.mint}` : null),
-    decimals: Number(c.decimals ?? 8),
+    icon: strOrNull(c.icon) ?? (mint ? `/api/tokens/icon/${mint}` : null),
+    decimals: numOrNull(c.decimals) ?? numOrNull(xs.decimals) ?? 8,
     assetClass: "stock",
-    sector: c.sector ? String(c.sector) : "Equities",
-    issuer: c.issuer ? String(c.issuer) : "xStocks",
-    launchpad: c.issuer ? String(c.issuer) : "xStocks",
-    createdAt: typeof xs?.createdAt === "number" ? xs.createdAt : null,
+    sector: strOrNull(c.sector) ?? "Equities",
+    issuer: strOrNull(c.issuer) ?? "xStocks",
+    launchpad: strOrNull(c.issuer) ?? "xStocks",
+    createdAt: numOrNull(xs.createdAt),
     price,
-    mcap: typeof xs?.mcap === "number" && xs.mcap > 0 ? xs.mcap : null,
-    liquidity: typeof c.liquidity === "number" && c.liquidity > 0 ? c.liquidity : typeof xs?.liquidity === "number" ? xs.liquidity : null,
-    vol5m: Number(xs?.vol5m || 0),
-    vol1h: Number(xs?.vol1h || 0),
-    vol24h: Number(c.volume24h || xs?.vol24h || 0),
-    buyUsd1h: typeof xs?.buyUsd1h === "number" ? xs.buyUsd1h : null,
-    sellUsd1h: typeof xs?.sellUsd1h === "number" ? xs.sellUsd1h : null,
-    buys1h: Number(xs?.buys1h || 0),
-    sells1h: Number(xs?.sells1h || 0),
-    holders: typeof xs?.holders === "number" ? xs.holders : null,
-    traders1h: Number(xs?.traders1h || 0),
+    mcap: posOrNull(xs.mcap),
+    liquidity: posOrNull(c.liquidity) ?? posOrNull(xs.liquidity),
+    vol5m: Number(xs.vol5m || 0),
+    vol1h: Number(xs.vol1h || 0),
+    vol24h: Number(c.volume24h || xs.vol24h || 0),
+    buyUsd1h: numOrNull(xs.buyUsd1h),
+    sellUsd1h: numOrNull(xs.sellUsd1h),
+    buys1h: Number(xs.buys1h || 0),
+    sells1h: Number(xs.sells1h || 0),
+    holders: numOrNull(xs.holders),
+    traders1h: Number(xs.traders1h || 0),
     change5m: ch5,
     change1h: ch1,
     change24h: ch24,
-    devPct: typeof xs?.dev_pct === "number" ? xs.dev_pct : null,
-    top10Pct: typeof xs?.top10_pct === "number" ? xs.top10_pct : null,
+    devPct: numOrNull(xs.dev_pct),
+    top10Pct: numOrNull(xs.top10_pct),
     devMints: null,
     devMigrations: null,
-    mintRenounced: true,
-    freezeRenounced: null,
-    organic: typeof xs?.organic === "number" ? xs.organic : null,
+    mintRenounced: boolOrNull(xs.mintRenounced),
+    freezeRenounced: boolOrNull(xs.freezeRenounced),
+    organic: numOrNull(xs.organic),
     verified: true,
     risk: 0,
     curvePct: null,
     stage: "live",
     socials: {},
-    spark: Array.isArray(c.dayReference?.spark) && c.dayReference.spark.length >= 2 ? c.dayReference.spark : realSpark(price, ch24, ch1, ch5),
+    spark: refSpark.length >= 2 ? refSpark : realSpark(price, ch24, ch1, ch5),
   };
 }
 
-export function normalizePreIpoToken(p: any): TrenchAsset {
-  const price = typeof p.price === "number" && p.price > 0 ? p.price : null;
-  const ch24 = typeof p.change24h === "number" ? p.change24h : null;
+export function normalizePreIpoToken(raw: unknown): TrenchAsset {
+  const p = asRec(raw);
+  const mint = String(p.mint || "");
+  const price = posOrNull(p.price);
+  const ch24 = numOrNull(p.change24h);
   return {
-    mint: String(p.mint || ""),
+    mint,
     symbol: String(p.symbol || ""),
     name: String(p.company || p.symbol || ""),
-    icon: p.icon || (p.mint ? `/api/tokens/icon/${p.mint}` : null),
-    decimals: 6,
+    icon: strOrNull(p.icon) ?? (mint ? `/api/tokens/icon/${mint}` : null),
+    // PreStocks Token-2022 equities use 9 decimals on Solana mainnet
+    decimals: numOrNull(p.decimals) ?? 9,
     assetClass: "preipo",
     sector: "Pre-IPO",
     issuer: "PreStocks",
     launchpad: "Pre-IPO",
     createdAt: null,
     price,
-    mcap: typeof p.mcap === "number" && p.mcap > 0 ? p.mcap : null,
-    liquidity: typeof p.liquidity === "number" && p.liquidity > 0 ? p.liquidity : null,
+    mcap: posOrNull(p.mcap),
+    liquidity: posOrNull(p.liquidity),
     vol5m: 0,
     vol1h: 0,
     vol24h: Number(p.volume24h || 0),
@@ -311,7 +364,7 @@ export function normalizePreIpoToken(p: any): TrenchAsset {
     sellUsd1h: null,
     buys1h: 0,
     sells1h: 0,
-    holders: typeof p.holders === "number" ? p.holders : null,
+    holders: numOrNull(p.holders),
     traders1h: 0,
     change5m: null,
     change1h: null,
@@ -320,8 +373,8 @@ export function normalizePreIpoToken(p: any): TrenchAsset {
     top10Pct: null,
     devMints: null,
     devMigrations: null,
-    mintRenounced: true,
-    freezeRenounced: null,
+    mintRenounced: boolOrNull(p.mintRenounced),
+    freezeRenounced: boolOrNull(p.freezeRenounced),
     organic: null,
     verified: true,
     risk: 0,
@@ -383,4 +436,3 @@ export function filterExploreAssets(opts: {
   // Trending: prioritize active 1h/24h volume & holders
   return pool.slice().sort((a, b) => (b.vol1h * 8 + b.vol24h) - (a.vol1h * 8 + a.vol24h));
 }
-/* eslint-enable @typescript-eslint/no-explicit-any */

@@ -1,3 +1,4 @@
+import { floorTokenAmount, sanitizeDecimalInput } from "./trench.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -98,4 +99,41 @@ test("a share's chart opens on its price, a meme's and a Pre-IPO's on market cap
   assert.equal(chartScale({ assetClass: "stock" }), "price");
   assert.equal(chartScale({ assetClass: "meme" }), "mcap");
   assert.equal(chartScale({ assetClass: "preipo" }), "mcap");
+});
+
+test("audit regressions: stock dayReference.change exact ratio, Pre-IPO 9 decimals, floorTokenAmount, sanitizeDecimalInput", () => {
+  const st = normalizeStockToken({
+    mint: "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
+    symbol: "NVDAx",
+    ticker: "NVDA",
+    dayReference: { price: 146.5, change: -0.0489 },
+  });
+  assert.equal(st.decimals, 8);
+  assert.equal(st.mintRenounced, null);
+  assert.ok(Math.abs((st.change24h ?? 0) - -4.89) < 1e-6);
+
+  const stPct = normalizeStockToken(
+    {
+      mint: "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB",
+      symbol: "TSLAx",
+      ticker: "TSLA",
+      change24h: 0.012,
+    },
+    { TSLA: { change24h: 1.2 } },
+  );
+  assert.equal(stPct.change24h, 1.2);
+
+  const pi = normalizePreIpoToken({
+    mint: "PreweJYECqtQwBtpxHL171nL2K6umo692gTm7Q3rpgF",
+    symbol: "OPENAI",
+    company: "OpenAI",
+    price: 864.35,
+    change24h: -0.92,
+  });
+  assert.equal(pi.decimals, 9);
+  assert.equal(pi.mintRenounced, null);
+
+  assert.equal(floorTokenAmount(0.0001999, 6), 0.000199);
+  assert.ok(floorTokenAmount(0.0001999, 6) <= 0.0001999);
+  assert.equal(sanitizeDecimalInput("12.34.56abc"), "12.3456");
 });

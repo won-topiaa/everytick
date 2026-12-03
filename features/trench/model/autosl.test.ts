@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { configForPreset, createArmedRule, evaluateArmedRule, rulePnlPct } from "./autosl.ts";
+import { autoExitSlippageBps, configForPreset, createArmedRule, evaluateArmedRule, rulePnlPct } from "./autosl.ts";
 
 test("2x Moonbag Auto TP/SL fires 50% at +100%, tracks peak, and fires trailing stop on pullback", () => {
   const cfg = configForPreset("moonbag");
@@ -58,4 +58,14 @@ test("Hard Stop-Loss protects capital immediately when price drops past SL thres
   const res = evaluateArmedRule(rule, 118); // -21.3%
   assert.equal(res.trigger?.kind, "sl");
   assert.equal(res.trigger?.sellAmount, 10);
+});
+
+test("audit regressions: unique monotonic rule IDs and asset-class auto-exit slippage", () => {
+  const cfg = configForPreset("scalp");
+  const r1 = createArmedRule({ owner: "A", mint: "Mint11111111", symbol: "AAA", icon: null, decimals: 6, assetClass: "meme", payoutUnit: "SOL", entryPrice: 1, entryAmount: 100, config: cfg, now: 1700000000000 });
+  const r2 = createArmedRule({ owner: "A", mint: "Mint11111111", symbol: "AAA", icon: null, decimals: 6, assetClass: "meme", payoutUnit: "SOL", entryPrice: 1, entryAmount: 100, config: cfg, now: 1700000000000 });
+  assert.ok(r1 && r2 && r1.id !== r2.id);
+  assert.equal(autoExitSlippageBps("stock"), 150);
+  assert.equal(autoExitSlippageBps("preipo"), 150);
+  assert.equal(autoExitSlippageBps("meme"), 450);
 });
