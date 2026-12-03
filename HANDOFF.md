@@ -1,5 +1,26 @@
 # Chart interaction handoff
 
+## /os is now the "Trench" terminal (colleague everytick-release, canonical `1ec8a41`, live 20261203095533, checked 10:15 UTC 3 Dec 2026)
+
+Seven commits on our `ab25866` (kept: `features/similarity`, ChartPane, failover.ts untouched): `0130937`/`673acef`
+Node Data-Lake home (then reverted in `381702b`), `b0475e3` CEX Deposit Hub in AccountSheet (card/Apple Pay, bridge,
+optional USDG 1-TX, `features/wallet/usdg.ts`), `a921a92`/`56e9bf3`/`1ec8a41` `features/trench` (memecoin Pulse
+3 columns + Explore + Stocks & Pre-IPO + Monitor + Portfolio, Geist font, SSE `/api/tokens/pulse/stream`, Anti-Bot
+shield). `app/os/page.tsx` renders `TrenchTerminal`, not `features/os/Os`: nothing in `app/` mounts the old terminal
+now, and every old page redirects to `/os`, so the perps terminal (Phoenix ticket, Predict, Earn, board) is reachable
+only through `/intent`. The token view (`TrenchTradeView`) uses `TokenChart`, so Fractal is there for tokens/stocks.
+Seen on the live site, not fixed (not ours to change without the owner):
+- Stocks: the 09:55 restart emptied prices again (`pricedAt` 0, 0 with liquidity at 10:17 UTC, see below). Trench
+  counts a company as tradable when it has a price OR `dayReference` price OR liquidity OR volume, so it shows
+  "587 tradable" / "Stocks & Pre-IPO 600" with Buy buttons while the catalog has no live prices; normally ~169 have
+  liquidity. Ondo rows then show yesterday's reference price.
+- `resolveUnifiedCollateral` (ticketsize.ts) now adds the wallet's USDG to USDC collateral 1:1.
+- Mobile 390 px: the header's logo and tabs sit under the search box (Portfolio at x=436), footer links hidden: no
+  way to switch tabs on a phone.
+- A launchpad filter with no tokens (e.g. Bonk) shows "Streaming live Solana tokens…" instead of an empty state;
+  `ACCEL 12.0x` (vol5m×12/vol1h) saturates on many cards; stock views default to MCap and show a "DEV %" row.
+- `/api/tokens/icon/<mint>` 404 for new tokens (placeholders shown).
+
 ## Stock list empty for ~2 h after a restart (3 Dec 2026, seen, not fixed)
 
 After the 06:22 UTC deploy restarted the worker, `/api/tokens/stocks` had no prices (`pricedAt` 0, error `jup budget`):
