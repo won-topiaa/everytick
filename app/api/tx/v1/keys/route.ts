@@ -8,6 +8,7 @@ export const dynamic = "force-dynamic";
 
 /** GET ?wallet= → the message to sign, with the time in it. */
 export async function GET(req: Request) {
+  if (!allow("v1:keys-get:" + clientIp(req), 1, 2, 10)) return fail("rate_limited", "Too many requests.", 429);
   const wallet = new URL(req.url).searchParams.get("wallet");
   if (!isWallet(wallet)) return fail("bad_request", "Give the wallet's public address as ?wallet=.", 400);
   const issuedAt = new Date().toISOString();

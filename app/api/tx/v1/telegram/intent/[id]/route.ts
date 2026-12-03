@@ -7,7 +7,8 @@ import { intent, rememberMessage } from "@/features/telegram/server/db";
 import { body, fail, ok } from "@/features/botapi/server/gate";
 export const dynamic = "force-dynamic";
 /** GET → a prepared order from the bot, for its sign page. The id is 12 random bytes; it says what, not who signs. */
-export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> }) {
+export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
+  if (!allow("tg-intent-get:" + clientIp(req), 1, 4, 16)) return fail("rate_limited", "Try again shortly.", 429);
   const id = (await ctx.params).id;
   if (!/^[A-Za-z0-9_-]{12,24}$/.test(id)) return fail("bad_request", "Open the button from the bot again.", 400);
   const i = intent(id);

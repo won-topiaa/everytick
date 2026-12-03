@@ -6,18 +6,21 @@
 import { NextResponse } from "next/server";
 import { builderStatus, claimTx, setupTx } from "@/features/perps/server/venuetrade/gmxbuilder";
 import { redact } from "@/lib/server/rpc";
+import { allow, clientIp } from "@/lib/server/ratelimit";
 
 // errors reach the browser: an RPC failure can carry an endpoint and its key, so they are redacted
 const say = (e: unknown) => redact((e as Error)?.message || "Something failed.").slice(0, 300);
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(req: Request) {
+  if (!allow("tx-gmx-b-get:" + clientIp(req), 1, 2, 10)) return NextResponse.json({ error: "rate limited" }, { status: 429 });
   try { return NextResponse.json(await builderStatus(), { headers: { "cache-control": "no-store" } }); }
   catch (e) { return NextResponse.json({ error: say(e) }, { status: 502 }); }
 }
 
 export async function POST(req: Request) {
+  if (!allow("tx-gmx-b-post:" + clientIp(req), 1, 0.5, 4)) return NextResponse.json({ ok: false, message: "Too many requests." }, { status: 429 });
   const b = (await req.json().catch(() => null)) as { action?: string; wallet?: string; mint?: string } | null;
   if (!b?.wallet) return NextResponse.json({ ok: false, message: "No wallet." }, { status: 400 });
   try {
