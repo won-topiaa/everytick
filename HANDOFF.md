@@ -36,6 +36,10 @@ weeks) and at the default 50/50 the indicator state outranked the shape (hourly 
   new visit starts at `DEFAULT_SHAPE` 80 (also parseInput's default). Checked in the local preview: 80 → set 40 →
   close/reopen 40 → 15m 40 → reload 80 → set 60, leave for another site, Back: 80. (A page Chrome restores whole from
   its back-forward cache would keep its last value; this one was not.)
+- Renamed "Fractal" (owner, 3 Dec 2026: "Matches → Fractal"; I had advised against it because the indicator list
+  has "Williams Fractals", so the button's tooltip says "…(not the Williams Fractals indicator)"): the chart toolbar
+  button, the panel title and a line under it ("Past charts shaped like the latest bars"), aria labels. Branch only,
+  not deployed. The research workspace's "Historical chart matches" task and the brief's wording are unchanged.
 - FOUND, not fixed (pre-existing, `features/terminal/failover.ts`): an aborted POST counts as a dropped network.
   `attempt()` swallows every rejection, so when a panel aborts its own request (Matches does on every slider move,
   window change or close while a search runs) the wrapper retries, then trips the circuit: for 15 s every POST to
