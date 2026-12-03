@@ -6,6 +6,7 @@ import { icon, mintIconCached, saveMintIconCache } from "@/features/spot/server/
 import { iconAltFor, iconUrlFor, rememberIcon, wantIcon } from "@/features/spot/server/tokens";
 import { knownTokenMeta } from "@/lib/known-tokens";
 import { rpc } from "@/lib/server/rpc";
+import { allow, clientIp } from "@/lib/server/ratelimit";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +29,7 @@ function metaplexPda(mint: string): string | null {
 async function discoverMintIcon(mint: string): Promise<Buffer | null> {
   const running = discoveryInflight.get(mint);
   if (running) return running;
+  if (discoveryInflight.size >= 160) return null;
   const job = (async (): Promise<Buffer | null> => {
     try {
       // 1. Fast DexScreener CDN check (covers virtually all DEX-traded Solana tokens without API rate budget)
@@ -67,7 +69,8 @@ async function discoverMintIcon(mint: string): Promise<Buffer | null> {
   return job;
 }
 
-export async function GET(_req: Request, ctx: { params: Promise<{ mint: string }> }) {
+export async function GET(req: Request, ctx: { params: Promise<{ mint: string }> }) {
+  if (!allow("ticon:" + clientIp(req), 1, 40, 160)) return new Response("rate limited", { status: 429 });
   const { mint } = await ctx.params;
   if (!MINT_RE.test(mint)) return new Response(null, { status: 404, headers: { "cache-control": "private, no-store" } });
 
