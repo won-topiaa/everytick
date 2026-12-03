@@ -8,6 +8,7 @@
  * accounts needed, works for every mint.
  */
 import { reviewedSwap } from "../model/reviewed-swap";
+import { normalizeDFlowQuote, pickBestQuote, type AggregatorId, type DFlowQuoteRaw, type QuoteCompareMeta } from "../model/meta-router";
 import snapshot from "../model/router-venues.json";
 import { validVenueLabel, matchesVenue, type RouteLeg } from "../model/routeview";
 import { SWAP_FEE_BPS } from "../../fees/model";
@@ -46,6 +47,53 @@ async function router(path: string, init?: RequestInit, timeout = 8000): Promise
   }
   throw last || new Error("no router");
 }
+const DFLOW_BASE = (process.env.DFLOW_API_URL || "https://a.quote-api.dflow.net").replace(/\/$/, "");
+const dflowKey = () => (process.env.DFLOW_API_KEY || "").trim();
+let dflowDownUntil = 0;
+
+async function dflowQuote(inputMint: string, outputMint: string, amount: string, slippageBps: number): Promise<Quote | null> {
+  const key = dflowKey();
+  if (!key || Date.now() < dflowDownUntil) return null;
+  const qs = new URLSearchParams({
+    inputMint,
+    outputMint,
+    amount,
+    slippageBps: String(slippageBps),
+  });
+  try {
+    const r = await fetch(`${DFLOW_BASE}/quote?${qs.toString()}`, {
+      headers: { accept: "application/json", "x-api-key": key },
+      signal: AbortSignal.timeout(2200),
+    });
+    if (r.status >= 500 || r.status === 429) {
+      dflowDownUntil = Date.now() + 8000;
+      return null;
+    }
+    if (!r.ok) return null;
+    const raw = (await r.json()) as DFlowQuoteRaw;
+    return normalizeDFlowQuote(raw) as Quote | null;
+  } catch {
+    return null;
+  }
+}
+
+async function dflowSwapInstructions(rawQuote: DFlowQuoteRaw, user: string, maxLamports: number): Promise<Response> {
+  const key = dflowKey();
+  if (!key) throw new Error("DFlow router key unavailable.");
+  return fetch(`${DFLOW_BASE}/swap-instructions`, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json", "x-api-key": key },
+    body: JSON.stringify({
+      quoteResponse: rawQuote,
+      userPublicKey: user,
+      wrapAndUnwrapSol: true,
+      dynamicComputeUnitLimit: true,
+      prioritizationFeeLamports: maxLamports > 0 ? { autoMultiplier: 2 } : "auto",
+    }),
+    signal: AbortSignal.timeout(8000),
+  });
+}
+
 type Catalogue = { venues: string[]; asOf: string };
 let catalogue: Catalogue = snapshot;
 let retryCatalogueAt = 0;
@@ -73,25 +121,37 @@ export async function swapVenues(): Promise<Catalogue> {
 }
 export const SOL = "So11111111111111111111111111111111111111112";
 export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+export const USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+export const USDG_MINT = "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH";
+const STABLE_FEE_MINTS: Record<string, "USDC" | "USDT" | "USDG"> = {
+  [USDC_MINT]: "USDC",
+  [USDT_MINT]: "USDT",
+  [USDG_MINT]: "USDG",
+};
 const TOKEN_PK = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+const TOKEN_2022_PK = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const ATA_PK = new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
 export const FEE_BPS = Math.max(0, Math.min(300, Number(process.env.SWAP_FEE_BPS ?? SWAP_FEE_BPS)));
 export const TREASURY = process.env.SWAP_TREASURY_PUBKEY || process.env.EVERYTICK_BUILDER_PUBKEY || "";
 const MIN_FEE_LAMPORTS = 10_000; // below this the transfer costs more than it earns
-const MIN_FEE_USDC_ATOMS = 10_000n; // $0.01 minimum USDC swap fee
+const MIN_FEE_USDC_ATOMS = 10_000n; // $0.01 minimum stablecoin swap fee
 
+function tokenProgramFor(mint: string): PublicKey {
+  return mint === USDG_MINT ? TOKEN_2022_PK : TOKEN_PK;
+}
 function splAta(owner: string, mint: string): PublicKey {
+  const prog = tokenProgramFor(mint);
   return PublicKey.findProgramAddressSync(
-    [new PublicKey(owner).toBuffer(), TOKEN_PK.toBuffer(), new PublicKey(mint).toBuffer()],
+    [new PublicKey(owner).toBuffer(), prog.toBuffer(), new PublicKey(mint).toBuffer()],
     ATA_PK,
   )[0];
 }
-function splTransferIx(source: PublicKey, dest: PublicKey, owner: PublicKey, amount: bigint): TransactionInstruction {
+function splTransferIx(source: PublicKey, dest: PublicKey, owner: PublicKey, amount: bigint, mint = USDC_MINT): TransactionInstruction {
   const data = Buffer.alloc(9);
   data[0] = 3;
   data.writeBigUInt64LE(amount, 1);
   return new TransactionInstruction({
-    programId: TOKEN_PK,
+    programId: tokenProgramFor(mint),
     keys: [
       { pubkey: source, isSigner: false, isWritable: true },
       { pubkey: dest, isSigner: false, isWritable: true },
@@ -100,15 +160,16 @@ function splTransferIx(source: PublicKey, dest: PublicKey, owner: PublicKey, amo
     data,
   });
 }
-let treasuryUsdcOk: { at: number; ok: boolean } | null = null;
-async function hasTreasuryUsdcAta(): Promise<boolean> {
+const treasuryAtaOk = new Map<string, { at: number; ok: boolean }>();
+async function hasTreasuryTokenAta(mint: string): Promise<boolean> {
   if (!TREASURY) return false;
-  if (treasuryUsdcOk && Date.now() - treasuryUsdcOk.at < 60_000) return treasuryUsdcOk.ok;
+  const hit = treasuryAtaOk.get(mint);
+  if (hit && Date.now() - hit.at < 60_000) return hit.ok;
   try {
-    const ata = splAta(TREASURY, USDC_MINT).toBase58();
+    const ata = splAta(TREASURY, mint).toBase58();
     const res = await rpc<{ value: unknown | null }>("getAccountInfo", [ata, { encoding: "base64", commitment: "confirmed" }], 2500);
     const ok = res?.value != null;
-    treasuryUsdcOk = { at: Date.now(), ok };
+    treasuryAtaOk.set(mint, { at: Date.now(), ok });
     return ok;
   } catch {
     return false;
@@ -120,8 +181,12 @@ export interface Quote {
   slippageBps: number; priceImpactPct: string; swapUsdValue?: string; platformFee?: { amount: string; feeBps: number } | null;
   routePlan: RouteLeg[];
   contextSlot?: number; timeTaken?: number;
+  /** meta-aggregator routing */
+  aggregator?: AggregatorId;
+  _dflow?: DFlowQuoteRaw;
+  meta?: QuoteCompareMeta;
   /** ours */
-  fee?: { bps: number; lamports: number; side: "buy" | "sell"; treasury: string; mint?: "SOL" | "USDC"; atoms?: number } | null;
+  fee?: { bps: number; lamports: number; side: "buy" | "sell"; treasury: string; mint?: "SOL" | "USDC" | "USDT" | "USDG"; mintAddress?: string; atoms?: number } | null;
   auto?: { bps: number; volBps: number | null } | null;
   requested?: string;
 }
@@ -165,19 +230,18 @@ export async function quote(inputMint: string, outputMint: string, amount: strin
   const feeOn = () => !opts?.noFee && feeEnabled();
   if (auto) slippageBps = 50;
   const buy = inputMint === SOL, sell = outputMint === SOL;
-  const usdcBuy = !buy && !sell && inputMint === USDC_MINT;
-  const usdcSell = !buy && !sell && outputMint === USDC_MINT;
+  const stableBuySym = !buy && !sell ? STABLE_FEE_MINTS[inputMint] : undefined;
+  const stableSellSym = !buy && !sell ? STABLE_FEE_MINTS[outputMint] : undefined;
   let swapAmount = BigInt(amount);
   let fee: Quote["fee"] = null;
   if (feeOn() && buy) {
     const f = (swapAmount * BigInt(FEE_BPS)) / 10_000n;
     if (f >= BigInt(MIN_FEE_LAMPORTS)) { fee = { bps: FEE_BPS, lamports: Number(f), side: "buy", treasury: TREASURY, mint: "SOL" }; swapAmount -= f; }
-  } else if (feeOn() && usdcBuy && await hasTreasuryUsdcAta()) {
+  } else if (feeOn() && stableBuySym && await hasTreasuryTokenAta(inputMint)) {
     const f = (swapAmount * BigInt(FEE_BPS)) / 10_000n;
-    if (f >= MIN_FEE_USDC_ATOMS) { fee = { bps: FEE_BPS, lamports: 0, side: "buy", treasury: TREASURY, mint: "USDC", atoms: Number(f) }; swapAmount -= f; }
+    if (f >= MIN_FEE_USDC_ATOMS) { fee = { bps: FEE_BPS, lamports: 0, side: "buy", treasury: TREASURY, mint: stableBuySym, mintAddress: inputMint, atoms: Number(f) }; swapAmount -= f; }
   }
   const q = new URLSearchParams({ inputMint, outputMint, amount: swapAmount.toString(), slippageBps: String(slippageBps), swapMode: "ExactIn", restrictIntermediateTokens: "true" });
-  // a route with fewer accounts leaves room in the transaction for instructions other than the swap
   if (maxAccounts) q.set("maxAccounts", String(maxAccounts));
   if (opts?.excludeDexes?.length) q.set("excludeDexes", opts.excludeDexes.join(","));
   if (opts?.venue) {
@@ -185,15 +249,31 @@ export async function quote(inputMint: string, outputMint: string, amount: strin
     q.set("dexes", opts.venue);
   }
   if (opts?.ticket) q.set("instructionVersion", "V2");
-  let priced: Quote;
-  try { priced = await cachedQuote(q.toString()); }
-  catch (e) {
-    if (!opts?.ticket || !/quote (400|404|422) /.test(String(e))) throw e;
-    q.delete("instructionVersion"); priced = await cachedQuote(q.toString());
+
+  // Meta-Aggregate: race DFlow JIT/RFQ + Jupiter in parallel whenever route constraints allow, picking strictly higher outAmount.
+  const canRaceDFlow = !opts?.ticket && !opts?.venue && !opts?.excludeDexes?.length && !maxAccounts && dflowKey().length > 0;
+  const tQuote0 = Date.now();
+  const jupJob = (async (): Promise<Quote> => {
+    try { return await cachedQuote(q.toString()); }
+    catch (e) {
+      if (!opts?.ticket || !/quote (400|404|422) /.test(String(e))) throw e;
+      q.delete("instructionVersion");
+      return await cachedQuote(q.toString());
+    }
+  })();
+  const dflowJob = canRaceDFlow
+    ? dflowQuote(inputMint, outputMint, swapAmount.toString(), typeof slippageBps === "number" ? slippageBps : 50)
+    : Promise.resolve<Quote | null>(null);
+
+  const [jupRes, dfRes] = await Promise.allSettled([jupJob, dflowJob]);
+  const jupVal = jupRes.status === "fulfilled" ? jupRes.value : null;
+  const dfVal = dfRes.status === "fulfilled" ? dfRes.value : null;
+  const winner = pickBestQuote({ jupiter: jupVal, dflow: dfVal }, Date.now() - tQuote0);
+  if (!winner) {
+    throw (jupRes.status === "rejected" ? jupRes.reason : new Error("No swap route available right now."));
   }
-  const j = structuredClone(priced);
+  const j = structuredClone(winner) as Quote;
   if (opts?.ticket && !auto) {
-    // Use whole output atoms when showing the lower bound carried by the V2 instruction.
     const floor = BigInt(j.outAmount) * BigInt(10000 - j.slippageBps) / 10000n;
     if (BigInt(j.otherAmountThreshold) === floor + 1n) j.otherAmountThreshold = floor.toString();
   }
@@ -201,9 +281,9 @@ export async function quote(inputMint: string, outputMint: string, amount: strin
   if (feeOn() && sell) {
     const f = (BigInt(j.outAmount) * BigInt(FEE_BPS)) / 10_000n;
     if (f >= BigInt(MIN_FEE_LAMPORTS)) fee = { bps: FEE_BPS, lamports: Number(f), side: "sell", treasury: TREASURY, mint: "SOL" };
-  } else if (feeOn() && usdcSell && await hasTreasuryUsdcAta()) {
+  } else if (feeOn() && stableSellSym && await hasTreasuryTokenAta(outputMint)) {
     const f = (BigInt(j.outAmount) * BigInt(FEE_BPS)) / 10_000n;
-    if (f >= MIN_FEE_USDC_ATOMS) fee = { bps: FEE_BPS, lamports: 0, side: "sell", treasury: TREASURY, mint: "USDC", atoms: Number(f) };
+    if (f >= MIN_FEE_USDC_ATOMS) fee = { bps: FEE_BPS, lamports: 0, side: "sell", treasury: TREASURY, mint: stableSellSym, mintAddress: outputMint, atoms: Number(f) };
   }
   j.fee = fee;
   j.requested = amount;
@@ -280,8 +360,8 @@ async function recentBlockhashCached(): Promise<{ blockhash: string; lastValidBl
  * its compute-budget instructions apart, the swap itself in order, and the lookup tables it uses.
  */
 export async function swapPieces(q: Quote, user: string): Promise<{ budget: JupIx[]; body: JupIx[]; tables: string[] }> {
-  const { fee, requested, auto, ...quoteResponse } = q;
-  void fee; void requested; void auto;
+  const { fee, requested, auto, aggregator, _dflow, meta, ...quoteResponse } = q;
+  void fee; void requested; void auto; void aggregator; void _dflow; void meta;
   const body = { quoteResponse, userPublicKey: user, wrapAndUnwrapSol: true, dynamicComputeUnitLimit: true, prioritizationFeeLamports: { priorityLevelWithMaxLamports: { maxLamports: 400_000, priorityLevel: "medium" } } };
   const r = await router("/swap-instructions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, 10000);
   if (!r.ok) throw new Error("swap " + r.status + " " + (await r.text()).slice(0, 160));
@@ -297,45 +377,64 @@ export const toInstruction = (ix: JupIx) => toIx(ix);
 
 export async function buildSwap(q: Quote, user: string, priority: "normal" | "fast" | "turbo", refCode = "", phoenix?: { instructions: TransactionInstruction[]; table: string }): Promise<{ swapTransaction: string; lastValidBlockHeight: number; feeLamports: number; refLamports: number; ticketConfirmation: boolean }> {
   const maxLamports = priority === "turbo" ? 5_000_000 : priority === "fast" ? 1_500_000 : 400_000;
-  const { fee, requested, auto, ...quoteResponse } = q;
-  void requested; void auto;
-  const hasSolFee = !!(fee && fee.lamports > 0 && fee.treasury && fee.mint !== "USDC");
-  const hasUsdcFee = !!(fee && fee.mint === "USDC" && fee.atoms && fee.atoms > 0 && fee.treasury);
+  const { fee, requested, auto, aggregator, _dflow, meta, ...quoteResponse } = q;
+  void requested; void auto; void meta;
+  const isStableFee = !!(fee && fee.mint && fee.mint !== "SOL" && fee.atoms && fee.atoms > 0 && fee.treasury);
+  const stableFeeMint = fee?.mintAddress || (fee?.mint === "USDT" ? USDT_MINT : fee?.mint === "USDG" ? USDG_MINT : USDC_MINT);
+  const hasSolFee = !!(fee && fee.lamports > 0 && fee.treasury && (!fee.mint || fee.mint === "SOL"));
   let referrer: string | null = null, refLamports = 0;
   if (hasSolFee && REF_SHARE_BPS > 0) {
     try { referrer = referrerFor(user, refCode.replace(/[^a-z0-9]/gi, "").slice(0, 16)); } catch { referrer = null; }
     refLamports = referrer ? Math.floor((fee!.lamports * REF_SHARE_BPS) / 10_000) : 0;
   }
-  // Run blockhash refresh and referrer rent check in parallel with Jupiter /swap-instructions.
+  // Run blockhash refresh and referrer rent check in parallel with router /swap-instructions.
   const bhPromise = recentBlockhashCached();
   const refCheckPromise = referrer && refLamports > 0 ? canReceive(referrer, refLamports) : Promise.resolve(false);
 
+  const useDFlow = aggregator === "dflow" && !!_dflow && !phoenix;
   const body = {
     quoteResponse, userPublicKey: user, wrapAndUnwrapSol: true, dynamicComputeUnitLimit: true,
     prioritizationFeeLamports: { priorityLevelWithMaxLamports: { maxLamports, priorityLevel: priority === "turbo" ? "veryHigh" : priority === "fast" ? "high" : "medium" } },
   };
-  const r = await router("/swap-instructions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, 10000);
+  const r = useDFlow
+    ? await dflowSwapInstructions(_dflow!, user, maxLamports)
+    : await router("/swap-instructions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, 10000);
   if (!r.ok) {
     void bhPromise.catch(() => {});
     void refCheckPromise.catch(() => {});
     throw new Error("swap " + r.status + " " + (await r.text()).slice(0, 160));
   }
-  const ins = await r.json() as { computeBudgetInstructions: JupIx[]; setupInstructions: JupIx[]; swapInstruction: JupIx; cleanupInstruction?: JupIx | null; otherInstructions?: JupIx[]; addressLookupTableAddresses: string[]; error?: string };
-  if (ins.error) {
+  const ins = await r.json() as {
+    computeBudgetInstructions?: JupIx[];
+    setupInstructions?: JupIx[];
+    swapInstruction: JupIx;
+    cleanupInstruction?: JupIx | null;
+    cleanupInstructions?: JupIx[];
+    otherInstructions?: JupIx[];
+    addressLookupTableAddresses?: string[];
+    error?: string;
+  };
+  if (ins.error || !ins.swapInstruction) {
     void bhPromise.catch(() => {});
     void refCheckPromise.catch(() => {});
-    throw new Error(ins.error);
+    throw new Error(ins.error || "Swap instruction unavailable.");
   }
 
   const payer = new PublicKey(user);
-  if (phoenix && (!phoenix.instructions.length || [...phoenix.instructions, ...[...(ins.setupInstructions || []), ins.swapInstruction, ...(ins.cleanupInstruction ? [ins.cleanupInstruction] : []), ...(ins.otherInstructions || [])].map(toIx)].some(ix => ix.keys.some(k => k.isSigner && !k.pubkey.equals(payer)))))
+  const cleanupIxs = [...(ins.cleanupInstruction ? [ins.cleanupInstruction] : []), ...(ins.cleanupInstructions || [])];
+  const externalIxs = [...(ins.setupInstructions || []), ins.swapInstruction, ...cleanupIxs, ...(ins.otherInstructions || [])].map(toIx);
+  // Strict non-custodial invariant: no external router instruction may ever require any signer other than the user's wallet.
+  if (externalIxs.some((ix) => ix.keys.some((k) => k.isSigner && !k.pubkey.equals(payer)))) {
+    throw new Error("Unexpected signer in swap route.");
+  }
+  if (phoenix && (!phoenix.instructions.length || phoenix.instructions.some((ix) => ix.keys.some((k) => k.isSigner && !k.pubkey.equals(payer)))))
     throw new Error("Unexpected signer in the swap deposit.");
 
   if (referrer && !(await refCheckPromise)) { referrer = null; refLamports = 0; }
-  const treasuryKey = (hasSolFee || hasUsdcFee) ? new PublicKey(fee!.treasury) : null;
+  const treasuryKey = (hasSolFee || isStableFee) ? new PublicKey(fee!.treasury) : null;
   const feeIxs = (split: boolean): TransactionInstruction[] => {
-    if (hasUsdcFee) {
-      return [splTransferIx(splAta(user, USDC_MINT), splAta(fee!.treasury, USDC_MINT), payer, BigInt(fee!.atoms!))];
+    if (isStableFee) {
+      return [splTransferIx(splAta(user, stableFeeMint), splAta(fee!.treasury, stableFeeMint), payer, BigInt(fee!.atoms!), stableFeeMint)];
     }
     if (!hasSolFee) return [];
     return split && referrer
@@ -344,11 +443,11 @@ export async function buildSwap(q: Quote, user: string, priority: "normal" | "fa
   };
   const tipIx = SystemProgram.transfer({ fromPubkey: payer, toPubkey: new PublicKey(pickTip()), lamports: priority === "turbo" ? TIP_DUAL : TIP_SWQOS });
   const assemble = (split: boolean, tip: boolean): TransactionInstruction[] => [
-    ...(phoenix ? [ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 200_000 })] : ins.computeBudgetInstructions.map(toIx)),
+    ...(phoenix ? [ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 200_000 })] : (ins.computeBudgetInstructions || []).map(toIx)),
     ...(fee?.side === "buy" ? feeIxs(split) : []),
-    ...ins.setupInstructions.map(toIx),
+    ...(ins.setupInstructions || []).map(toIx),
     toIx(ins.swapInstruction),
-    ...(ins.cleanupInstruction ? [toIx(ins.cleanupInstruction)] : []),
+    ...cleanupIxs.map(toIx),
     ...(ins.otherInstructions || []).map(toIx),
     ...(fee?.side === "sell" ? feeIxs(split) : []),
     // stake-weighted delivery (Helius Sender): 0.000005 SOL on every swap, 0.0002 SOL dual route on Turbo
@@ -389,5 +488,5 @@ export async function buildSwap(q: Quote, user: string, priority: "normal" | "fa
       throw new Error("Phoenix could not verify both steps. Refresh the quote and try again.");
     }
   }
-  return { swapTransaction: Buffer.from(bytes).toString("base64"), lastValidBlockHeight: bh.lastValidBlockHeight, feeLamports: fee?.lamports || 0, refLamports: paid, ticketConfirmation: !phoenix && reviewedSwap(ins, q, user, maxLamports) };
+  return { swapTransaction: Buffer.from(bytes).toString("base64"), lastValidBlockHeight: bh.lastValidBlockHeight, feeLamports: fee?.lamports || 0, refLamports: paid, ticketConfirmation: !phoenix && !useDFlow && reviewedSwap(ins, q, user, maxLamports) };
 }

@@ -631,3 +631,78 @@ export async function cgMarketNarratives(): Promise<CgMarketNarratives | null> {
     updatedAt: Date.now(),
   };
 }
+
+/* ---------------- 7. Universal Single-Token Lookup (never 503 when Jupiter 429s) ---------------- */
+export interface CgTokenDetail {
+  mint: string;
+  name: string;
+  symbol: string;
+  decimals: number;
+  iconUrl: string | null;
+  price: number | null;
+  mcap: number | null;
+  fdv: number | null;
+  liquidity: number | null;
+  vol24h: number;
+  vol1h: number;
+  vol5m: number;
+  change24h: number | null;
+  change1h: number | null;
+  change5m: number | null;
+  buys1h: number;
+  sells1h: number;
+  pool: string | null;
+  dex: string | null;
+  createdAt: number | null;
+}
+
+export async function cgTokenDetail(mint: string): Promise<CgTokenDetail | null> {
+  if (!MINT_RE.test(mint) || !hasCgPro()) return null;
+  const raw = await cgProJson<{
+    data?: {
+      attributes?: Record<string, unknown>;
+      relationships?: { top_pools?: { data?: Array<{ id?: string }> } };
+    };
+    included?: Array<{
+      id?: string;
+      type?: string;
+      attributes?: Record<string, unknown>;
+      relationships?: { dex?: { data?: { id?: string } } };
+    }>;
+  }>(`/onchain/networks/solana/tokens/${mint}?include=top_pools`, 20_000);
+  const attr = raw?.data?.attributes;
+  if (!attr) return null;
+  const topPoolId = raw?.data?.relationships?.top_pools?.data?.[0]?.id || "";
+  const poolObj = (raw?.included || []).find((x) => x?.type === "pool" && (x.id === topPoolId || !topPoolId)) || null;
+  const pa = poolObj?.attributes || {};
+  const vol = (pa.volume_usd || attr.volume_usd || {}) as Record<string, unknown>;
+  const chg = (pa.price_change_percentage || {}) as Record<string, unknown>;
+  const tx = (pa.transactions || {}) as Record<string, { buys?: number; sells?: number }>;
+  const h1 = tx.h1 || {};
+  const createdMs = typeof pa.pool_created_at === "string" ? Date.parse(pa.pool_created_at) : NaN;
+  const dexRaw = poolObj?.relationships?.dex?.data?.id || "";
+  const poolAddr = typeof pa.address === "string" ? pa.address : topPoolId.includes("_") ? topPoolId.split("_", 2)[1] : null;
+  const img = typeof attr.image_url === "string" && attr.image_url.startsWith("http") ? attr.image_url : null;
+  return {
+    mint,
+    name: String(attr.name || attr.symbol || mint.slice(0, 6)).slice(0, 64),
+    symbol: String(attr.symbol || mint.slice(0, 6)).slice(0, 24),
+    decimals: Math.max(0, Math.min(12, Math.round(num(attr.decimals) ?? 6))),
+    iconUrl: img,
+    price: num(attr.price_usd) ?? num(pa.base_token_price_usd),
+    mcap: num(attr.market_cap_usd) ?? num(pa.market_cap_usd) ?? num(attr.fdv_usd) ?? num(pa.fdv_usd),
+    fdv: num(attr.fdv_usd) ?? num(pa.fdv_usd),
+    liquidity: num(attr.total_reserve_in_usd) ?? num(pa.reserve_in_usd),
+    vol24h: num(vol.h24) ?? 0,
+    vol1h: num(vol.h1) ?? 0,
+    vol5m: num(vol.m5) ?? 0,
+    change24h: num(chg.h24),
+    change1h: num(chg.h1),
+    change5m: num(chg.m5),
+    buys1h: Math.max(0, Math.round(num(h1.buys) ?? 0)),
+    sells1h: Math.max(0, Math.round(num(h1.sells) ?? 0)),
+    pool: poolAddr,
+    dex: dexRaw ? dexRaw.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) : null,
+    createdAt: Number.isFinite(createdMs) ? createdMs : null,
+  };
+}

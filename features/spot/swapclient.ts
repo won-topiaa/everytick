@@ -12,7 +12,9 @@ export type Quote = {
   slippageBps: number;
   routePlan: RouteLeg[];
   platformFee?: { amount: string; feeBps: number } | null;
-  fee?: { bps: number; lamports: number; side: "buy" | "sell"; mint?: "SOL" | "USDC"; atoms?: number } | null;
+  fee?: { bps: number; lamports: number; side: "buy" | "sell"; mint?: "SOL" | "USDC" | "USDT" | "USDG"; atoms?: number } | null;
+  aggregator?: "dflow" | "jupiter";
+  meta?: { winner: "dflow" | "jupiter"; venues: string[]; jupiterOut: string | null; dflowOut: string | null; savedBps: number; quotedMs: number };
   auto?: { bps: number; volBps: number | null } | null;
 };
 
