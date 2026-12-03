@@ -3,7 +3,7 @@ import path from "path";
 import { PublicKey } from "@solana/web3.js";
 import { parseMetaplexMeta, parseMintMeta } from "@/features/spot/model/mintmeta";
 import { icon, mintIconCached, saveMintIconCache } from "@/features/spot/server/icons";
-import { iconAltFor, iconUrlFor, rememberIcon, wantIcon } from "@/features/spot/server/tokens";
+import { iconAltFor, iconUrlFor, rememberIcon, tokenKnown, wantIcon } from "@/features/spot/server/tokens";
 import { knownTokenMeta } from "@/lib/known-tokens";
 import { rpc } from "@/lib/server/rpc";
 import { allow, clientIp } from "@/lib/server/ratelimit";
@@ -13,6 +13,22 @@ export const dynamic = "force-dynamic";
 const MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const METAPLEX_PROGRAM = new PublicKey("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s");
 const discoveryInflight = new Map<string, Promise<Buffer | null>>();
+const discoveryNegative = new Map<string, number>();
+const DISCOVERY_NEG_TTL_MS = 15 * 60_000;
+const MONOGRAM_ACCENTS = ["#38bdf8", "#34d399", "#a78bfa", "#f59e0b", "#fb7185", "#2dd4bf", "#60a5fa", "#c084fc"];
+
+const XML_ESC: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "\u0027": "&#39;" };
+function escapeXml(s: string): string {
+  return s.replace(/[&<>"\u0027]/g, (ch) => XML_ESC[ch] || ch);
+}
+
+function fallbackMonogramSvg(mint: string, symbol?: string | null): string {
+  const clean = (symbol || "").replace(/[^A-Za-z0-9$]/g, "").slice(0, 2).toUpperCase() || mint.slice(0, 2).toUpperCase();
+  let h = 0;
+  for (let i = 0; i < mint.length; i++) h = ((h << 5) - h + mint.charCodeAt(i)) | 0;
+  const accent = MONOGRAM_ACCENTS[Math.abs(h) % MONOGRAM_ACCENTS.length];
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#121622"/><rect x="1.5" y="1.5" width="61" height="61" rx="12.5" fill="none" stroke="${accent}" stroke-opacity="0.34" stroke-width="2"/><text x="32" y="39" text-anchor="middle" fill="#e2e8f0" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="22" font-weight="700" letter-spacing="0.5">${escapeXml(clean)}</text></svg>`;
+}
 
 function metaplexPda(mint: string): string | null {
   try {
@@ -27,6 +43,8 @@ function metaplexPda(mint: string): string | null {
 }
 
 async function discoverMintIcon(mint: string): Promise<Buffer | null> {
+  const negAt = discoveryNegative.get(mint);
+  if (negAt && Date.now() - negAt < DISCOVERY_NEG_TTL_MS) return null;
   const running = discoveryInflight.get(mint);
   if (running) return running;
   if (discoveryInflight.size >= 160) return null;
@@ -60,6 +78,11 @@ async function discoverMintIcon(mint: string): Promise<Buffer | null> {
           return chainBuf;
         }
       }
+      if (discoveryNegative.size >= 4000) {
+        const oldest = discoveryNegative.keys().next().value;
+        if (oldest) discoveryNegative.delete(oldest);
+      }
+      discoveryNegative.set(mint, Date.now());
       return null;
     } finally {
       discoveryInflight.delete(mint);
@@ -116,5 +139,13 @@ export async function GET(req: Request, ctx: { params: Promise<{ mint: string }>
   }
 
   wantIcon(mint);
-  return new Response(null, { status: 404, headers: { "cache-control": "private, no-store" } });
+  const label = known?.symbol || tokenKnown(mint)?.symbol || null;
+  return new Response(fallbackMonogramSvg(mint, label), {
+    status: 200,
+    headers: {
+      "content-type": "image/svg+xml; charset=utf-8",
+      "cache-control": "public, max-age=900",
+      "x-icon-fallback": "1",
+    },
+  });
 }

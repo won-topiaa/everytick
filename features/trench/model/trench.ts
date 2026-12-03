@@ -340,7 +340,7 @@ export function normalizeStockToken(raw: unknown, xstockMap?: Record<string, unk
     mint,
     symbol: String(c.symbol || c.ticker || ""),
     name: String(c.company || c.name || c.symbol || ""),
-    icon: strOrNull(c.icon) ?? (mint ? `/api/tokens/icon/${mint}` : null),
+    icon: (() => { const rawIcon = strOrNull(c.icon); return rawIcon && rawIcon.startsWith("/") ? rawIcon : mint ? `/api/tokens/icon/${mint}` : rawIcon; })(),
     decimals: numOrNull(c.decimals) ?? numOrNull(xs.decimals) ?? 8,
     assetClass: "stock",
     sector: strOrNull(c.sector) ?? "Equities",
@@ -387,7 +387,7 @@ export function normalizePreIpoToken(raw: unknown): TrenchAsset {
     mint,
     symbol: String(p.symbol || ""),
     name: String(p.company || p.symbol || ""),
-    icon: strOrNull(p.icon) ?? (mint ? `/api/tokens/icon/${mint}` : null),
+    icon: (() => { const rawIcon = strOrNull(p.icon); return rawIcon && rawIcon.startsWith("/") ? rawIcon : mint ? `/api/tokens/icon/${mint}` : rawIcon; })(),
     // PreStocks Token-2022 equities use 9 decimals on Solana mainnet
     decimals: numOrNull(p.decimals) ?? 9,
     assetClass: "preipo",

@@ -215,6 +215,8 @@ export async function quote(inputMint: string, outputMint: string, amount: strin
     j.otherAmountThreshold = ((BigInt(j.outAmount) * BigInt(10_000 - a.bps)) / 10_000n).toString();
     j.auto = a;
   }
+  // Speculatively pre-warm blockhash in RAM while the trader reads the quote / clicks Buy.
+  void recentBlockhashCached().catch(() => {});
   return j;
 }
 
@@ -262,7 +264,7 @@ let bhCache: { at: number; val: { blockhash: string; lastValidBlockHeight: numbe
 let bhInflight: Promise<{ blockhash: string; lastValidBlockHeight: number }> | null = null;
 async function recentBlockhashCached(): Promise<{ blockhash: string; lastValidBlockHeight: number }> {
   const now = Date.now();
-  if (bhCache && now - bhCache.at < 1500) return bhCache.val;
+  if (bhCache && now - bhCache.at < 2500) return bhCache.val;
   if (bhInflight) return bhInflight;
   bhInflight = rpc<{ value: { blockhash: string; lastValidBlockHeight: number } }>("getLatestBlockhash", [{ commitment: "confirmed" }], 6000)
     .then((r) => {
@@ -297,28 +299,39 @@ export async function buildSwap(q: Quote, user: string, priority: "normal" | "fa
   const maxLamports = priority === "turbo" ? 5_000_000 : priority === "fast" ? 1_500_000 : 400_000;
   const { fee, requested, auto, ...quoteResponse } = q;
   void requested; void auto;
+  const hasSolFee = !!(fee && fee.lamports > 0 && fee.treasury && fee.mint !== "USDC");
+  const hasUsdcFee = !!(fee && fee.mint === "USDC" && fee.atoms && fee.atoms > 0 && fee.treasury);
+  let referrer: string | null = null, refLamports = 0;
+  if (hasSolFee && REF_SHARE_BPS > 0) {
+    try { referrer = referrerFor(user, refCode.replace(/[^a-z0-9]/gi, "").slice(0, 16)); } catch { referrer = null; }
+    refLamports = referrer ? Math.floor((fee!.lamports * REF_SHARE_BPS) / 10_000) : 0;
+  }
+  // Run blockhash refresh and referrer rent check in parallel with Jupiter /swap-instructions.
+  const bhPromise = recentBlockhashCached();
+  const refCheckPromise = referrer && refLamports > 0 ? canReceive(referrer, refLamports) : Promise.resolve(false);
+
   const body = {
     quoteResponse, userPublicKey: user, wrapAndUnwrapSol: true, dynamicComputeUnitLimit: true,
     prioritizationFeeLamports: { priorityLevelWithMaxLamports: { maxLamports, priorityLevel: priority === "turbo" ? "veryHigh" : priority === "fast" ? "high" : "medium" } },
   };
   const r = await router("/swap-instructions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, 10000);
-  if (!r.ok) throw new Error("swap " + r.status + " " + (await r.text()).slice(0, 160));
+  if (!r.ok) {
+    void bhPromise.catch(() => {});
+    void refCheckPromise.catch(() => {});
+    throw new Error("swap " + r.status + " " + (await r.text()).slice(0, 160));
+  }
   const ins = await r.json() as { computeBudgetInstructions: JupIx[]; setupInstructions: JupIx[]; swapInstruction: JupIx; cleanupInstruction?: JupIx | null; otherInstructions?: JupIx[]; addressLookupTableAddresses: string[]; error?: string };
-  if (ins.error) throw new Error(ins.error);
+  if (ins.error) {
+    void bhPromise.catch(() => {});
+    void refCheckPromise.catch(() => {});
+    throw new Error(ins.error);
+  }
 
   const payer = new PublicKey(user);
   if (phoenix && (!phoenix.instructions.length || [...phoenix.instructions, ...[...(ins.setupInstructions || []), ins.swapInstruction, ...(ins.cleanupInstruction ? [ins.cleanupInstruction] : []), ...(ins.otherInstructions || [])].map(toIx)].some(ix => ix.keys.some(k => k.isSigner && !k.pubkey.equals(payer)))))
     throw new Error("Unexpected signer in the swap deposit.");
 
-  const hasSolFee = !!(fee && fee.lamports > 0 && fee.treasury && fee.mint !== "USDC");
-  const hasUsdcFee = !!(fee && fee.mint === "USDC" && fee.atoms && fee.atoms > 0 && fee.treasury);
-  // referral: part of our SOL swap fee goes straight to the referrer's wallet in this transaction
-  let referrer: string | null = null, refLamports = 0;
-  if (hasSolFee && REF_SHARE_BPS > 0) {
-    try { referrer = referrerFor(user, refCode.replace(/[^a-z0-9]/gi, "").slice(0, 16)); } catch { referrer = null; }
-    refLamports = referrer ? Math.floor((fee!.lamports * REF_SHARE_BPS) / 10_000) : 0;
-    if (referrer && !(refLamports > 0 && await canReceive(referrer, refLamports))) { referrer = null; refLamports = 0; }
-  }
+  if (referrer && !(await refCheckPromise)) { referrer = null; refLamports = 0; }
   const treasuryKey = (hasSolFee || hasUsdcFee) ? new PublicKey(fee!.treasury) : null;
   const feeIxs = (split: boolean): TransactionInstruction[] => {
     if (hasUsdcFee) {
@@ -342,7 +355,7 @@ export async function buildSwap(q: Quote, user: string, priority: "normal" | "fa
     ...(tip ? [tipIx] : []), ...(phoenix?.instructions || []),
   ];
   const tableAddrs = [...new Set([...(ins.addressLookupTableAddresses || []), ...(phoenix ? [phoenix.table] : [])])];
-  let [alts, bh] = await Promise.all([lookupTables(tableAddrs), recentBlockhashCached()]);
+  let [alts, bh] = await Promise.all([lookupTables(tableAddrs), bhPromise]);
   const packWithAlts = (tables: AddressLookupTableAccount[]) => {
     const compile = (ixs: TransactionInstruction[]) =>
       new VersionedTransaction(new TransactionMessage({ payerKey: payer, recentBlockhash: bh.blockhash, instructions: ixs }).compileToV0Message(tables));
