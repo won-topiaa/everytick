@@ -7,7 +7,7 @@ const CTX: CompileContext = {
     { symbol: "SOL", mark: 72.14, changePct: 2.3, funding: 0.00012, maxLeverage: 25 },
     { symbol: "BTC", mark: 92400, changePct: -1.1, funding: 0.0001, maxLeverage: 25 },
     { symbol: "ETH", mark: 2650, changePct: -1.2, funding: 0.00009, maxLeverage: 25 },
-    { symbol: "OIL", mark: 87.45, changePct: 4.3, funding: 0.00008, maxLeverage: 10 },
+    { symbol: "WTIOIL", mark: 87.45, changePct: 4.3, funding: 0.00008, maxLeverage: 10 },
     { symbol: "NVDA", mark: 142.5, changePct: 1.8, funding: 0.0001, maxLeverage: 10 },
     { symbol: "TSLA", mark: 345.0, changePct: 3.1, funding: 0.00009, maxLeverage: 10 },
     { symbol: "QQQ", mark: 663.49, changePct: 0.3, funding: 0.00005, maxLeverage: 10 },

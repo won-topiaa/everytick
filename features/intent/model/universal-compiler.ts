@@ -216,6 +216,13 @@ export const ASSET_LOGOS: Record<string, string> = {
   XAU: "/logos/gold.svg",
   SILVER: "/logos/silver.svg",
   OIL: "/logos/oil.svg",
+  WTIOIL: "/logos/oil.svg",
+  COPPER: "/logos/copper.svg",
+  SPCX: "/logos/spacex.svg",
+  ANT: "/logos/anthropic.svg",
+  SKHY: "/logos/skhy.svg",
+  USDJPY: "/logos/usdjpy.svg",
+  GBPUSD: "/logos/gbpusd.svg",
   EURUSD: "/logos/eurusd.svg",
   SPACEX: "/logos/spacex.svg",
   ANTHROPIC: "/logos/anthropic.svg",
@@ -247,7 +254,17 @@ const ALIAS_RULES: [RegExp, string][] = [
   [/\bbsol\b|블레이즈/i, "BSOL"],
   [/\bxsol\b/i, "XSOL"],
   [/\behyusd\b|\bhyusd\b|하일로/i, "HYUSD"],
-  [/\boil\b|\bwti\b|\bcrude\b|원유|유가|기름|해운|선박|브렌트/i, "OIL"],
+  [/\bwtioil\b|\boil\b|\bwti\b|\bcrude\b|원유|유가|기름|해운|선박|브렌트/i, "WTIOIL"],
+  [/\bcopper\b|구리/i, "COPPER"],
+  [/\bskhy\b|하이닉스|sk하이닉스/i, "SKHY"],
+  [/\busdjpy\b|엔화|달러엔/i, "USDJPY"],
+  [/\bgbpusd\b|파운드/i, "GBPUSD"],
+  [/\btlt\b|미국채|국채/i, "TLT"],
+  [/\bcrcl\b|서클/i, "CRCL"],
+  [/\bsoxl\b|반도체\s*3배/i, "SOXL"],
+  [/\bsemi4\b|반도체\s*지수/i, "SEMI4"],
+  [/\bai5\b|ai\s*지수/i, "AI5"],
+  [/\bmag5\b|빅테크\s*지수/i, "MAG5"],
   [/\bgold\b|\bxau\b|골드|황금|(?:^|[\s,(])금(?=$|[\s,.)]|을|를|으로|이|가|은|는|에|롱|숏|\d)/i, "GOLD"],
   [/\bsilver\b|\bxag\b|실버|(?:^|[\s,(])은(?=$|[\s,.)]|을|를|으로|이|가|은|는|에|롱|숏|\d)/i, "SILVER"],
   [/\beurusd\b|\beur\b|유로|환율|외환|\bfx\b/i, "EURUSD"],
@@ -263,8 +280,8 @@ const ALIAS_RULES: [RegExp, string][] = [
   [/\bgoogl?\b|google|구글|알파벳/i, "GOOGL"],
   [/\bpltr\b|palantir|팔란티어/i, "PLTR"],
   [/\bmstr\b|microstrategy|마이크로스트래티지/i, "MSTR"],
-  [/spacex|스페이스\s*엑스|스페이스x/i, "SPACEX"],
-  [/anthropic|앤트로픽|클로드/i, "ANTHROPIC"],
+  [/\bspcx\b|spacex|스페이스\s*엑스|스페이스x/i, "SPCX"],
+  [/\bant\b|anthropic|앤트로픽|클로드/i, "ANT"],
   [/\bbtc\b|bitcoin|비트코인|비티씨|비트/i, "BTC"],
   [/\beth\b|ethereum|이더리움|이더/i, "ETH"],
   [/\bsol\b|solana|솔라나|(?:^|[\s,(])솔(?=$|[\s,.)]|을|를|로|이|가|은|는|에|롱|숏|\d)/i, "SOL"],
@@ -566,7 +583,7 @@ function compileSingleClause(
       no: 0.05,
     };
     const cond = probCond || { operator: "gte" as const, thresholdProb: Math.min(0.95, Math.max(0.55, Number((ev.yes + 0.03).toFixed(2)))) };
-    const targetSym = asset?.symbol || (/유가|원유|이란|전쟁|oil/i.test(text) ? "OIL" : /나스닥|qqq/i.test(text) ? "QQQ" : "BTC");
+    const targetSym = asset?.symbol || (/유가|원유|이란|전쟁|oil/i.test(text) ? "WTIOIL" : /나스닥|qqq/i.test(text) ? "QQQ" : "BTC");
     const targetMkt = findMarket(ctx.markets, targetSym) || btcMkt;
     const side: "long" | "short" = RE_SHORT.test(text) || RE_HEDGE.test(text) ? "short" : "long";
     const usdAmt = amt?.amount || 300;
@@ -970,7 +987,7 @@ function compileSingleClause(
 
   // 10. RWA / Commodity / FX / Equity Delta-Neutral Hedge
   if (RE_HEDGE.test(text)) {
-    const sym = asset?.symbol || "OIL";
+    const sym = asset?.symbol || "WTIOIL";
     const mkt = findMarket(ctx.markets, sym) || findMarket(ctx.markets, "SOL") || solMkt;
     const usdAmt = amt?.amount || 500;
     const fundAnn = mkt.funding != null ? `${(Math.abs(mkt.funding) * 24 * 365 * 100).toFixed(1)}% Carry` : "Delta ≈ 0";
