@@ -1,0 +1,94 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  compactUsd,
+  filterExploreAssets,
+  formatSpotPrice,
+  mcTierClass,
+  normalizePreIpoToken,
+  normalizePulseToken,
+  normalizeStockToken,
+  shortCa,
+} from "./trench.ts";
+
+test("trench formatters match Click & GMGN specs (zero-compressed price, MC color tiers, CA)", () => {
+  assert.equal(shortCa("5mjPoDdLsfVyQV5hmRm8sWaNNeviEhVU9y9DJfPMpump"), "5mjP..ump");
+  assert.equal(compactUsd(15_699_342), "$15.70M");
+  assert.equal(compactUsd(23_380), "$23.38K");
+  assert.equal(mcTierClass(15_000), "mc-lo");
+  assert.equal(mcTierClass(88_590), "mc-mid");
+  assert.equal(mcTierClass(2_500_000), "mc-hi");
+  assert.equal(formatSpotPrice(151.368), "$151.37");
+  assert.equal(formatSpotPrice(0.0000834), "$0.0₄834");
+});
+
+test("normalizers map real pulse memecoins, xStocks, and Pre-IPO tokens without synthetic fields", () => {
+  const meme = normalizePulseToken(
+    {
+      mint: "MintMeme111pump",
+      symbol: "Suki",
+      name: "Sukicoin",
+      launchpad: "pump.fun",
+      price: 0.000057,
+      mcap: 5730,
+      vol1h: 1530,
+      buys1h: 18,
+      sells1h: 10,
+      holders: 28,
+      top10_pct: 18.2,
+      dev_pct: 2.1,
+      mintRenounced: true,
+      freezeRenounced: true,
+    },
+    "new",
+  );
+  assert.equal(meme.assetClass, "meme");
+  assert.equal(meme.stage, "new");
+  assert.equal(meme.top10Pct, 18.2);
+  assert.equal(meme.devPct, 2.1);
+
+  const stock = normalizeStockToken(
+    {
+      mint: "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
+      symbol: "NVDAx",
+      ticker: "NVDA",
+      company: "NVIDIA",
+      issuer: "xStocks",
+      sector: "AI & Semis",
+      price: 151.36,
+      change24h: -0.012,
+      liquidity: 2_966_201,
+      volume24h: 14_086_535,
+    },
+    { NVDA: { holders: 234846, mcap: 80_093_955, vol1h: 490_910, buys1h: 1567, sells1h: 1940 } },
+  );
+  assert.equal(stock.assetClass, "stock");
+  assert.equal(stock.holders, 234846);
+  assert.equal(Math.round(stock.change24h! * 10) / 10, -1.2);
+
+  const pre = normalizePreIpoToken({
+    mint: "PreweJYECqtQwBtpxHL171nL2K6umo692gTm7Q3rpgF",
+    symbol: "OPENAI",
+    company: "OpenAI",
+    price: 884.24,
+    change24h: 1.22,
+    liquidity: 832_166,
+    volume24h: 355_690,
+    mcap: 1_818_807,
+    holders: 86477,
+  });
+  assert.equal(pre.assetClass, "preipo");
+  assert.equal(pre.sector, "Pre-IPO");
+
+  const aiList = filterExploreAssets({
+    memes: [meme],
+    stocks: [stock],
+    preipo: [pre],
+    category: "ai",
+    subFilter: "volume",
+    watchlist: new Set(),
+    query: "",
+  });
+  assert.equal(aiList.length, 2);
+  assert.equal(aiList[0].symbol, "NVDAx");
+});
