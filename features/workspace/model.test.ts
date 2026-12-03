@@ -101,6 +101,21 @@ test("Home and Portfolio upgrade unedited factory layouts into full-width CEX de
   home.widgets[0].w = 8;
   assert.equal(decodeShare(btoa(JSON.stringify(home)))?.widgets.length, 7);
 
+  const oldTokenHome = {
+    ...board([
+      { kind: "tokens", x: 0, y: 0, w: 16, h: 24, props: { column: "all" } },
+      { kind: "stocks", x: 16, y: 0, w: 8, h: 14 },
+      { kind: "releases", x: 16, y: 14, w: 8, h: 10 },
+    ]),
+    template: "os-home",
+  };
+  const hTokenUp = decodeShare(btoa(JSON.stringify(oldTokenHome)));
+  assert.deepEqual(hTokenUp?.widgets.map(({ kind, x, y, w, h }) => [kind, x, y, w, h]), [
+    ["markets", 0, 0, 24, 24],
+    ["funding", 0, 24, 12, 10],
+    ["releases", 12, 24, 12, 10],
+  ]);
+
   const pf = {
     ...board([
       { kind: "summary", x: 0, y: 0, w: 11, h: 14 },

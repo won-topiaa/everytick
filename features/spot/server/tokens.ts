@@ -688,16 +688,17 @@ function collectPulse() {
 
 let pulseSnapshot: ReturnType<typeof collectPulse> | undefined;
 let refreshingPulse = false;
-export function pulse(pad: string | null = null, risk: RiskPass = "all") {
+export function pulse(pad: string | null = null, risk: RiskPass = "all", limit = 40) {
   if (!pulseSnapshot) pulseSnapshot = collectPulse();
-  else if (Date.now() - pulseSnapshot.info.time > 1000 && !refreshingPulse) {
+  else if (Date.now() - pulseSnapshot.info.time > 450 && !refreshingPulse) {
     refreshingPulse = true;
     setImmediate(() => { try { pulseSnapshot = collectPulse(); } finally { refreshingPulse = false; } });
   }
   const { info, groups, all, sorted, boards } = pulseSnapshot;
   const filter = canonicalPad(pad);
   const originKey = filter ?? "";
-  const key = JSON.stringify([filter, risk]);
+  const lim = Math.max(1, Math.min(120, Math.round(limit) || 40));
+  const key = JSON.stringify([filter, risk, lim]);
   let rows = boards.get(key);
   if (!rows) {
     let candidates = filter ? groups.get(filter) : all;
@@ -714,7 +715,7 @@ export function pulse(pad: string | null = null, risk: RiskPass = "all") {
         sortStages(candidates);
         sorted.add(originKey);
       }
-      rows = readStages(candidates, risk);
+      rows = readStages(candidates, risk, lim);
       boards.set(key, rows);
       for (const t of [...rows.fresh, ...rows.stretch, ...rows.migrated]) prefetchIcon(reg.get(t.mint)?.raw.icon);
     } else rows = stageLists<Token>();

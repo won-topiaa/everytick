@@ -156,6 +156,22 @@ function currentLayout(ws: Workspace): Workspace {
       };
     }
   }
+  // Upgrade the previous 3-widget Home layout (tokens + stocks + releases) in existing user localStorage into Node Data-Lake Explore Home.
+  if (ws.template === "os-home" && widgets.length <= 3 && !widgets.some((w) => w.kind === "markets")) {
+    const tokens = widgets.find((w) => w.kind === "tokens");
+    const stocks = widgets.find((w) => w.kind === "stocks");
+    const releases = widgets.find((w) => w.kind === "releases");
+    if (tokens) {
+      return {
+        ...ws,
+        widgets: [
+          { id: tokens.id, kind: "markets", x: 0, y: 0, w: 24, h: 24, link: null },
+          { id: stocks?.id || uid(), kind: "funding", x: 0, y: 24, w: 12, h: 10, link: null },
+          { id: releases?.id || uid(), kind: "releases", x: 12, y: 24, w: 12, h: 10, link: null },
+        ],
+      };
+    }
+  }
   // Upgrade only the original, unedited cramped Portfolio layout (summary w:11) into full-width w:24 CEX Portfolio.
   if (ws.template === "os-portfolio" && widgets.length === 5) {
     const summary = widgets.find(w => w.kind === "summary" && w.x === 0 && w.y === 0 && w.w === 11 && w.h === 14);

@@ -2,6 +2,7 @@ import type { CollateralAsset } from "../server/collateral-assets";
 import {
   ORDER_SOL_KEEP,
   USDC_MINT,
+  USDG_MINT,
   isSolCollateral,
   isUsdcCollateral,
   walletCollateral,
@@ -179,7 +180,10 @@ export function resolveUnifiedCollateral(opts: {
     let marketUsd = 0;
     if (isUsdcCollateral(asset)) {
       const usdcRow = enrichedWallet?.rows.find((r) => r.mint === USDC_MINT);
-      rawUnits = Math.max(0, enrichedWallet?.phoenixUsdc ?? 0, usdcRow?.amount ?? 0);
+      const usdgRow = enrichedWallet?.rows.find((r) => r.mint === USDG_MINT);
+      const usdcBal = Math.max(0, enrichedWallet?.phoenixUsdc ?? 0, usdcRow?.amount ?? 0);
+      const usdgBal = Math.max(0, usdgRow?.amount ?? 0);
+      rawUnits = usdcBal + usdgBal;
       marketUsd = rawUnits;
     } else if (isSolCollateral(asset)) {
       rawUnits = Math.max(0, (enrichedWallet?.sol ?? 0) - ORDER_SOL_KEEP);

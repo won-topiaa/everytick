@@ -4,6 +4,7 @@ import type { CollateralAsset } from "../server/collateral-assets";
 export const ORDER_SOL_KEEP = 0.002;
 export const SOL_MINT = "So11111111111111111111111111111111111111112";
 export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+export const USDG_MINT = "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH";
 
 export interface FundingWallet {
   owner: string; phoenixUsdc: number; sol: number; solUsd: number | null;
