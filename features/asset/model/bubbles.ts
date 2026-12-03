@@ -8,7 +8,7 @@
 export interface BNode { address: string; share: number; kind: string; label: string | null; funder: string | null; cluster: number }
 export interface BLink { a: string; b: string; kind: "funder" | "token" | "sol" }
 export interface BCluster { id: number; size: number; share: number; funder: string | null; members: string[] }
-export interface BubbleMap { mint: string; nodes: BNode[]; links: BLink[]; clusters: BCluster[]; at: number; read: number; summary: string }
+export interface BubbleMap { mint: string; nodes: BNode[]; links: BLink[]; clusters: BCluster[]; at: number; read: number; summary: string; enriching?: boolean }
 
 /** Holders joined by shared funders and direct transfers; pools, exchanges and locks never join a cluster. */
 export function cluster(nodes: Omit<BNode, "cluster">[], given: BLink[]): { nodes: BNode[]; links: BLink[]; clusters: BCluster[] } {
