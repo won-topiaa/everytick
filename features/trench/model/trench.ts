@@ -226,8 +226,10 @@ export function normalizePulseToken(t: any, fallbackStage: "new" | "stretch" | "
 export function normalizeStockToken(c: any, xstockMap?: Record<string, any>): TrenchAsset {
   const ticker = String(c.ticker || c.symbol || "").replace(/x$/i, "");
   const xs = xstockMap?.[ticker] || xstockMap?.[String(c.symbol || "")];
-  const price = typeof c.price === "number" && c.price > 0 ? c.price : typeof xs?.price === "number" ? xs.price : null;
-  const rawCh24 = typeof c.change24h === "number" ? (Math.abs(c.change24h) < 1.5 ? c.change24h * 100 : c.change24h) : null;
+  const refPx = typeof c.dayReference?.price === "number" && c.dayReference.price > 0 ? c.dayReference.price : null;
+  const refCh = typeof c.dayReference?.change === "number" ? (Math.abs(c.dayReference.change) < 1.5 ? c.dayReference.change * 100 : c.dayReference.change) : null;
+  const price = typeof c.price === "number" && c.price > 0 ? c.price : typeof xs?.price === "number" && xs.price > 0 ? xs.price : refPx;
+  const rawCh24 = typeof c.change24h === "number" ? (Math.abs(c.change24h) < 1.5 ? c.change24h * 100 : c.change24h) : refCh;
   const ch24 = typeof xs?.change24h === "number" ? xs.change24h : rawCh24;
   const ch1 = typeof xs?.change1h === "number" ? xs.change1h : null;
   const ch5 = typeof xs?.change5m === "number" ? xs.change5m : null;
@@ -270,7 +272,7 @@ export function normalizeStockToken(c: any, xstockMap?: Record<string, any>): Tr
     curvePct: null,
     stage: "live",
     socials: {},
-    spark: realSpark(price, ch24, ch1, ch5),
+    spark: Array.isArray(c.dayReference?.spark) && c.dayReference.spark.length >= 2 ? c.dayReference.spark : realSpark(price, ch24, ch1, ch5),
   };
 }
 
