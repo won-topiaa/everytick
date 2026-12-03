@@ -6,7 +6,7 @@ import { allow, clientIp } from "@/lib/server/ratelimit";
 export const dynamic = "force-dynamic";
 const IVS = new Set([1, 15, 60, 300, 900, 3600, 14400, 86400]);
 export async function GET(req: Request, ctx: { params: Promise<{ mint: string }> }) {
-  if (!allow("tcandles:" + clientIp(req), 1, 4, 30)) return Response.json({ error: "rate limited" }, { status: 429 });
+  if (!allow("tcandles:" + clientIp(req), 1, 16, 80)) return Response.json({ error: "rate limited" }, { status: 429 });
   const { mint } = await ctx.params;
   if (!validMint(mint)) return Response.json({ error: "bad mint" }, { status: 400 });
   const params = new URL(req.url).searchParams;
@@ -33,5 +33,5 @@ export async function GET(req: Request, ctx: { params: Promise<{ mint: string }>
   return Response.json({
     revision, interval, now: Date.now(), coverFrom: r.coverFrom, complete: r.complete, loading: r.loading, live: r.live, prints: r.prints,
     cols: columns(b),
-  }, { headers: { "cache-control": r.loading ? "no-store" : "public, max-age=1" } });
+  }, { headers: { "cache-control": r.loading || !b.length ? "no-store" : "public, max-age=1, stale-while-revalidate=2" } });
 }

@@ -32,6 +32,7 @@ import { OutlierGuard, sane } from "@/features/spot/model/tapefilter";
 import { joinBars } from "@/features/charts/model/joinbars";
 import { busiestPools, MAX_TAPE_POOLS, wholeFrom } from "@/features/spot/model/tapepools";
 import { tokenPools } from "@/features/asset/server/pools";
+import { spotfeedCandles, spotfeedPrints, spotfeedToken } from "./spotfeed";
 
 export type { TapePrint };
 
@@ -594,8 +595,8 @@ export function openTape(mint: string, pools: string[] = []): Tape {
   t.poolSet = new Set(t.pools);
   tapes.set(mint, t);
   const tape = t;
-  // the pools that carry the trading are found before history is read, so history covers them too
-  t.ready = learnScale(tape).then(() => findPools(tape)).then(() => backfill(tape)).catch((e) => console.error("[tape] backfill " + String((e as Error).message)));
+  // Run scale lookup + <2ms Rust spotfeed pools + 300ms-capped pool discovery in parallel so backfill starts immediately.
+  t.ready = Promise.all([learnScale(tape), findPools(tape)]).then(() => backfill(tape)).catch((e) => console.error("[tape] backfill " + String((e as Error).message)));
   rewrite();
   return t;
 }
@@ -607,10 +608,18 @@ export function openTape(mint: string, pools: string[] = []): Tape {
  * rather than late, and they join the live filter whenever they come.
  */
 async function findPools(t: Tape) {
-  const book = await Promise.race([tokenPools(t.mint).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), 2500))]);
-  if (!book) return;
-  const more = busiestPools(t.pools, book.pools, t.mint);
-  if (more.length) { t.pools = [...t.pools, ...more]; t.poolSet = new Set(t.pools); rewrite(); }
+  const sf = await spotfeedToken(t.mint);
+  if (sf?.pools?.length) {
+    const sfMore = sf.pools.filter((p) => p && p !== t.mint && MINT_RE.test(p) && !t.poolSet.has(p)).slice(0, Math.max(0, MAX_TAPE_POOLS - t.pools.length));
+    if (sfMore.length) { t.pools = [...t.pools, ...sfMore]; t.poolSet = new Set(t.pools); rewrite(); }
+  }
+  const bookP = tokenPools(t.mint).catch(() => null);
+  bookP.then((book) => {
+    if (!book || tapes.get(t.mint) !== t) return;
+    const more = busiestPools(t.pools, book.pools, t.mint);
+    if (more.length) { t.pools = [...t.pools, ...more]; t.poolSet = new Set(t.pools); rewrite(); }
+  }).catch(() => undefined);
+  await Promise.race([bookP, new Promise<null>((r) => setTimeout(() => r(null), sf?.pools?.length ? 80 : 350))]);
 }
 
 function evict(force = false) {
@@ -775,31 +784,77 @@ async function outsideBars(mint: string, interval: number, needFrom: number, hin
  * born (ms): when the token was created, if we know. A token minutes old has its whole history on our node and
  * nothing else needs asking; one older than the node's ledger never does.
  */
+function mergeTapePrints(nodePrints: TapePrint[], sfPrints: TapePrint[] | null): TapePrint[] {
+  if (!sfPrints?.length) return nodePrints.slice(-120);
+  if (!nodePrints.length) return sfPrints.slice(-120);
+  const seen = new Set<string>();
+  const out: TapePrint[] = [];
+  for (const p of [...sfPrints, ...nodePrints]) {
+    if (!p?.id || seen.has(p.id)) continue;
+    seen.add(p.id);
+    out.push(p);
+  }
+  out.sort((a, b) => a.time - b.time);
+  return out.slice(-120);
+}
+
 export async function tokenCandles(mint: string, interval: number, pools: string[] = [], born: number | null = null) {
   const t = openTape(mint, pools);
   const started = Date.now();
-  const BUDGET = 1100;
+  const BUDGET = 450;
   const age = born ? started - born : Infinity;
   const young = age < 30 * 60_000;
+  const isScaled = Boolean(t.scale && t.scale !== NO_SCALE);
   const whole = () => t.complete && age < RETAIN_MS;
   const from = () => (whole() ? 0 : t.coverFrom || t.prints[0]?.time || t.opened);
   const hint = pools[0] || null;   // the graduation pool when there is one, else the launch pool
-  // older tokens: start the outside history now, beside our own load, instead of after it
+
+  // Fire <2ms local Rust Yellowstone spotfeed alongside Jupiter/outside history and RPC backfill.
+  const sfCandlesP = !isScaled ? spotfeedCandles(mint, interval, 1000) : Promise.resolve(null);
+  const sfPrintsP = !isScaled ? spotfeedPrints(mint, 120) : Promise.resolve(null);
   let hist: Promise<{ bars: Bar[]; later: boolean }> | null = !young && !whole() ? outsideBars(mint, interval, t.loaded ? from() : Date.now(), hint) : null;
-  // whichever comes first: our own ticks, or an outside series worth drawing while they load
-  const early = hist ? hist.then((r) => (r.bars.length ? r : new Promise<never>(() => undefined))) : new Promise<never>(() => undefined);
-  await Promise.race([wait(t.ready, BUDGET), early]);
+  const earlyHist = hist ? hist.then((r) => (r.bars.length ? r : new Promise<never>(() => undefined))) : new Promise<never>(() => undefined);
+  const earlySf = sfCandlesP.then((r) => (r?.bars.length ? r : new Promise<never>(() => undefined)));
+
+  // Wait up to BUDGET (450ms), returning immediately once either outside history or node backfill lands;
+  // if only fast Rust spotfeed landed, give Jupiter ~160ms to attach deep historical bars without stalling the UI.
+  await Promise.race([wait(t.ready, BUDGET), earlyHist, earlySf.then(() => wait(Promise.race([t.ready, earlyHist]), 160))]);
   if (!hist && t.loaded && !whole()) hist = outsideBars(mint, interval, from(), hint);
+
+  const [sfRes, sfPrints] = await Promise.all([
+    wait(sfCandlesP, 40).then((r) => (r.done ? r.value : null)),
+    wait(sfPrintsP, 40).then((r) => (r.done ? r.value : null)),
+  ]);
+
   let old: Bar[] = [], histPending = false;
   if (hist && !whole()) {
-    const r = await wait(hist, Math.max(50, BUDGET - (Date.now() - started)));
+    const r = await wait(hist, Math.max(40, BUDGET - (Date.now() - started)));
     if (r.done) { old = r.value.bars; histPending = r.value.later; } else histPending = true;
   }
-  // see features/charts/model/joinbars.ts for how the two series meet
-  const cover = from();
+
+  const mergedPrints = mergeTapePrints(t.prints, sfPrints);
+  const ownFromTape = foldPrints(t.prints, interval, 0);
+  const sfBars = sfRes?.bars?.length ? cleanOutside(sfRes.bars) : [];
+  let ownBars = ownFromTape;
+  if (sfBars.length) {
+    if (!ownFromTape.length) ownBars = sfBars;
+    else {
+      const ownCut = Math.ceil((t.coverFrom || t.prints[0]?.time || started) / 1000 / interval) * interval;
+      ownBars = joinBars(ownFromTape, sfBars, ownCut, interval);
+    }
+  }
+
+  const cover = ownBars.length && !t.prints.length && sfBars.length ? sfBars[0].time * 1000 : from();
   const wholeFrom = !cover ? 0 : Math.ceil(cover / 1000 / interval) * interval;
-  const bars = joinBars(foldPrints(t.prints, interval, 0), old, wholeFrom, interval);
-  return { bars: bars.slice(-5000), prints: t.prints.slice(-120), coverFrom: cover, complete: whole(), live: geo.connected, loading: !t.loaded || histPending };
+  const bars = joinBars(ownBars, old, wholeFrom, interval);
+  return {
+    bars: bars.slice(-5000),
+    prints: mergedPrints,
+    coverFrom: cover,
+    complete: whole() || Boolean(sfRes?.complete),
+    live: geo.connected || Boolean(sfRes),
+    loading: (!t.loaded && !sfBars.length) || (histPending && !bars.length),
+  };
 }
 
 /** An exclusive, mint-specific history page. Recent node trades override an index only within our own coverage. */
