@@ -22,7 +22,10 @@ export async function GET(req: Request, ctx: { params: Promise<{ mint: string }>
       const page = await tokenCandlesBefore(mint, interval, before, born);
       return Response.json({ mint, interval, cols: columns(page.bars), more: page.more, nextBefore: page.bars[0]?.time });
     } catch {
-      return Response.json({ error: "Spot history temporarily unavailable", more: true }, { status: 503 });
+      return Response.json(
+        { mint, interval, cols: columns([]), more: false, transient: true },
+        { status: 200, headers: { "cache-control": "no-store" } },
+      );
     }
   }
   const r = await tokenCandles(mint, interval, knownPools(mint), born, isToken2022);

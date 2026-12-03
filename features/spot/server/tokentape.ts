@@ -648,33 +648,43 @@ export function foldPrints(prints: TapePrint[], interval: number, from = 0): Bar
 
 const GT_DIR = path.join(process.env.DATA_DIR || "/opt/everytick-terminal/data", "gt");
 // The pace adapts: every 429 widens the gap between calls, a run of good answers narrows it again.
+const cgProKeyNow = () => (process.env.COINGECKO_PRO_API_KEY || "").trim();
 const GT_GAP_MIN = 3000, GT_GAP_START = 4000, GT_GAP_MAX = 15_000, GT_QUEUE = 10, GT_BACKOFF = 45_000, SERIES_MS = 6 * 3600_000;
+const CG_PRO_GAP_MIN = 150, CG_PRO_QUEUE = 36, CG_PRO_BACKOFF = 12_000;
 interface Series { bars: Bar[]; at: number }
 const gt = shared("gtCache4", () => ({
-  gap: GT_GAP_START, streak: 0, badHint: new Set<string>(),
+  gap: cgProKeyNow() ? CG_PRO_GAP_MIN : GT_GAP_START, streak: 0, badHint: new Set<string>(),
   pools: new Map<string, { pool: string | null; at: number }>(), poolsLoaded: false, poolsDirty: false,
   bars: new Map<string, Series>(), busy: new Map<string, Promise<{ bars: Bar[]; later: boolean }>>(),
   chain: Promise.resolve() as Promise<unknown>, queued: 0, last: 0, backoffUntil: 0,
   stats: { ok: 0, limited: 0, failed: 0, shed: 0, lastStatus: 0, lastAt: 0 },
 }));
-export function historyStatus() { return { ...gt.stats, gapMs: Math.round(gt.gap), queued: gt.queued, paused: Date.now() < gt.backoffUntil, series: gt.bars.size, pools: gt.pools.size }; }
+export function historyStatus() { return { ...gt.stats, gapMs: Math.round(gt.gap), queued: gt.queued, paused: Date.now() < gt.backoffUntil, series: gt.bars.size, pools: gt.pools.size, pro: Boolean(cgProKeyNow()) }; }
 
-/** One paced call. "later": not now (queue full, or the API asked us to slow down). null: asked and failed. */
+/** One paced call. Uses CoinGecko Pro Onchain (500 req/min) when COINGECKO_PRO_API_KEY is set, else public GeckoTerminal. */
 function gtGet(path: string): Promise<unknown | "later" | null> {
-  if (Date.now() < gt.backoffUntil || gt.queued >= GT_QUEUE) { gt.stats.shed += 1; return Promise.resolve("later"); }
+  const proKey = cgProKeyNow();
+  const maxQ = proKey ? CG_PRO_QUEUE : GT_QUEUE;
+  if (Date.now() < gt.backoffUntil || gt.queued >= maxQ) { gt.stats.shed += 1; return Promise.resolve("later"); }
   gt.queued += 1;
   const run = async (): Promise<unknown | "later" | null> => {
     try {
-      const gap = gt.last + gt.gap - Date.now();
+      const minGap = proKey ? CG_PRO_GAP_MIN : GT_GAP_MIN;
+      const curGap = proKey ? Math.min(gt.gap, 1500) : gt.gap;
+      const gap = gt.last + curGap - Date.now();
       if (gap > 0) await new Promise((r) => setTimeout(r, gap));
       if (Date.now() < gt.backoffUntil) { gt.stats.shed += 1; return "later"; }
       gt.last = Date.now();
-      const r = await fetch("https://api.geckoterminal.com/api/v2" + path, { headers: { accept: "application/json;version=20230302" }, signal: AbortSignal.timeout(6000) });
+      const url = proKey ? "https://pro-api.coingecko.com/api/v3/onchain" + path : "https://api.geckoterminal.com/api/v2" + path;
+      const headers: Record<string, string> = proKey
+        ? { accept: "application/json", "x-cg-pro-api-key": proKey }
+        : { accept: "application/json;version=20230302" };
+      const r = await fetch(url, { headers, signal: AbortSignal.timeout(6000) });
       gt.stats.lastStatus = r.status; gt.stats.lastAt = Date.now();
-      if (r.status === 429) { gt.stats.limited += 1; gt.streak = 0; gt.gap = Math.min(GT_GAP_MAX, gt.gap * 1.5); gt.backoffUntil = Date.now() + GT_BACKOFF; return "later"; }
+      if (r.status === 429) { gt.stats.limited += 1; gt.streak = 0; gt.gap = Math.min(GT_GAP_MAX, Math.max(minGap, gt.gap) * 1.5); gt.backoffUntil = Date.now() + (proKey ? CG_PRO_BACKOFF : GT_BACKOFF); return "later"; }
       if (!r.ok) { gt.stats.failed += 1; return null; }
       gt.stats.ok += 1;
-      if (++gt.streak % 8 === 0) gt.gap = Math.max(GT_GAP_MIN, gt.gap * 0.9);
+      if (++gt.streak % 8 === 0) gt.gap = Math.max(minGap, gt.gap * 0.9);
       return await r.json();
     } catch { gt.stats.failed += 1; return null; } finally { gt.queued -= 1; }
   };
