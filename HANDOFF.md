@@ -14,6 +14,11 @@ Seen on the live site, not fixed (not ours to change without the owner):
   counts a company as tradable when it has a price OR `dayReference` price OR liquidity OR volume, so it shows
   "587 tradable" / "Stocks & Pre-IPO 600" with Buy buttons while the catalog has no live prices; normally ~169 have
   liquidity. Ondo rows then show yesterday's reference price.
+- Update 10:40 UTC: colleague deployed `d65b260` / 20261203103235 (Trench wallets/callouts/auto TP-SL; stock code
+  untouched). After that restart Frankfurt had prices within ~1 min (169). Journals of `everytick` and
+  `everytick-worker` on both servers since 09:50 UTC have no stock-catalog, `jup budget` or Jupiter 429 lines:
+  `price()` swallows its failures, so the logs cannot say why it sometimes takes 1 min and sometimes 2 h.
+  Write-up for the colleague: Claude Docs "Everytick 주식 가격이 재시작 뒤 비는 문제".
 - `resolveUnifiedCollateral` (ticketsize.ts) now adds the wallet's USDG to USDC collateral 1:1.
 - Mobile 390 px: the header's logo and tabs sit under the search box (Portfolio at x=436), footer links hidden: no
   way to switch tabs on a phone.
