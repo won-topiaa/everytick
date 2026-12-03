@@ -11,7 +11,7 @@
  *   - /api/tokens/liquidity -> Live Yellowstone Geyser DEX pool events (Meteora DLMM, PumpSwap, Raydium, Orca)
  */
 
-export type TrenchTab = "trenches" | "explore" | "stocks" | "monitor" | "portfolio";
+export type TrenchTab = "trenches" | "explore" | "stocks" | "wallets" | "callouts" | "portfolio";
 export type ExploreCategory = "all" | "memes" | "stocks" | "preipo" | "ai" | "tech" | "watchlist";
 export type PresetKey = "P1" | "P2" | "P3";
 
