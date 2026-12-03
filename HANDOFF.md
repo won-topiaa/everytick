@@ -1,5 +1,27 @@
 # Chart interaction handoff
 
+## Chart "Matches" searches deeper and is led by the shape (3 Dec 2026, branch only, NOT deployed)
+
+Owner, 3 Dec 2026: "Matches finds fractals, check it", then "do 1 and 2" (1: search more history, 2: let the shape
+lead). Live 814b59b searched only the chart's first page (~2,000 bars: hourly BTC three months, 15-minute ETH five
+weeks) and at the default 50/50 the indicator state outranked the shape (hourly BTC: shape 0.56-0.66, state
+0.87-0.97).
+- `features/similarity/history.ts` `deepen`: after the first page, the older pages the chart reads when scrolled back
+  (`/api/live/candles?defer=1&before=`), from the oldest held, until 6,000 bars (search.ts keeps that many), the end
+  of the history, a page still being fetched upstream (202 `pending`), an error, or 5 s. Perps markets only (stocks and
+  spot tokens still search one page; the token route rate-limits by IP). Wired in `service.ts` `candles()`.
+- Default weights 80% shape / 20% state (`model.ts` parseInput, `PatternPanel` slider). `search.ts` `SHAPE_FLOOR`
+  0.6: while the shape weight is at least half, a window under it is not a match; none left → status
+  `no_close_shape` (panel and `describeMatches` say so, Korean too); a state-led search is not held to it.
+- Panel's coverage line now says how far back: "6,000 bars since 2024-03-08 · …".
+- Checked against live data (read-only, from this Mac): hourly BTC 2,220 → 6,000 bars (from 2026-03-28), top shape
+  0.64 → 0.78; 4h BTC from 2024-03; 15m ETH from 2026-10-01. First search of a market/frame 5-7 s from Korea
+  (pages over the internet), then ~30 ms; on the server the pages are local. Local preview (build as
+  `ET_ROLE=worker WEB_URL=https://everytick.xyz`, proxy for GET /api/*): panel opens on SOL 5m with 6,000 bars, 0.79 fit.
+- Gate: 1,332 tests (+4: history.test.ts 3, search.test.ts 1), tsc, build pass.
+- Not done: 6,000 is still the cap (5-minute bars: three weeks); the scores are still `1/(1+distance)` shown as
+  "fit"; five matches are a small sample (no warning yet); no search across intervals (a 4h shape against past 1d).
+
 ## The remodel was reverted (colleague, 2 Dec 2026 ~10:13 UTC, canonical `34d9611`, live release 20261202101323)
 
 Canonical went back to our `77d3d68` (the original Phoenix perps terminal: ChartW board chart, compare, drawing

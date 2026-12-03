@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {parseInput, type Candle} from "./model.ts";
-import {search} from "./search.ts";
+import {SHAPE_FLOOR, search} from "./search.ts";
 import {similarityIntent} from "./brief.ts";
 const step=3600, origin=1700002800;
 function tape(n:number):Candle[]{
@@ -33,4 +33,15 @@ test("weights, instrument and timestamps validated; Korean prompt preserves inst
   assert.equal(q.symbol,"BTC");
   assert.deepEqual(similarityIntent("NVDA 4시간봉 비슷한 구간 찾아줘","SOL",["SOL","NVDA"]),{symbol:"NVDA",market_type:"market",timeframe:"4h",window_size:60});
   assert.equal(similarityIntent("Buy 1 SOL","SOL",["SOL"]),null);
+});
+test("the shape leads by default; a shape-led search keeps only windows close enough in shape, a state-led one is not held to it",()=>{
+  const w=parseInput({symbol:"BTC"}).weights;assert.equal(w.fractal,.8);assert.ok(Math.abs(w.state-.2)<1e-9);
+  const r=search(q,{symbol:"BTC",source:"test",candles});
+  assert.equal(r.shape_floor,SHAPE_FLOOR);assert.ok(r.matches.length&&r.matches.every(m=>m.fractal>=SHAPE_FLOOR));
+  // a last stretch that zigzags bar by bar: nothing before it is shaped like it
+  const zig=candles.map((b,i)=>i<candles.length-30?b:{...b,open:100+(i%2?4:-4),close:100+(i%2?4:-4),high:105,low:95});
+  const none=search(q,{symbol:"BTC",source:"test",candles:zig});
+  assert.equal(none.status,"no_close_shape");assert.deepEqual(none.matches,[]);assert.deepEqual(none.summary_stats,{});assert.ok(none.eligible_windows>0);
+  const byState=search(parseInput({symbol:"BTC",timeframe:"1h",window_size:30,as_of:asof,weights:{fractal:.3,state:.7}},asof),{symbol:"BTC",source:"test",candles:zig});
+  assert.equal(byState.shape_floor,null);assert.equal(byState.status,"matched");assert.ok(byState.matches.some(m=>m.fractal<SHAPE_FLOOR));
 });
