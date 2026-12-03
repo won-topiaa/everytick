@@ -6,8 +6,13 @@ Merged canonical `d65b260` (clean) and added `chartScale(asset)` in `features/tr
 `TokenChart` opens on Price, memes and Pre-IPO keep MCap; `TokenChart` takes `scale` (default "mcap", the other
 callers unchanged) and `TrenchTradeView` keys it by mint so the default applies when one trade view switches token.
 Checked locally (next start 3100 + preview-proxy 3200): NVDAx opens on Price ($149), meme on MCap, meme → TSLAx
-on Price, TSLAx → OPENAI on MCap. Gate: 1,355 tests, tsc, build. Seen, not ours: `TrenchTradeView` is not keyed by
-asset, so switching token from inside it keeps the previous token's trades row, the SOL amount and the TP/SL preset.
+on Price, TSLAx → OPENAI on MCap. Gate: 1,355 tests, tsc, build. Seen, not ours (rechecked in code): `TrenchTradeView` is
+not keyed by asset (TrenchTerminal ~1147), so switching token from inside it (Picks strip, search: `openAsset`) keeps
+its state: the amount/unit set once from `assetClass` (meme 0.1 SOL, stock $50) stays, and `useTokenTape`'s
+`setPrints(cur => cur.length ? cur : …)` keeps the old token's trades and skips the new one's history. Unintended
+(the per-class initial values show the intent); fix = `key={selectedAsset.mint}`. The TP/SL preset is NOT a
+carry-over: it is one global setting (`et-trench-tpsl-cfg-v1`, default 2x Moonbag) for every token by design; whether
+stocks should start on "Stock Swing" is the colleague's call.
 
 ## /os is now the "Trench" terminal (colleague everytick-release, canonical `1ec8a41`, live 20261203095533, checked 10:15 UTC 3 Dec 2026)
 
