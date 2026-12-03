@@ -1,5 +1,16 @@
 # Chart interaction handoff
 
+## Stock list empty for ~2 h after a restart (3 Dec 2026, seen, not fixed)
+
+After the 06:22 UTC deploy restarted the worker, `/api/tokens/stocks` had no prices (`pricedAt` 0, error `jup budget`):
+every company showed no liquidity, so the Stocks block and catalog listed 0 buyable shares until the 5-minute price
+loop got Jupiter's 5 MB verified list at 08:29 UTC (169 again). Cause: keyless Jupiter (lite-api, `bg` budget 2 per
+10 s in `features/spot/server/jupbudget.ts`; Jupiter's keyless limit is 0.5 req/s since its grace period ended
+30 Jun 2026) and prices kept only in memory (`features/stocks/server/catalog.ts`, the disk file has rows, not prices).
+Every restart risks this. Fix: `JUP_API_KEY` on the servers (owner's free key exists, "server-main", Jupiter org
+"Main"; NOT on the servers; a free key is 1 req/s per org, shared by everything using it), and/or keep the last prices
+on disk. Swap V2 / RFQ proposal for more stocks: Claude Docs "Everytick 주식 종목 확대: Jupiter Swap V2(RFQ) 연결 제안".
+
 ## Chart "Matches" searches deeper and is led by the shape (3 Dec 2026, LIVE 7635153 / release 20261203054143)
 
 Deployed on the owner's request ("final code check, then deploy", 3 Dec 2026 ~05:46 UTC), both regions, clean
