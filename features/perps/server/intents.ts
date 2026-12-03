@@ -327,6 +327,21 @@ function sanitizeIntent(owner: string, raw: Partial<PerpIntent>, now: number): P
     sl,
     slippageBps: Math.max(10, Math.min(500, Math.round(Number(raw.slippageBps) || 50))),
     source: raw.source,
+    eventCondition:
+      raw.eventCondition &&
+      typeof raw.eventCondition.marketId === "string" &&
+      Number.isFinite(Number(raw.eventCondition.thresholdProb)) &&
+      Number(raw.eventCondition.thresholdProb) > 0 &&
+      Number(raw.eventCondition.thresholdProb) < 1
+        ? {
+            provider: raw.eventCondition.provider === "kalshi" ? "kalshi" : "polymarket",
+            marketId: String(raw.eventCondition.marketId).slice(0, 120),
+            title: String(raw.eventCondition.title || "").slice(0, 140),
+            outcome: raw.eventCondition.outcome === "no" ? "no" : "yes",
+            operator: raw.eventCondition.operator === "lte" ? "lte" : "gte",
+            thresholdProb: Number(raw.eventCondition.thresholdProb),
+          }
+        : null,
     createdAt: Number(raw.createdAt) > 0 ? Number(raw.createdAt) : now,
     updatedAt: now,
   };

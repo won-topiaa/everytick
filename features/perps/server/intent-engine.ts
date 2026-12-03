@@ -23,6 +23,7 @@ import { sender } from "./sender";
 import { traderSnapshot } from "./traderchain";
 import { BASKETS, basketBySymbol, composeBasketBook, composeBasketRow, isBasketSymbol } from "../model/baskets";
 import { buildBasketOpenTxs } from "./basket-exec";
+import { getPredictEvents } from "../../predict/server/events";
 
 const RELAY_URL = (process.env.RELAY_URL || "http://127.0.0.1:" + (process.env.RELAY_PORT || "8791")).replace(/\/$/, "");
 const WEB_URL = (process.env.WEB_URL || "http://127.0.0.1:" + (process.env.PORT || "3110")).replace(/\/$/, "");
@@ -369,6 +370,7 @@ function evaluateSymbolTick(symbol: string) {
     for (let i = 0; i < bucket.intents.length; i++) {
       const intent = bucket.intents[i];
       if (intent.symbol !== symbol) continue;
+      if (intent.eventCondition) continue;
       const check = shouldTriggerIntent(intent, snap);
       if (
         intent.kind === "trailing" &&
@@ -451,4 +453,50 @@ export function startServerIntentEngine() {
       if (b.legs.some((l) => l.symbol === symbol)) evaluateSymbolTick(b.symbol);
     }
   });
+
+  // Live prediction-market probability watcher for Event-Conditioned Perp Intents (runs only when active)
+  setInterval(() => {
+    const now = Date.now();
+    const active: { owner: string; bucket: WalletIntentBucket; intent: PerpIntent }[] = [];
+    for (const [owner, bucket] of allIntentBuckets()) {
+      const sessionAlive = !!bucket.sealedSession && bucket.sealedSession.expiresAt > now;
+      if (!sessionAlive) continue;
+      for (const intent of bucket.intents) {
+        if (intent.eventCondition && intent.margin === "cross" && intent.sub === 0) {
+          active.push({ owner, bucket, intent });
+        }
+      }
+    }
+    if (!active.length) return;
+    void (async () => {
+      const providers = Array.from(new Set(active.map((a) => a.intent.eventCondition!.provider)));
+      const probs = new Map<string, { yes: number; no: number }>();
+      for (const prov of providers) {
+        try {
+          const { events } = await getPredictEvents(prov, "trending");
+          for (const ev of events) {
+            for (const m of ev.markets) {
+              if (m.yes > 0 && m.yes < 1) probs.set(prov + ":" + m.id, { yes: m.yes, no: m.no });
+            }
+          }
+        } catch { /* transient predict feed hiccup */ }
+      }
+      for (const { owner, bucket, intent } of active) {
+        const cond = intent.eventCondition!;
+        const p = probs.get(cond.provider + ":" + cond.marketId);
+        if (!p) continue;
+        const cur = cond.outcome === "no" ? p.no : p.yes;
+        const hit = cond.operator === "gte" ? cur >= cond.thresholdProb : cur <= cond.thresholdProb;
+        if (!hit) continue;
+        const mark = hub.markets.get(intent.symbol)?.mark;
+        if (!mark || !(mark > 0)) continue;
+        const lockKey = `evt:${owner}:${intent.id}`;
+        if (inFlight.has(lockKey) || (cooldownUntil.get(lockKey) ?? 0) > Date.now()) continue;
+        inFlight.add(lockKey);
+        void handleServerIntentTrigger(owner, bucket, intent, mark)
+          .then((ok) => { if (!ok) cooldownUntil.set(lockKey, Date.now() + 10_000); })
+          .finally(() => { inFlight.delete(lockKey); });
+      }
+    })();
+  }, 3000);
 }

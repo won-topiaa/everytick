@@ -2251,24 +2251,59 @@ async function buildWith(body, active) {
     if (!KEY.test(session)) return { ok: false, message: "Could not approve one-click." };
     const reqLamports = Math.floor(Number(body.fundLamports || 0));
     let lamports = reqLamports;
+    let rescueSolIx = null;
+    let walletBal = null;
     if (reqLamports > 0) {
-      const walletBal = await rpcCall("getBalance", [authority, { commitment: "confirmed" }]).then((r) => Number(r?.value)).catch(() => null);
+      walletBal = await rpcCall("getBalance", [authority, { commitment: "confirmed" }]).then((r) => Number(r?.value)).catch(() => null);
       if (Number.isFinite(walletBal)) {
         const plan = sessionFundingLamports(reqLamports, walletBal);
-        if (!plan.ok) return plan;
-        lamports = plan.lamports;
+        if (!plan.ok) {
+          // Atomic 1-TX Rescue: if the trader holds SOL collateral in Phoenix, withdraw just enough SOL in the SAME delegate TX!
+          const mine = await nativeSolOf(authority).catch(() => null);
+          if (mine && mine.lamports >= 5_000_000n) {
+            const pullNum = Math.min(Number(mine.lamports), Math.max(15_000_000, reqLamports + 3_000_000));
+            const ixc = ixClient();
+            const req = await venue.fetchRequiredAccounts(ixc);
+            const traderAccount = await client.pda.getTraderAddress({ authority, traderPdaIndex: 0, subaccountIndex: 0 });
+            rescueSolIx = venue.buildWithdrawNativeSolIx({
+              trader: authority,
+              traderAccount,
+              perpAssetMap: req.perpAssetMapKey,
+              destination: authority,
+              withdrawQueue: req.withdrawQueueKey,
+              action: { kind: "withExcess", lamports: BigInt(pullNum) },
+              globalTraderIndex: req.globalTraderIndexAddresses,
+              activeTraderBuffer: req.arenaAddresses,
+            });
+            lamports = Math.min(reqLamports, Math.max(2_000_000, pullNum - 2_000_000));
+          } else {
+            return plan;
+          }
+        } else {
+          lamports = plan.lamports;
+        }
       }
     }
     // the opt-out first: the session key is never the account's authority without it
-    ixs = [await swapOffIx(authority, 0), await client.ixs.buildDelegateTrader({
-      traderWallet: authority,
-      traderPdaIndex: 0,
-      traderSubaccountIndex: 0,
-      newPositionAuthority: session,
-    })];
+    ixs = [
+      ...(rescueSolIx ? [rescueSolIx] : []),
+      await swapOffIx(authority, 0),
+      await client.ixs.buildDelegateTrader({
+        traderWallet: authority,
+        traderPdaIndex: 0,
+        traderSubaccountIndex: 0,
+        newPositionAuthority: session,
+      }),
+    ];
     const extra = lamports > 0 ? [SystemProgram.transfer({ fromPubkey: new PublicKey(authority), toPubkey: new PublicKey(session), lamports })] : [];
-    const tx = await pack(authority, ixs, extra);
-    return { ok: true, tx };
+    const sponsor = rescueSolIx && walletBal != null && walletBal < 200_000
+      ? await pickSponsor(authority, kind, authority, [...ixs, ...extra], true)
+      : null;
+    const tx = await pack(sponsor ? sponsor.publicKey.toBase58() : authority, ixs, extra, {
+      sponsorKp: sponsor,
+      sponsorFor: sponsor ? authority : null,
+    });
+    return { ok: true, tx, ...(rescueSolIx ? { rescuedSol: true } : {}), ...(sponsor ? { sponsored: true, sponsor: sponsor.publicKey.toBase58() } : {}) };
   } else if (kind === "harden") {
     // For accounts handed to a key before 18 Nov 2026, when the opt-out was not part of the hand-over: every
     // subaccount of the wallet whose authority is another key and that still allows swaps says no, in one approval.
