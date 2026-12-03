@@ -18,9 +18,21 @@ weeks) and at the default 50/50 the indicator state outranked the shape (hourly 
   0.64 → 0.78; 4h BTC from 2024-03; 15m ETH from 2026-10-01. First search of a market/frame 5-7 s from Korea
   (pages over the internet), then ~30 ms; on the server the pages are local. Local preview (build as
   `ET_ROLE=worker WEB_URL=https://everytick.xyz`, proxy for GET /api/*): panel opens on SOL 5m with 6,000 bars, 0.79 fit.
-- Gate: 1,332 tests (+4: history.test.ts 3, search.test.ts 1), tsc, build pass.
+- Gate: 1,333 tests (+5: history.test.ts 3, search.test.ts 2), tsc, build pass.
 - Not done: 6,000 is still the cap (5-minute bars: three weeks); the scores are still `1/(1+distance)` shown as
   "fit"; five matches are a small sample (no warning yet); no search across intervals (a 4h shape against past 1d).
+- Weight remembered (owner, 3 Dec 2026: "remember the weight; leaving the site and coming back shows the default;
+  default shape 80 / state 20"): `features/similarity/weight.ts` keeps the last slider value in the module only (no
+  storage), so every chart's panel, a reopened panel and another market or interval open with it, and a reload or a
+  new visit starts at `DEFAULT_SHAPE` 80 (also parseInput's default). Checked in the local preview: 80 → set 40 →
+  close/reopen 40 → 15m 40 → reload 80 → set 60, leave for another site, Back: 80. (A page Chrome restores whole from
+  its back-forward cache would keep its last value; this one was not.)
+- FOUND, not fixed (pre-existing, `features/terminal/failover.ts`): an aborted POST counts as a dropped network.
+  `attempt()` swallows every rejection, so when a panel aborts its own request (Matches does on every slider move,
+  window change or close while a search runs) the wrapper retries, then trips the circuit: for 15 s every POST to
+  /api/* (order builds included) goes to `/__b` (the standby origin). Seen in the preview (requests went to
+  /__b/api/v1/similarity/search; the scratch proxy had no /__b and answered 404 until it was taught to strip it, as
+  nginx does). Likely fix: in `attempt`, rethrow when `init.signal?.aborted`.
 
 ## The remodel was reverted (colleague, 2 Dec 2026 ~10:13 UTC, canonical `34d9611`, live release 20261202101323)
 

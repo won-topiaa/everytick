@@ -45,3 +45,10 @@ test("the shape leads by default; a shape-led search keeps only windows close en
   const byState=search(parseInput({symbol:"BTC",timeframe:"1h",window_size:30,as_of:asof,weights:{fractal:.3,state:.7}},asof),{symbol:"BTC",source:"test",candles:zig});
   assert.equal(byState.shape_floor,null);assert.equal(byState.status,"matched");assert.ok(byState.matches.some(m=>m.fractal<SHAPE_FLOOR));
 });
+test("the panel's shape weight: 80 until one is chosen, then the last chosen while the page stays open",async()=>{
+  const {DEFAULT_SHAPE,rememberShape,shapeWeight}=await import("./weight.ts");
+  assert.equal(DEFAULT_SHAPE,80);assert.equal(shapeWeight(),80);assert.equal(parseInput({symbol:"BTC"}).weights.fractal,.8);
+  assert.equal(rememberShape(40),40);assert.equal(shapeWeight(),40);
+  for(const bad of [45,-10,110,NaN])assert.equal(rememberShape(bad),40);
+  assert.equal(rememberShape(0),0);assert.equal(rememberShape(80),80);
+});
