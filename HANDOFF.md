@@ -1,5 +1,14 @@
 # Chart interaction handoff
 
+## Stock charts open on Price (owner, 3 Dec 2026: "주식은 기본 price로"; pushed, NOT deployed)
+
+Merged canonical `d65b260` (clean) and added `chartScale(asset)` in `features/trench/model/trench.ts`: a stock's
+`TokenChart` opens on Price, memes and Pre-IPO keep MCap; `TokenChart` takes `scale` (default "mcap", the other
+callers unchanged) and `TrenchTradeView` keys it by mint so the default applies when one trade view switches token.
+Checked locally (next start 3100 + preview-proxy 3200): NVDAx opens on Price ($149), meme on MCap, meme → TSLAx
+on Price, TSLAx → OPENAI on MCap. Gate: 1,355 tests, tsc, build. Seen, not ours: `TrenchTradeView` is not keyed by
+asset, so switching token from inside it keeps the previous token's trades row, the SOL amount and the TP/SL preset.
+
 ## /os is now the "Trench" terminal (colleague everytick-release, canonical `1ec8a41`, live 20261203095533, checked 10:15 UTC 3 Dec 2026)
 
 Seven commits on our `ab25866` (kept: `features/similarity`, ChartPane, failover.ts untouched): `0130937`/`673acef`

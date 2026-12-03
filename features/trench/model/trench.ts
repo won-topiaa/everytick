@@ -83,6 +83,15 @@ export interface LiquidityEvent {
   poolUsd: number;
 }
 
+/**
+ * The scale a token chart opens on. A share is read by its price per share ($149), not by the value of every token
+ * minted ($79M, which is not the company's market cap): owner, 3 Dec 2026, "stocks open on Price". Memes and
+ * Pre-IPO keep MCap. The MCap/Price switch on the chart still changes it.
+ */
+export function chartScale(a: Pick<TrenchAsset, "assetClass">): "mcap" | "price" {
+  return a.assetClass === "stock" ? "price" : "mcap";
+}
+
 export function shortCa(mint: string): string {
   if (!mint || mint.length <= 10) return mint || "";
   return mint.slice(0, 4) + ".." + mint.slice(-3);

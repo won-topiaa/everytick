@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  chartScale,
   compactUsd,
   filterExploreAssets,
   formatSpotPrice,
@@ -91,4 +92,10 @@ test("normalizers map real pulse memecoins, xStocks, and Pre-IPO tokens without 
   });
   assert.equal(aiList.length, 2);
   assert.equal(aiList[0].symbol, "NVDAx");
+});
+
+test("a share's chart opens on its price, a meme's and a Pre-IPO's on market cap", () => {
+  assert.equal(chartScale({ assetClass: "stock" }), "price");
+  assert.equal(chartScale({ assetClass: "meme" }), "mcap");
+  assert.equal(chartScale({ assetClass: "preipo" }), "mcap");
 });
