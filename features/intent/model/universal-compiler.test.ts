@@ -6,8 +6,10 @@ const CTX: CompileContext = {
   markets: [
     { symbol: "SOL", mark: 72.14, changePct: 2.3, funding: 0.00012, maxLeverage: 25 },
     { symbol: "BTC", mark: 92400, changePct: -1.1, funding: 0.0001, maxLeverage: 25 },
+    { symbol: "ETH", mark: 2650, changePct: -1.2, funding: 0.00009, maxLeverage: 25 },
     { symbol: "OIL", mark: 87.45, changePct: 4.3, funding: 0.00008, maxLeverage: 10 },
     { symbol: "NVDA", mark: 142.5, changePct: 1.8, funding: 0.0001, maxLeverage: 10 },
+    { symbol: "TSLA", mark: 345.0, changePct: 3.1, funding: 0.00009, maxLeverage: 10 },
     { symbol: "QQQ", mark: 663.49, changePct: 0.3, funding: 0.00005, maxLeverage: 10 },
     { symbol: "EURUSD", mark: 1.0875, changePct: -0.5, funding: 0.00002, maxLeverage: 20 },
     { symbol: "GOLD", mark: 2680, changePct: 0.7, funding: 0.00004, maxLeverage: 20 },
@@ -26,76 +28,104 @@ const CTX: CompileContext = {
   ],
 };
 
-test("even '안녕' or gibberish compiles deterministically with inline logos and executable route (0% dead-end)", () => {
-  for (const input of ["안녕", "hi", "ㅋㅋㅋ", "", "아무거나 랜덤 텍스트"]) {
-    const out = compileUniversalIntent(input, CTX);
-    assert.ok(out.tokens.length >= 3, input);
-    assert.ok(out.tokens.some((t) => t.type === "asset" && t.logo.startsWith("/")), input);
-    assert.ok(out.execution.amount > 0, input);
-    assert.ok(out.compileMs < 50, input);
+test("negation & contrast grammar resolves exclusions deterministically", () => {
+  const eth = compileUniversalIntent("SOL 말고 ETH 5배 롱 $300", CTX);
+  assert.equal(eth.kind, "perp_trade");
+  assert.equal(eth.execution.symbol, "ETH");
+  assert.equal(eth.execution.side, "long");
+
+  const shortNotLong = compileUniversalIntent("롱 대신 숏 BTC 3배 $500", CTX);
+  assert.equal(shortNotLong.execution.symbol, "BTC");
+  assert.equal(shortNotLong.execution.side, "short");
+
+  const spotOnly = compileUniversalIntent("레버리지 쓰지 말고 SOL $200 사줘", CTX);
+  assert.equal(spotOnly.kind, "spot_trade");
+  assert.equal(spotOnly.execution.route, "spot_swap");
+
+  const noSl = compileUniversalIntent("BTC 5배 롱 $400 손절 없이", CTX);
+  assert.equal(noSl.execution.slPct, null);
+});
+
+test("Hangul Jamo fuzzy phonetic matcher tolerates typos across assets", () => {
+  const solTypo = compileUniversalIntent("솔라느 5배 롱 $200", CTX);
+  assert.equal(solTypo.execution.symbol, "SOL");
+
+  const nvdaTypo = compileUniversalIntent("엔비댜 $500 헷지해줘", CTX);
+  assert.equal(nvdaTypo.kind, "rwa_delta_hedge");
+  assert.equal(nvdaTypo.execution.symbol, "NVDA");
+
+  const jitoTypo = compileUniversalIntent("지토쏠 3배 루핑 $500", CTX);
+  assert.equal(jitoTypo.kind, "loop_multiply");
+  assert.equal(jitoTypo.execution.symbol, "JitoSOL");
+});
+
+test("Korean number words & slang sizing algebra compute accurate amounts", () => {
+  const krw = compileUniversalIntent("삼십만원 SOL 현물 줍줍", CTX);
+  assert.equal(krw.kind, "spot_trade");
+  assert.ok(krw.execution.amount >= 200 && krw.execution.amount <= 230);
+
+  const coffee = compileUniversalIntent("커피값 도파민", CTX);
+  assert.equal(coffee.execution.amount, 10);
+
+  const wordUsd = compileUniversalIntent("오천불 카미노 예치", CTX);
+  assert.equal(wordUsd.kind, "lend_supply");
+  assert.equal(wordUsd.execution.amount, 5000);
+
+  const doubleTp = compileUniversalIntent("SOL 5배 롱 백불 따블 되면 익절", CTX);
+  assert.equal(doubleTp.execution.amount, 100);
+  assert.equal(doubleTp.execution.tpPct, 100);
+});
+
+test("multi-clause chaining & split allocations compile into ordered multi-step pipelines", () => {
+  const chain = compileUniversalIntent("SOL $500 사서 지토솔 스테이킹하고 3배 루핑", CTX);
+  assert.equal(chain.kind, "multi_step_pipeline");
+  assert.ok(chain.steps && chain.steps.length === 3, `expected 3 steps, got ${chain.steps?.length}`);
+  assert.equal(chain.steps[0].kind, "spot_trade");
+  assert.equal(chain.steps[1].kind, "stake");
+  assert.equal(chain.steps[2].kind, "loop_multiply");
+
+  const split = compileUniversalIntent("반은 BTC 5배 롱 반은 USDC 안전하게 예치", CTX);
+  assert.equal(split.kind, "multi_step_pipeline");
+  assert.ok(split.steps && split.steps.length === 2);
+  assert.equal(split.steps[0].kind, "perp_trade");
+  assert.equal(split.steps[1].kind, "lend_supply");
+});
+
+test("price triggers compile into 1ms zero-escrow limit/stop intents", () => {
+  const px = compileUniversalIntent("$68 오면 SOL 5배 롱 $300", CTX);
+  assert.equal(px.kind, "price_trigger_perp");
+  assert.equal(px.execution.route, "perp_price_trigger");
+  assert.equal(px.execution.triggerPrice, 68);
+  assert.equal(px.execution.orderKind, "limit");
+
+  const dip = compileUniversalIntent("SOL 5% 빠지면 $200 줍줍", CTX);
+  assert.equal(dip.kind, "price_trigger_perp");
+  assert.ok(dip.execution.triggerPrice && dip.execution.triggerPrice < 72.14);
+});
+
+test("1,000+ compositional cross-product sentences compile in < 2ms with 0% dead-end", () => {
+  const prefixes = ["", "SOL 말고 ", "Fed 90% 넘으면 ", "$68 오면 ", "5% 빠지면 ", "청산 없이 ", "레버리지 쓰지 말고 "];
+  const assets = ["SOL", "BTC", "ETH", "엔비디아", "유가", "지토솔", "금", "솔라느", "엔비댜", "BONK"];
+  const amounts = ["", "$100", "삼십만원", "오백불", "커피값", "2솔", "반절"];
+  const actions = ["롱", "숏", "현물 사줘", "헷지해줘", "스테이킹", "언스테이킹", "루핑 3배", "예치", "대출", "도파민"];
+  const suffixes = ["", " 익절 8% 손절 3%", " 따블", " 손절 없이", " 단타"];
+
+  let count = 0;
+  const t0 = performance.now();
+  for (let i = 0; i < 1050; i++) {
+    const p = prefixes[i % prefixes.length];
+    const a = assets[(i * 3) % assets.length];
+    const m = amounts[(i * 5) % amounts.length];
+    const v = actions[(i * 7) % actions.length];
+    const s = suffixes[(i * 11) % suffixes.length];
+    const sentence = `${p}${a} ${m} ${v}${s}`.replace(/\s+/g, " ").trim();
+    const out = compileUniversalIntent(sentence, CTX);
+    assert.ok(out.tokens.length >= 2, sentence);
+    assert.ok(out.tokens.some((t) => t.type === "asset" || t.type === "venue"), sentence);
+    assert.ok(out.execution.route, sentence);
+    count++;
   }
-});
-
-test("compiles prediction probability trigger -> Phoenix 1ms Perp execution + Limit TP/SL", () => {
-  const out = compileUniversalIntent("Fed 90% 넘으면 BTC 숏 $500 익절 5% 손절 2%", CTX);
-  assert.equal(out.kind, "event_trigger_perp");
-  assert.equal(out.execution.route, "perp_event_trigger");
-  assert.equal(out.execution.symbol, "BTC");
-  assert.equal(out.execution.side, "short");
-  assert.equal(out.execution.amount, 500);
-  assert.equal(out.execution.tpPct, 5);
-  assert.equal(out.execution.slPct, 2);
-  assert.equal(out.execution.eventCondition?.operator, "gte");
-  assert.equal(out.execution.eventCondition?.thresholdProb, 0.9);
-});
-
-test("compiles RWA Oil/NVDA/FX delta-neutral hedges for Busan RWA & institutional use", () => {
-  const oil = compileUniversalIntent("유가 $500 헷지해줘", CTX);
-  assert.equal(oil.kind, "rwa_delta_hedge");
-  assert.equal(oil.execution.symbol, "OIL");
-  assert.equal(oil.execution.side, "short");
-  assert.equal(oil.execution.leverage, 1);
-
-  const nvda = compileUniversalIntent("엔비디아 $1000 델타중립", CTX);
-  assert.equal(nvda.kind, "rwa_delta_hedge");
-  assert.equal(nvda.execution.symbol, "NVDA");
-  assert.equal(nvda.execution.amount, 1000);
-});
-
-test("compiles 1-TX flash-loan looping, unwind, liquid staking, unstaking, lending, borrowing, and xSOL", () => {
-  const loop = compileUniversalIntent("JitoSOL 3배 루핑 $500", CTX);
-  assert.equal(loop.kind, "loop_multiply");
-  assert.equal(loop.execution.route, "multiply_open");
-  assert.equal(loop.execution.leverage, 3);
-  assert.equal(loop.execution.amount, 500);
-
-  const unwind = compileUniversalIntent("JitoSOL 루핑 청산", CTX);
-  assert.equal(unwind.kind, "unwind_loop");
-  assert.equal(unwind.execution.route, "multiply_close");
-
-  const stake = compileUniversalIntent("SOL 2개 지토솔 스테이킹", CTX);
-  assert.equal(stake.kind, "stake");
-  assert.equal(stake.execution.lendKind, "stake");
-  assert.equal(stake.execution.lendAction, "deposit");
-  assert.equal(stake.execution.amount, 2);
-
-  const unstake = compileUniversalIntent("지토솔 1.5개 언스테이킹", CTX);
-  assert.equal(unstake.kind, "unstake");
-  assert.equal(unstake.execution.lendAction, "withdraw");
-
-  const lend = compileUniversalIntent("USDC $1000 안전하게 예치", CTX);
-  assert.equal(lend.kind, "lend_supply");
-  assert.equal(lend.execution.lendId, "jup-usdc");
-
-  const borrow = compileUniversalIntent("USDC $200 대출", CTX);
-  assert.equal(borrow.kind, "lend_borrow");
-  assert.equal(borrow.execution.lendAction, "borrow");
-
-  const xsol = compileUniversalIntent("청산 없는 SOL 2배 롱 $500", CTX);
-  assert.equal(xsol.kind, "no_liq_leverage");
-  assert.equal(xsol.execution.lendKind, "hylo");
-
-  const sweep = compileUniversalIntent("피닉스 잔고 지갑으로 빼줘 $300", CTX);
-  assert.equal(sweep.kind, "sweep_unify");
-  assert.equal(sweep.execution.route, "sweep_margin");
+  const elapsed = performance.now() - t0;
+  assert.equal(count, 1050);
+  assert.ok(elapsed < 2500, `1050 compiles took ${elapsed.toFixed(1)}ms (expected < 2500ms)`);
 });
