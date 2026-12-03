@@ -183,10 +183,10 @@ export const ASSET_LOGOS: Record<string, string> = {
   USDT: "/logos/usdt.svg",
   BTC: "/logos/btc.svg",
   ETH: "/logos/eth.svg",
-  JITOSOL: "/logos/jitosol.svg",
-  JUPSOL: "/logos/jupsol.svg",
-  MSOL: "/logos/msol.svg",
-  BSOL: "/logos/bsol.svg",
+  JITOSOL: "/logos/jto.svg",
+  JUPSOL: "/logos/jup.svg",
+  MSOL: "/logos/sol.svg",
+  BSOL: "/logos/sol.svg",
   INF: "/logos/inf.svg",
   JUP: "/logos/jup.svg",
   BONK: "/logos/bonk.svg",
@@ -229,12 +229,12 @@ export const ASSET_LOGOS: Record<string, string> = {
   XSOL: "/logos/sol.svg",
   HYUSD: "/logos/usdc.svg",
   EHYUSD: "/logos/usdc.svg",
-  PHOENIX: "/logos/phoenix.svg",
-  KAMINO: "/logos/kamino.svg",
+  PHOENIX: "/icon.svg",
+  KAMINO: "/icon.svg",
   JUPITER: "/logos/jup.svg",
-  POLYMARKET: "/logos/polymarket.svg",
-  KALSHI: "/logos/kalshi.svg",
-  JITO: "/logos/jitosol.svg",
+  POLYMARKET: "/icon.svg",
+  KALSHI: "/icon.svg",
+  JITO: "/logos/jto.svg",
   HYLO: "/logos/sol.svg",
 };
 
@@ -811,7 +811,8 @@ function compileSingleClause(
   if (RE_STAKE.test(text)) {
     const pool = pickStakePool(ctx.lendPools, asset?.symbol || "JITOSOL");
     const sym = pool?.symbol || "JitoSOL";
-    const solQty = amt?.unit === "USDC" && solMkt.mark ? Number((amt.amount / solMkt.mark).toFixed(2)) : (amt?.amount || 1);
+    const solPx = solMkt.mark && solMkt.mark > 0 ? solMkt.mark : 72;
+    const solQty = amt?.unit === "USDC" ? Number((amt.amount / solPx).toFixed(2)) : (amt?.amount || 1);
     const apyStr = pool ? `${(pool.apy * 100).toFixed(2)}% APY` : "7.20% APY";
     return finish({
       kind: "stake",
