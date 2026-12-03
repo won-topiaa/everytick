@@ -10,9 +10,20 @@ on Price, TSLAx → OPENAI on MCap. Gate: 1,355 tests, tsc, build. Seen, not our
 not keyed by asset (TrenchTerminal ~1147), so switching token from inside it (Picks strip, search: `openAsset`) keeps
 its state: the amount/unit set once from `assetClass` (meme 0.1 SOL, stock $50) stays, and `useTokenTape`'s
 `setPrints(cur => cur.length ? cur : …)` keeps the old token's trades and skips the new one's history. Unintended
-(the per-class initial values show the intent); fix = `key={selectedAsset.mint}`. The TP/SL preset is NOT a
+(the per-class initial values show the intent); FIXED (owner asked): `key={selectedAsset.mint}` on
+`TrenchTradeView`; checked locally: meme (5 trades, 0.1 SOL) → TSLAx shows TSLAx's 122 trades, $50, Price. The TP/SL preset is NOT a
 carry-over: it is one global setting (`et-trench-tpsl-cfg-v1`, default 2x Moonbag) for every token by design; whether
 stocks should start on "Stock Swing" is the colleague's call.
+
+## Payment methods vs our plan (checked 3 Dec 2026, colleague's `b0475e3` Deposit Hub)
+
+Plan A (all users): 1 card/Apple Pay/bank = Privy `fundWallet` when the wallet has it, else a MoonPay link (copy says
+"Stripe / MoonPay", no Stripe in code); 2 other chains = deBridge and Relay links + Solana QR; 3 one "$" = USDC+USDG
+merged in AccountSheet, perps Ticket converts only the shortfall USDG→USDC→Phoenix in one tx, spot/predict/Trench via
+`ensureUnifiedUsdc` (separate swap tx); 4 region / sanctioned-wallet screening: NOT built (no code). Plan B: 5 the
+"Hold idle $ as USDG" switch is off by default, but turning it on only shows a "Park … now" button (no automatic
+parking after deposits or closes as planned); built before Paxos answered, which the plan made the gate; 6 Paxos
+partner deal unknown: without it parking earns Everytick nothing and costs the user a swap.
 
 ## /os is now the "Trench" terminal (colleague everytick-release, canonical `1ec8a41`, live 20261203095533, checked 10:15 UTC 3 Dec 2026)
 
