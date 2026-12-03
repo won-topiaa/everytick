@@ -55,11 +55,12 @@ export function riskPage<T extends { risk: number }>(rows: T[], risk: RiskPass, 
   return result;
 }
 
-export function readStages<T extends PulseToken>(lists: StageLists<T>, risk: RiskPass) {
+export function readStages<T extends PulseToken>(lists: StageLists<T>, risk: RiskPass, limit = 40) {
+  const n = Math.max(1, Math.min(120, Math.round(limit) || 40));
   return {
-    fresh: riskPage(lists.fresh, risk, 40),
-    stretch: riskPage(lists.stretch, risk, 40),
-    migrated: riskPage(lists.migrated, risk, 40),
-    listed: riskPage(lists.listed, risk, 40),
+    fresh: riskPage(lists.fresh, risk, n),
+    stretch: riskPage(lists.stretch, risk, n),
+    migrated: riskPage(lists.migrated, risk, n),
+    listed: riskPage(lists.listed, risk, n),
   };
 }

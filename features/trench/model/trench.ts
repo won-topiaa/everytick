@@ -52,6 +52,7 @@ export interface TrenchAsset {
   sells1h: number;
   holders: number | null;
   traders1h: number;
+  netBuyers5m?: number;
   change5m: number | null;
   change1h: number | null;
   change24h: number | null;
@@ -185,7 +186,7 @@ export function normalizePulseToken(t: any, fallbackStage: "new" | "stretch" | "
     mint: String(t.mint || ""),
     symbol: String(t.symbol || t.mint?.slice(0, 4) || "TOKEN"),
     name: String(t.name || t.symbol || ""),
-    icon: t.icon || (t.mint ? `/api/tokens/icon/${t.mint}` : null),
+    icon: t.icon || null,
     decimals: Number(t.decimals ?? 6),
     assetClass: "meme",
     sector: null,
@@ -204,6 +205,7 @@ export function normalizePulseToken(t: any, fallbackStage: "new" | "stretch" | "
     sells1h: Number(t.sells1h || 0),
     holders: typeof t.holders === "number" ? t.holders : null,
     traders1h: Number(t.traders1h || 0),
+    netBuyers5m: Number(t.netBuyers5m || 0),
     change5m: c5,
     change1h: c1,
     change24h: c24,
