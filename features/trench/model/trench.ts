@@ -430,17 +430,19 @@ export function normalizePreIpoToken(raw: unknown): TrenchAsset {
 const NON_MEME_SYMBOLS = new Set([
   // Major L1s, wrapped & bridged assets
   "SOL", "WSOL", "BTC", "WBTC", "CBBTC", "TBTC", "ZBTC", "LBTC", "ETH", "WETH", "STETH", "WSTETH",
-  "ZEC", "HYPE", "TRX", "NEAR", "WNEAR", "SUI", "APT", "AVAX", "BNB", "WBNB", "MATIC", "POL",
-  "ARB", "OP", "STRK", "ADA", "XRP", "LTC", "BCH", "DOT", "ATOM", "TON", "SEI", "TIA", "INJ",
-  "XLM", "ALGO", "HBAR", "FIL", "ICP", "VET", "CRO", "KAS", "TAO", "FET", "RENDER", "RNDR",
-  // Stablecoins & commodities
+  "ZEC", "XMR", "HYPE", "TRX", "NEAR", "WNEAR", "SUI", "WSUI", "APT", "AVAX", "WAVAX", "BNB", "WBNB",
+  "MATIC", "POL", "ARB", "OP", "STRK", "ADA", "XRP", "WXRP", "LTC", "BCH", "DOT", "ATOM", "TON",
+  "SEI", "TIA", "INJ", "XLM", "ALGO", "HBAR", "FIL", "ICP", "VET", "CRO", "KAS", "TAO", "FET",
+  "RENDER", "RNDR", "QTC",
+  // Stablecoins, RWA yield & commodities
   "USDC", "USDT", "USDG", "PYUSD", "USDS", "DAI", "FRAX", "TUSD", "BUSD", "EURC", "USDE", "SUSDE",
-  "FDUSD", "USDY", "OUSG", "PAXG", "XAUT", "KAG", "KAU",
-  // Solana LSTs & DeFi / Infra protocols
-  "JITOSOL", "MSOL", "BSOL", "INF", "JUPSOL", "DSOL", "HSOL", "STSOL", "SCNSOL", "COMPASS",
+  "FDUSD", "USDY", "OUSG", "PAXG", "XAUT", "XAUT0", "KAG", "KAU", "CASH", "PRIME", "JUICED", "ONYC", "PST",
+  // Solana LSTs & DeFi / DePIN / Infra protocols
+  "JITOSOL", "MSOL", "BSOL", "INF", "JUPSOL", "DSOL", "HSOL", "STSOL", "SCNSOL", "COMPASS", "XSOL",
   "JUP", "JLP", "RAY", "ORCA", "JTO", "PYTH", "KMNO", "DRIFT", "TNSR", "HNT", "MOBILE", "IOT",
   "W", "ONDO", "WLFI", "LINK", "UNI", "AAVE", "MKR", "LDO", "PENDLE", "ENA", "EIGEN", "SNX",
   "CRV", "COMP", "SUSHI", "1INCH", "GRT", "IMX", "GALA", "SAND", "MANA", "AXS",
+  "SANC", "ORE", "BP", "MPLX", "GEOD", "GRASS", "IO", "2Z", "CRED", "CARDS", "AUTO", "FRONTIER", "XO",
   // Tokenized equities, ETFs & securities tickers
   "SQQQ", "TQQQ", "UVXY", "SPY", "QQQ", "VOO", "IVV", "IWM", "DIA", "GLD", "SLV", "TLT",
   "NVDA", "TSLA", "AAPL", "MSFT", "AMZN", "GOOGL", "GOOG", "META", "NFLX", "AMD", "INTC", "MU",
@@ -448,27 +450,41 @@ const NON_MEME_SYMBOLS = new Set([
 ]);
 
 const NON_MEME_NAME_RE =
-  /\b(xstock|prestocks|securities|proshares|ishares|vanguard|spdr|etf|wrapped|coinbase wrapped|wormhole|allbridge|liquid staked|staked sol|jupiter perps|treasury|t-bill|short qqq|ultra vix|ondo)\b/i;
+  /\b(xstock|prestocks|securities|proshares|ishares|vanguard|spdr|etf|wrapped|coinbase wrapped|wormhole|allbridge|liquid staked|staked sol|leveraged sol|jupiter perps|jupiter lend|treasury|t-bill|short qqq|ultra vix|ondo|tokenized|reinsurance|strategy token|tether gold|sanctum|metaplex|doublezero|geodnet|credible finance|collector crypt|world liberty|syrup|hastra|backpack|monero|quantus)\b/i;
 
-const MEME_LAUNCHPAD_RE = /(pump|bonk|letsbonk|met-dbc|meteora|launchlab|moonshot|boop|believe|bags)/i;
+const MEME_LAUNCHPAD_RE = /(pump|bonk|letsbonk|met-dbc|meteora|launchlab|moonshot|boop|believe|bags|stonkfun)/i;
 
 /**
  * Returns true only for genuine Solana memecoins — strictly excluding tokenized stocks, Pre-IPO,
- * ETFs, stablecoins, wrapped/bridged L1s (ZEC, cbBTC, wNEAR, HYPE, TRX), LSTs, and DeFi majors.
+ * ETFs, stablecoins, lending/yield receipts, gold/RWA, wrapped/bridged L1s, LSTs, and DeFi/DePIN majors.
  */
 export function isPureMemecoin(a: TrenchAsset, equityMints?: ReadonlySet<string>): boolean {
   if (!a.mint) return false;
   if (a.assetClass !== "meme") return false;
   if (equityMints?.has(a.mint)) return false;
-  // Genuine meme launchpad launches are always memecoins
-  if (a.launchpad && MEME_LAUNCHPAD_RE.test(a.launchpad)) return true;
 
   const sym = (a.symbol || "").trim();
   const symUp = sym.toUpperCase();
+  const name = (a.name || "").trim();
+
+  // Exclude protocol native tokens launched on their own bonding curve (e.g. Meteora MET)
+  if (symUp === "MET" && /^meteora\b/i.test(name)) return false;
+
+  // Genuine meme launchpad launches are always memecoins
+  if (a.launchpad && MEME_LAUNCHPAD_RE.test(a.launchpad)) return true;
+
   if (NON_MEME_SYMBOLS.has(symUp)) return false;
+  // Dollar/Euro stablecoins & lending receipts (USD1, JupUSD, hyUSD, USDGO, syrupUSDC, USD.infra, USDv, jlUSDC)
+  if (/(?:USD|EURC|EURS)/i.test(sym)) return false;
+  // Jupiter Lend receipts (jlWSOL, jlSOL, jlUSDC) & Syrup yield wrappers
+  if (/^(?:jl|syrup)[A-Z]/i.test(sym)) return false;
+  // Liquid/leveraged SOL derivatives (xSOL, jitoSOL, mSOL, bSOL, dSOL, bonkSOL)
+  if (/^[a-z0-9]{1,8}SOL$/.test(sym)) return false;
+  // Commodity gold tokens (XAUt0, XAUT)
+  if (/^XAUT/i.test(sym)) return false;
   // xStocks tokenized equities (NVDAx, TSLAx, SPYx, BRK.Bx, SPCXx, CRCLx)
   if (/^[A-Z0-9.]{2,6}x$/.test(sym)) return false;
-  if (NON_MEME_NAME_RE.test(a.name || "")) return false;
+  if (NON_MEME_NAME_RE.test(name)) return false;
   return true;
 }
 

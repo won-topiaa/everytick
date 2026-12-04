@@ -206,6 +206,14 @@ test("Explore Memes tab excludes ZEC, cbBTC, tokenized stocks/ETFs, and DeFi maj
   assert.equal(isPureMemecoin(sqqq), false);
   assert.equal(isPureMemecoin(mu), false);
   assert.equal(isPureMemecoin(jlp), false);
+  assert.equal(isPureMemecoin(mk("jlUSDC1111111111111111111111111111111111111", "jlUSDC", "Jupiter Lend USDC")), false);
+  assert.equal(isPureMemecoin(mk("USD1111111111111111111111111111111111111111", "USD1", "World Liberty Financial USD")), false);
+  assert.equal(isPureMemecoin(mk("JupUSD1111111111111111111111111111111111111", "JupUSD", "Jupiter USD")), false);
+  assert.equal(isPureMemecoin(mk("CASH111111111111111111111111111111111111111", "CASH", "CASH")), false);
+  assert.equal(isPureMemecoin(mk("XAUt011111111111111111111111111111111111111", "XAUt0", "Tether Gold")), false);
+  assert.equal(isPureMemecoin(mk("XMR1111111111111111111111111111111111111111", "XMR", "Monero")), false);
+  assert.equal(isPureMemecoin(mk("xSOL111111111111111111111111111111111111111", "xSOL", "Hylo Leveraged SOL")), false);
+  assert.equal(isPureMemecoin(mk("MET1111111111111111111111111111111111111111", "MET", "Meteora", "met-dbc")), false);
   assert.equal(isPureMemecoin(useless), true);
   assert.equal(isPureMemecoin(pqc), true);
   assert.equal(isPureMemecoin(trump), true);
