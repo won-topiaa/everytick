@@ -17,6 +17,6 @@ export async function POST(req: Request) {
     alphaJoin(email, { handle: cleanHandle(b.handle), wallet, ref: readCookie(req, "et_ref") || null, ip });
     const c = alphaCounts();
     // the same answer for a new and a known address
-    return Response.json({ ok: true, seats: c.seats, left: c.left, mail: c.mail }, { headers });
+    return Response.json({ ok: true, seats: c.seats, left: c.left, mail: false, approvalRequired: true }, { headers });
   } catch (e) { return Response.json({ error: String((e as Error).message) }, { status: 429, headers }); }
 }

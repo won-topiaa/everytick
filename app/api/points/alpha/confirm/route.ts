@@ -11,6 +11,6 @@ export async function GET(req: Request) {
   let done: ReturnType<typeof alphaConfirm> = null;
   try { done = /^[A-Za-z0-9_-]{20,64}$/.test(t) ? alphaConfirm(t) : null; } catch { return back("/alpha?e=busy"); }
   if (!done) return back("/alpha?e=link");
-  const to = done.status.state === "tester" && u.searchParams.get("go") === "trade" ? "/trade" : "/alpha";
+  const to = done.status.state === "tester" && u.searchParams.get("go") === "trade" ? "/os" : "/alpha";
   return new Response(null, { status: 302, headers: { location: to, "set-cookie": alphaCookie(done.token, done.status.state === "tester"), "cache-control": "no-store" } });
 }
