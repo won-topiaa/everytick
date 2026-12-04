@@ -426,6 +426,52 @@ export function normalizePreIpoToken(raw: unknown): TrenchAsset {
   };
 }
 
+
+const NON_MEME_SYMBOLS = new Set([
+  // Major L1s, wrapped & bridged assets
+  "SOL", "WSOL", "BTC", "WBTC", "CBBTC", "TBTC", "ZBTC", "LBTC", "ETH", "WETH", "STETH", "WSTETH",
+  "ZEC", "HYPE", "TRX", "NEAR", "WNEAR", "SUI", "APT", "AVAX", "BNB", "WBNB", "MATIC", "POL",
+  "ARB", "OP", "STRK", "ADA", "XRP", "LTC", "BCH", "DOT", "ATOM", "TON", "SEI", "TIA", "INJ",
+  "XLM", "ALGO", "HBAR", "FIL", "ICP", "VET", "CRO", "KAS", "TAO", "FET", "RENDER", "RNDR",
+  // Stablecoins & commodities
+  "USDC", "USDT", "USDG", "PYUSD", "USDS", "DAI", "FRAX", "TUSD", "BUSD", "EURC", "USDE", "SUSDE",
+  "FDUSD", "USDY", "OUSG", "PAXG", "XAUT", "KAG", "KAU",
+  // Solana LSTs & DeFi / Infra protocols
+  "JITOSOL", "MSOL", "BSOL", "INF", "JUPSOL", "DSOL", "HSOL", "STSOL", "SCNSOL", "COMPASS",
+  "JUP", "JLP", "RAY", "ORCA", "JTO", "PYTH", "KMNO", "DRIFT", "TNSR", "HNT", "MOBILE", "IOT",
+  "W", "ONDO", "WLFI", "LINK", "UNI", "AAVE", "MKR", "LDO", "PENDLE", "ENA", "EIGEN", "SNX",
+  "CRV", "COMP", "SUSHI", "1INCH", "GRT", "IMX", "GALA", "SAND", "MANA", "AXS",
+  // Tokenized equities, ETFs & securities tickers
+  "SQQQ", "TQQQ", "UVXY", "SPY", "QQQ", "VOO", "IVV", "IWM", "DIA", "GLD", "SLV", "TLT",
+  "NVDA", "TSLA", "AAPL", "MSFT", "AMZN", "GOOGL", "GOOG", "META", "NFLX", "AMD", "INTC", "MU",
+  "COIN", "MSTR", "PLTR", "HOOD", "CRCL", "SPCX", "ANT", "OPENAI", "SPACEX", "ANDURIL", "BRK.B",
+]);
+
+const NON_MEME_NAME_RE =
+  /\b(xstock|prestocks|securities|proshares|ishares|vanguard|spdr|etf|wrapped|coinbase wrapped|wormhole|allbridge|liquid staked|staked sol|jupiter perps|treasury|t-bill|short qqq|ultra vix|ondo)\b/i;
+
+const MEME_LAUNCHPAD_RE = /(pump|bonk|letsbonk|met-dbc|meteora|launchlab|moonshot|boop|believe|bags)/i;
+
+/**
+ * Returns true only for genuine Solana memecoins — strictly excluding tokenized stocks, Pre-IPO,
+ * ETFs, stablecoins, wrapped/bridged L1s (ZEC, cbBTC, wNEAR, HYPE, TRX), LSTs, and DeFi majors.
+ */
+export function isPureMemecoin(a: TrenchAsset, equityMints?: ReadonlySet<string>): boolean {
+  if (!a.mint) return false;
+  if (a.assetClass !== "meme") return false;
+  if (equityMints?.has(a.mint)) return false;
+  // Genuine meme launchpad launches are always memecoins
+  if (a.launchpad && MEME_LAUNCHPAD_RE.test(a.launchpad)) return true;
+
+  const sym = (a.symbol || "").trim();
+  const symUp = sym.toUpperCase();
+  if (NON_MEME_SYMBOLS.has(symUp)) return false;
+  // xStocks tokenized equities (NVDAx, TSLAx, SPYx, BRK.Bx, SPCXx, CRCLx)
+  if (/^[A-Z0-9.]{2,6}x$/.test(sym)) return false;
+  if (NON_MEME_NAME_RE.test(a.name || "")) return false;
+  return true;
+}
+
 export function filterExploreAssets(opts: {
   memes: TrenchAsset[];
   stocks: TrenchAsset[];
@@ -444,8 +490,12 @@ export function filterExploreAssets(opts: {
       return true;
     });
 
+  const equityMints = new Set<string>();
+  for (const st of opts.stocks) if (st.mint) equityMints.add(st.mint);
+  for (const pr of opts.preipo) if (pr.mint) equityMints.add(pr.mint);
+
   let pool: TrenchAsset[];
-  if (opts.category === "memes") pool = dedup(opts.memes);
+  if (opts.category === "memes") pool = dedup(opts.memes).filter((a) => isPureMemecoin(a, equityMints));
   else if (opts.category === "stocks") pool = dedup(opts.stocks);
   else if (opts.category === "preipo") pool = dedup(opts.preipo);
   else if (opts.category === "ai") pool = dedup([...opts.preipo, ...opts.stocks.filter((s) => (s.sector || "").toLowerCase().includes("ai"))]);

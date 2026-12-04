@@ -5,6 +5,7 @@ import {
   chartScale,
   compactUsd,
   filterExploreAssets,
+  isPureMemecoin,
   formatSpotPrice,
   mcTierClass,
   normalizePreIpoToken,
@@ -184,4 +185,42 @@ test("security: safeExternalUrl blocks javascript/data/http/localhost/SSRF and d
     price: 864.3,
   });
   assert.equal(openai.assetClass, "preipo");
+});
+
+test("Explore Memes tab excludes ZEC, cbBTC, tokenized stocks/ETFs, and DeFi majors while keeping real memecoins", () => {
+  const mk = (mint: string, symbol: string, name: string, launchpad: string | null = null) =>
+    normalizePulseToken({ mint, symbol, name, launchpad, vol24h: 100_000 }, "live");
+  const zec = mk("A7bdiY1111111111111111111111111111111111111", "ZEC", "Zcash");
+  const cbbtc = mk("cbbtcf1111111111111111111111111111111111111", "cbBTC", "Coinbase Wrapped BTC");
+  const nvdax = mk("Xsc9qv1111111111111111111111111111111111111", "NVDAx", "NVIDIA xStock");
+  const sqqq = mk("SQQQAa1111111111111111111111111111111111111", "SQQQ", "ProShares UltraPro Short QQQ");
+  const mu = mk("MUxEsU1111111111111111111111111111111111111", "MU", "Micron Technology - Backpack Securities");
+  const jlp = mk("27G8Mt1111111111111111111111111111111111111", "JLP", "Jupiter Perps");
+  const useless = mk("Dz9mQ91111111111111111111111111111111111111", "USELESS", "USELESS COIN", "letsbonk.fun");
+  const pqc = mk("7K52aY1111111111111111111111111111111111111", "PQC", "Post-Quantum Cat", "pump.fun");
+  const trump = mk("6p6xgH1111111111111111111111111111111111111", "TRUMP", "OFFICIAL TRUMP", null);
+
+  assert.equal(isPureMemecoin(zec), false);
+  assert.equal(isPureMemecoin(cbbtc), false);
+  assert.equal(isPureMemecoin(nvdax), false);
+  assert.equal(isPureMemecoin(sqqq), false);
+  assert.equal(isPureMemecoin(mu), false);
+  assert.equal(isPureMemecoin(jlp), false);
+  assert.equal(isPureMemecoin(useless), true);
+  assert.equal(isPureMemecoin(pqc), true);
+  assert.equal(isPureMemecoin(trump), true);
+
+  const filtered = filterExploreAssets({
+    memes: [zec, cbbtc, nvdax, sqqq, mu, jlp, useless, pqc, trump],
+    stocks: [],
+    preipo: [],
+    category: "memes",
+    subFilter: "trending",
+    watchlist: new Set(),
+    query: "",
+  });
+  assert.deepEqual(
+    filtered.map((x) => x.symbol).sort(),
+    ["PQC", "TRUMP", "USELESS"],
+  );
 });
