@@ -13,11 +13,12 @@ import Anthropic from "@anthropic-ai/sdk";
 import { ROLE, WEB_URL, WORKER_URL } from "@/lib/server/role";
 import { shared } from "@/lib/server/shared";
 import { symbolNews } from "@/features/asset/server/symbolnews";
-import { barsFromCols, chartFacts, factsText, isKorean, timeIn, type Headline, type Subject, type TokenNumbers, type Zone } from "@/features/ask/model/facts";
+import { barsFromCols, chartFacts, type Bar, factsText, isKorean, timeIn, type Headline, type Subject, type TokenNumbers, type Zone } from "@/features/ask/model/facts";
 import { releaseLines, stockLines, usSession, type ReleaseIndicator, type StockFacts } from "@/features/ask/model/stock";
 import { ISSUERS, readStockMint, underlyingOf } from "@/features/stocks/model/mint2022";
 import { rpc } from "@/lib/server/rpc";
 import { subjectForMint } from "../model/scope";
+import { PERIOD_INTERVALS } from "../model/period";
 import { RANGE_MAX_BARS, frameSummaries, periodBars, periodStudies, studyLines, type AskRange } from "../model/studies";
 import { FRAME_OF, drawingLines, lastClosure, myTrades, premiumInterval, premiumStats, shareLines, similarityLines, tradeLines, type Drawing, type Print, type SimilarityReport } from "../model/context";
 import { parseInput } from "@/features/similarity/model";
@@ -46,7 +47,7 @@ Facts
 Reading the chart
 - You may describe support and resistance: the price zones in DATA the chart turned at more than once, with how many times and when. You may describe the trend: the highs and lows over the period and where the price sits against the 20- and 50-candle averages.
 - Present them as what the chart has shown so far. Never turn them into a forecast or a trade: no "it will bounce", "a good place to buy", "if it breaks out it goes to X". In an answer that uses them, say once that past zones do not promise the future.
-- The chart period is the one DATA names (the range on the user's screen, a range they selected, or the latest candles): answer about it unless the question names another.
+- The chart period is the one DATA names (the range on the user's screen, a range they selected or set themselves, or the latest candles): answer about it unless the question names another.
 - Chart studies in DATA (RSI, ATR, Bollinger Bands, VWAP, closes in a row, distance from the high, volume against before, longer timeframes) are descriptions: say what each measures in plain words and where the value sits. Never call them signals or read them as what comes next (no "oversold so it will rise", "a buy signal"). Where DATA says not enough candles or not available, say so; never estimate.
 - The token against the share (its gap over the period, its move while the US market was shut against the share's next opening gap) is what happened; never predict the next gap.
 - Similar past patterns are past statistics: always give the sample size with them (for example "3 of 5"), say once that the past does not guarantee the future, and never turn them into a forecast, odds of the next move or a trade.
@@ -170,7 +171,7 @@ const capLines = (L: string[], max: number) => { const out: string[] = []; let n
  * is the asker's own (their trades, balance and drawings): it goes to the model after DATA but never into a report,
  * and `mine` says it holds something that is only theirs (the answer cache then keeps it to this wallet).
  */
-export async function gather(q: AskInput, tz: Zone, me?: Asker): Promise<{ data: string; personal: string; mine: boolean; news: Headline[]; lastCandle: number | null }> {
+export async function gather(q: AskInput, tz: Zone, me?: Asker): Promise<{ data: string; personal: string; mine: boolean; news: Headline[]; lastCandle: number | null; applied: Applied | null }> {
   const base = tokenService() + "/api/tokens/" + encodeURIComponent(q.mint);
   const s = q.subject;
   const newsQuery = s.assetClass === "stock" && s.ticker ? symbolNews(s.ticker) : s.assetClass === "preipo" ? symbolNews(s.name) : symbolNews(s.name, { token: true, ticker: s.symbol });
@@ -180,10 +181,24 @@ export async function gather(q: AskInput, tz: Zone, me?: Asker): Promise<{ data:
     newsQuery.then((r) => r.items as Headline[]).catch(() => [] as Headline[]),
     me ? balanceOf(me.wallet, q.mint) : Promise.resolve(null),
   ]);
-  const all = barsFromCols(candles?.cols).slice(-(RANGE_MAX_BARS + 400));
+  const custom = q.range?.kind === "custom" ? q.range : null;
+  // a period the user set may lie before the latest candles: read back to it, a few pages at most
+  let all = custom ? await reachBack(base, q.interval, barsFromCols(candles?.cols), custom.from) : barsFromCols(candles?.cols).slice(-(RANGE_MAX_BARS + 400));
+  // each interval keeps a limited history: when this one starts after the period does, a longer one may reach it
+  if (custom && all.length && all[0].t > custom.from + q.interval) {
+    for (const iv of PERIOD_INTERVALS.filter((x) => x > q.interval)) {
+      const longer = barsFromCols((await json<{ cols?: Record<string, number[]> }>(base + "/candles?interval=" + iv, 6000))?.cols);
+      if (!longer.length || longer[0].t >= all[0].t) continue;
+      all = longer;
+      q = { ...q, interval: iv };
+      if (longer[0].t <= custom.from + iv) break;
+    }
+  }
   const period = periodBars(all, q.range);
   const chart = chartFacts(period.bars, q.interval, period.bars.length);
-  const used = (news || []).filter((h) => typeof h?.title === "string").slice(0, 8);
+  const titled = (news || []).filter((h) => typeof h?.title === "string");
+  // a set period: the headlines from it (a day either side), never today's in their place
+  const used = (custom ? titled.filter((h) => typeof h.time === "number" && h.time >= (custom.from - 86_400) * 1000 && h.time <= (custom.to + 86_400) * 1000) : titled).slice(0, 8);
   const now = Date.now(), nowSec = Math.floor(now / 1000), when = timeIn(tz);
   const latest = all.length ? all[all.length - 1] : null;
   const more: string[] = [];
@@ -213,6 +228,9 @@ export async function gather(q: AskInput, tz: Zone, me?: Asker): Promise<{ data:
       if (!thin) more.push(...shareLines(premiumStats(tokenPiBars, sharePiBars, chart.from, chart.to), pi, lastClosure(token5Bars, share5Bars, nowSec), when));
     }
   }
+  if (custom && chart) more.unshift(used.length
+    ? "Headlines: only those our news search has from this period (" + when(custom.from) + " to " + when(custom.to) + ", a day either side) are listed."
+    : "Headlines: our news search has none from this period (" + when(custom.from) + " to " + when(custom.to) + "). For what happened in it, web search (when offered) should look for news dated in this period; say plainly if nothing is found. From pages, report the events only: prices, % moves and volumes come from the candles above, and no analyst ratings or price targets.");
   if (chart) more.unshift(...studyLines(periodStudies(period.bars, period.upto, q.interval), frameSummaries(all.filter((x) => x.t <= chart.to), q.interval, nowSec), q.interval, q.range, period.note));
   // stocks on the share's own longer history (extended hours); a Pre-IPO token on its own candles
   if (chart) {
@@ -220,7 +238,7 @@ export async function gather(q: AskInput, tz: Zone, me?: Asker): Promise<{ data:
     if (symbol) more.push(...similarityLines(await similar(market, symbol, q.interval, Math.min(chart.to, nowSec)), SIMILAR_HORIZONS, SIMILAR_WINDOW, q.interval,
       market === "stock" ? "the share " + symbol + "'s own candles (with extended hours)" : "this token's own candles", when));
   }
-  more.push(...releaseLines(await releaseList().catch(() => []), now, chart?.from ?? null, when));
+  more.push(...releaseLines(await releaseList().catch(() => []), now, chart?.from ?? null, when, 14, custom && chart ? chart.to : null));
   const personal: string[] = [];
   let mine = false;
   if (me) {
@@ -238,7 +256,31 @@ export async function gather(q: AskInput, tz: Zone, me?: Asker): Promise<{ data:
   return {
     data: factsText(s, token, chart, used, now, tz, capLines(more, DATA_MAX)),
     personal: capLines(personal, PERSONAL_MAX).join("\n"), mine, news: used, lastCandle: chart?.to ?? null,
+    applied: chart ? {
+      kind: q.range?.kind ?? "latest", from: chart.from, to: chart.to, interval: q.interval, bars: chart.bars,
+      asked: q.range ? { from: q.range.from, to: q.range.to } : null,
+      // the period began before the first candle we have: it is read from that candle
+      startsLate: !!q.range && chart.from > q.range.from + q.interval ? chart.from : null,
+    } : null,
   };
+}
+
+/** what a question actually read: the period, the candle interval and where it differs from the one asked */
+export interface Applied { kind: AskRange["kind"] | "latest"; from: number; to: number; interval: number; bars: number; asked: { from: number; to: number } | null; startsLate: number | null }
+
+/** older candle pages until `from` (and the studies' warm-up before it) is covered: three pages of 1,000 at most */
+async function reachBack(base: string, interval: number, bars: Bar[], from: number): Promise<Bar[]> {
+  const want = from - 200 * interval;
+  let out = bars;
+  for (let i = 0; i < 3 && (!out.length || out[0].t > want); i++) {
+    const before = out.length ? out[0].t : Math.floor(Date.now() / 1000);
+    const page = await json<{ cols?: Record<string, number[]>; more?: boolean }>(base + "/candles?interval=" + interval + "&before=" + before, 8000);
+    const older = barsFromCols(page?.cols).filter((b) => b.t < before);
+    if (!older.length) break;
+    out = [...older, ...out];
+    if (!page?.more) break;
+  }
+  return out;
 }
 
 let client: Anthropic | null = null;

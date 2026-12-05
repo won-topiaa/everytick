@@ -7,9 +7,9 @@
  */
 import { calculateStudies } from "../../../lib/chart/indicators.js";
 import { PERIOD_BARS, intervalName, type Bar } from "./facts.ts";
+import { RANGE_MAX_BARS, periodError, periodInterval, type PeriodError } from "./period.ts";
 
-/** the most candles a question's period may hold (more than any chart shows across one screen) */
-export const RANGE_MAX_BARS = 2000;
+export { RANGE_MAX_BARS };
 /** the candles the studies read: enough before the period for the 20- and 14-candle studies to settle */
 const WARMUP = 200;
 /** the timeframes the multi-timeframe summary may use, longer than the chart's own */
@@ -17,7 +17,29 @@ const FRAMES = [900, 3600, 14_400, 86_400];
 /** a longer timeframe is shown only when it holds this many whole candles */
 const FRAME_MIN = 15;
 
-export interface AskRange { from: number; to: number; kind: "view" | "selection" }
+/** view: on screen; selection: drawn on the chart; custom: start and end the user set in the Ask box */
+export interface AskRange { from: number; to: number; kind: "view" | "selection" | "custom" }
+
+/**
+ * A period the user set (kind "custom"), checked here whatever the browser checked, with the interval to read it on.
+ * Never null-and-carry-on: a period that cannot be read is an error the user sees.
+ */
+export function checkCustom(raw: unknown, chartInterval: number, nowSec: number):
+  { ok: true; range: AskRange; interval: number } | { ok: false; error: PeriodError } {
+  const r = raw && typeof raw === "object" ? raw as Record<string, unknown> : null;
+  const bad = periodError(r ? { from: r.from, to: r.to } : null, nowSec);
+  if (bad) return { ok: false, error: bad };
+  const range = { from: r!.from as number, to: r!.to as number, kind: "custom" as const };
+  const interval = periodInterval(range, chartInterval);
+  return interval ? { ok: true, range, interval } : { ok: false, error: "long" };
+}
+
+/** a period the user set that holds fewer than two of our candles: said so, never swapped for the latest candles */
+export class PeriodUnavailable extends Error {
+  readonly earliest: number | null;
+  readonly latest: number | null;
+  constructor(earliest: number | null, latest: number | null) { super("No candles in the period"); this.name = "PeriodUnavailable"; this.earliest = earliest; this.latest = latest; }
+}
 
 /**
  * The period the browser says is on screen (or selected), checked: whole seconds, in order, not in the future, at
@@ -27,6 +49,7 @@ export interface AskRange { from: number; to: number; kind: "view" | "selection"
 export function checkRange(raw: unknown, interval: number, nowSec: number): AskRange | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
+  if (r.kind === "custom") return null;
   const from = r.from, to = r.to;
   if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to)) return null;
   const f = from as number, t = to as number;
@@ -48,6 +71,7 @@ export function periodBars(all: Bar[], range: AskRange | null, keep = PERIOD_BAR
       const early = all.length && range.from < all[0].t;
       return { bars, upto, note: early ? "The period asked about starts before the earliest candle available here; it is covered from the earliest one." : null };
     }
+    if (range.kind === "custom") throw new PeriodUnavailable(all[0]?.t ?? null, all[all.length - 1]?.t ?? null);
     const bars2 = all.slice(-keep);
     return { bars: bars2, upto: all.slice(-(keep + WARMUP)), note: "The period asked about holds fewer than two candles available here; the latest " + bars2.length + " candles are used instead." };
   }
@@ -150,7 +174,7 @@ const NONE = "not enough candles";
 /** the studies and the longer timeframes as lines for the data block */
 export function studyLines(s: PeriodStudies | null, frames: FrameSummary[], interval: number, range: AskRange | null, note: string | null): string[] {
   const L: string[] = [];
-  L.push(range ? "The chart period below is the " + (range.kind === "selection" ? "range the user selected on the chart" : "range visible on the user's chart") + "."
+  L.push(range ? "The chart period below is the " + (range.kind === "custom" ? "period the user set themselves (start and end typed in)" : range.kind === "selection" ? "range the user selected on the chart" : "range visible on the user's chart") + "."
     : "The chart period below is the latest " + PERIOD_BARS + " candles (no range was sent from the chart).");
   if (note) L.push(note);
   if (!s) return L;

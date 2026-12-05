@@ -65,6 +65,8 @@ test("releases ahead and inside the chart period", () => {
   assert.match(L, /during the chart period: CPI 2026-12-01T15:00Z 0\.35 % m\/m \(previous 0\.65 % m\/m\)/);
   assert.doesNotMatch(L, /FOMC/, "outside both windows");
   assert.match(releaseLines([], now, null, (t) => utc(t)).join("\n"), /none scheduled/);
+  // a period the user set that ended before the CPI release does not list it
+  assert.doesNotMatch(releaseLines(ind, now, s - 6 * 86_400, (t) => utc(t), 14, s - 3 * 86_400).join("\n"), /during the chart period/);
 });
 
 test("a token with almost no liquidity gets no gap, its price may be stale", () => {

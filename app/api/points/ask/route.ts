@@ -15,7 +15,7 @@ import { alphaRefuse } from "@/features/points/server/alphapass";
 import { sessionFrom } from "@/features/points/server/http";
 import { ASK_MAX, HISTORY_TURNS, isKorean, refuseQuestion } from "@/features/ask/model/facts";
 import { remember } from "@/features/ask/server/reports";
-import { checkRange } from "@/features/ask/model/studies";
+import { PeriodUnavailable, checkCustom, checkRange } from "@/features/ask/model/studies";
 import { checkDrawings } from "@/features/ask/model/context";
 import { createHash } from "node:crypto";
 export const dynamic = "force-dynamic";
@@ -49,6 +49,15 @@ export function GET(req: Request) {
   }
 }
 
+const PERIOD_ERRORS: Record<string, string> = {
+  empty: "Set both the start and the end of the period.",
+  order: "The period's start must come before its end.",
+  future: "The period cannot end in the future.",
+  early: "The period starts too early.",
+  short: "The period is too short: make it at least a few minutes.",
+  long: "The period is too long: about five years of daily candles at most.",
+};
+
 export async function POST(req: Request) {
   const denied = alphaRefuse(req);
   if (denied) return denied;
@@ -63,6 +72,11 @@ export async function POST(req: Request) {
   const bad = refuseQuestion(question);
   if (!MINT.test(mint)) return Response.json({ error: "Open a token first." }, { status: 400 });
   if (bad) return Response.json({ error: bad }, { status: 400 });
+  // a period the user set: checked before anything is counted, and refused (never swapped) when it cannot be read
+  const chartInterval = Math.min(604_800, Math.max(1, Math.round(Number(b?.interval)) || 3600));
+  const nowSec = Math.floor(Date.now() / 1000);
+  const set = (b?.range as { kind?: unknown } | null)?.kind === "custom" ? checkCustom(b!.range, chartInterval, nowSec) : null;
+  if (set && !set.ok) return Response.json({ error: PERIOD_ERRORS[set.error], code: "period-" + set.error }, { status: 400 });
   // five questions at once, then one more every five minutes, per wallet and per address
   if (!allow("askw:" + wallet, 1, 1 / 300, 5) || !allow("ask:" + clientIp(req), 1, 1 / 300, 5)) return refused("burst");
   let subject;
@@ -72,12 +86,12 @@ export async function POST(req: Request) {
     return Response.json({ error: "The stock list is unavailable. Try again later." }, { status: 503 });
   }
   if (!subject) return Response.json({ error: "Ask is available only for listed stocks and Pre-IPO companies." }, { status: 400 });
-  const interval = Math.min(604_800, Math.max(1, Math.round(Number(b?.interval)) || 3600));
+  const interval = set?.ok ? set.interval : chartInterval;
   const q: AskInput = {
     mint,
     interval,
     // only the two ends of the period come from the browser; every figure is computed here from our candles
-    range: checkRange(b?.range, interval, Math.floor(Date.now() / 1000)),
+    range: set?.ok ? set.range : checkRange(b?.range, interval, nowSec),
     subject,
     question,
     history: (Array.isArray(b?.history) ? b!.history as { role?: unknown; text?: unknown }[] : [])
@@ -92,13 +106,16 @@ export async function POST(req: Request) {
   // the asker's own: the signed-in wallet only; drawings live in their browser and are checked, never trusted
   try { gathered = await gather(q, ko ? "KST" : "UTC", { wallet, drawings: checkDrawings(b?.drawings, Math.floor(Date.now() / 1000)) }); }
   catch (e) {
+    if (e instanceof PeriodUnavailable) return Response.json({ error: "There are no candles for this token in the period you set.", code: "period-nodata", earliest: e.earliest, latest: e.latest }, { status: 422 });
     console.warn("[ask-data]", e instanceof Error ? e.name : "unavailable");
     return Response.json({ error: "The chart data is unavailable. Try again later." }, { status: 503 });
   }
-  const { data, personal, mine, news, lastCandle } = gathered;
+  const { data, personal, mine, news, lastCandle, applied } = gathered;
+  // a set period may have been read on a longer interval than asked (the one whose history reaches it)
+  if (applied && q.range?.kind === "custom") q.interval = applied.interval;
   // links only from our news search, only https addresses with no user name in them
   const links = news.map((h) => ({ title: h.title, source: h.source ?? null, time: h.time ?? null, url: safeUrl(h.url) ? h.url : null }));
-  const key = q.history.length ? null : cacheKey({ ko, question: q.question, mint, interval: q.interval, lastCandle, range: q.range ? q.range.from + "-" + q.range.to : "latest",
+  const key = q.history.length ? null : cacheKey({ ko, question: q.question, mint, interval: q.interval, lastCandle, range: q.range ? q.range.kind + ":" + q.range.from + "-" + q.range.to : "latest",
     owner: mine ? createHash("sha256").update("ask-owner:" + wallet).digest("hex").slice(0, 24) : null,
     headlines: createHash("sha256").update(JSON.stringify(news.map((h) => [h.title, h.time ?? null]))).digest("hex").slice(0, 16) });
   const hit = key ? answers.get(key) : null;
@@ -123,7 +140,7 @@ export async function POST(req: Request) {
       const send = (o: object) => { try { ctrl.enqueue(enc.encode(JSON.stringify(o) + "\n")); } catch { /* closed */ } };
       // a report keeps the shared DATA only, never the asker's own lines
       const id = remember({ mint: q.mint, symbol: q.subject.symbol, interval: q.interval, question: q.question, data });
-      send({ id, news: links, left: left ?? null });
+      send({ id, news: links, left: left ?? null, period: applied });
       if (hit) {
         // the same opening question a moment ago: the same answer, free
         send({ t: hit.text });

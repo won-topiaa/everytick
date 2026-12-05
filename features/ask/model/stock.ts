@@ -153,11 +153,11 @@ export function stockLines(f: StockFacts, s: Session, when: (t: number) => strin
 export interface ReleaseIndicator { name: string; full: string; tier: number; label: string | null; unit: string | null; digits: number; next: number | null; past: { time: number; value: number | null; previous: number | null }[] }
 
 /** the releases ahead in the next `days`, and those inside the chart period, as DATA lines */
-export function releaseLines(ind: ReleaseIndicator[], nowMs: number, from: number | null, when: (t: number) => string, days = 14): string[] {
-  const now = nowMs / 1000;
+export function releaseLines(ind: ReleaseIndicator[], nowMs: number, from: number | null, when: (t: number) => string, days = 14, to: number | null = null): string[] {
+  const now = nowMs / 1000, until = to == null ? now : Math.min(to, now);
   const ahead = ind.filter((i) => i.next && i.next > now && i.next < now + days * 86_400).sort((a, b) => a.next! - b.next!).slice(0, 6);
   const fmt = (v: number | null, i: ReleaseIndicator) => (v == null ? "n/a" : v.toFixed(i.digits) + (i.unit ? " " + i.unit : ""));
-  const during = from == null ? [] : ind.flatMap((i) => i.past.filter((p) => p.time >= from && p.time <= now).map((p) => ({ i, p })))
+  const during = from == null ? [] : ind.flatMap((i) => i.past.filter((p) => p.time >= from && p.time <= until).map((p) => ({ i, p })))
     .sort((a, b) => b.p.time - a.p.time).slice(0, 6);
   const L: string[] = [];
   L.push("US data releases in the next " + days + " days: " + (ahead.length ? ahead.map((i) => i.name + " (" + i.full + ") " + when(i.next!)).join("; ") : "none scheduled") + ".");
