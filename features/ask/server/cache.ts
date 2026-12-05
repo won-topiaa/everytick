@@ -1,16 +1,17 @@
 /**
  * Recent answers to opening questions (no earlier turns). The same wording in the same language about the same
  * token, interval, latest candle and headlines within five minutes is answered again at no cost. Follow-ups,
- * answers cut short and answers whose web search failed are not kept.
+ * answers cut short and answers whose web search failed are not kept. An answer written from the asker's own data
+ * (their trades, balance or drawings) is kept under their wallet (`owner`, a hash) and never given to anyone else.
  */
 export interface Source { title: string; url: string }
 export interface Cached { text: string; note: string | null; sources: Source[] }
 
 const TTL_MS = 300_000, SIZE = 200;
 
-export function cacheKey(k: { ko: boolean; question: string; mint: string; interval: number; lastCandle: number | null; headlines: string }): string {
+export function cacheKey(k: { ko: boolean; question: string; mint: string; interval: number; lastCandle: number | null; headlines: string; range: string; owner: string | null }): string {
   const q = k.question.normalize("NFKC").toLowerCase().replace(/[\s?？.!。~,]+/g, " ").trim();
-  return JSON.stringify([k.ko ? "ko" : "en", q, k.mint, k.interval, k.lastCandle, k.headlines]);
+  return JSON.stringify([k.ko ? "ko" : "en", q, k.mint, k.interval, k.lastCandle, k.headlines, k.range, k.owner]);
 }
 
 export class AnswerCache {
