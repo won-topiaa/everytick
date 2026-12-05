@@ -152,7 +152,8 @@ export interface Headline { title: string; source?: string; time?: number; url?:
 export function factsText(s: Subject, t: TokenNumbers | null, chart: ChartFacts | null, news: Headline[], now = Date.now(), tz: Zone = "UTC", more: string[] = []): string {
   when = timeIn(tz);
   const L: string[] = [];
-  L.push("As of " + when(Math.floor(now / 1000)) + ".");
+  const weekday = new Date(now + (tz === "KST" ? 9 * 3600_000 : 0)).toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" });
+  L.push("As of " + when(Math.floor(now / 1000)) + ", " + weekday + ".");
   const kind = s.assetClass === "stock" ? "tokenized stock" + (s.issuer ? " (" + s.issuer + ")" : "") + (s.ticker ? " tracking " + s.ticker : "")
     : s.assetClass === "preipo" ? "Pre-IPO token tracking a private company" : "Solana token";
   L.push("Asset: " + s.name + " (" + s.symbol + "), " + kind + (s.sector ? ", sector " + s.sector : "") + ".");
