@@ -72,3 +72,25 @@ export function periodLabel(p: UserPeriod, zone: { name: string; offset: number 
   const a = formatLocal(p.from, zone.offset).replace("T", " "), b = formatLocal(p.to, zone.offset).replace("T", " ");
   return a + " – " + (a.slice(0, 4) === b.slice(0, 4) ? b.slice(5) : b) + " " + zone.name;
 }
+
+/**
+ * A span dragged across the chart, as a period: the candle times under the two ends, in either order, held to the
+ * candles the chart has (a drag past the newest candle ends on it; the band shows where). Null without both ends.
+ */
+export function dragPeriod(a: number | null | undefined, b: number | null | undefined, bounds: { first: number; last: number } | null): UserPeriod | null {
+  if (!bounds || !Number.isFinite(a) || !Number.isFinite(b)) return null;
+  const hold = (t: number) => Math.round(Math.min(bounds.last, Math.max(bounds.first, t)));
+  const x = hold(a as number), y = hold(b as number);
+  return { from: Math.min(x, y), to: Math.max(x, y) };
+}
+
+/** a period that cannot be read, in the words the Ask box and the chart both show */
+export const PERIOD_TEXT: Record<PeriodError | "nodata", string> = {
+  empty: "Set both the start and the end.",
+  order: "The start must come before the end.",
+  future: "The end cannot be in the future.",
+  early: "The start is too early (set it after 2020-09-13).",
+  short: "The period is too short: make it at least a few minutes.",
+  long: "The period is too long: about five years of daily candles at most.",
+  nodata: "There are no candles for this token in the period you set.",
+};

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RANGE_MAX_BARS, formatLocal, parseLocal, periodError, periodInterval, periodLabel, periodZone } from "./period.ts";
+import { RANGE_MAX_BARS, dragPeriod, formatLocal, parseLocal, periodError, periodInterval, periodLabel, periodZone } from "./period.ts";
 import { PeriodUnavailable, checkCustom, checkRange, periodBars } from "./studies.ts";
 import { cacheKey } from "../server/cache.ts";
 import type { Bar } from "./facts.ts";
@@ -81,4 +81,20 @@ test("answers to different set periods are cached apart", () => {
   assert.notEqual(key("custom:1-2"), key("custom:1-3"));
   assert.notEqual(key("custom:1-2"), key("view:1-2"));
   assert.notEqual(key("custom:1-2"), key("latest"));
+});
+
+test("a span dragged on the chart is the candle times under its ends, either way round, held to the chart's candles", () => {
+  const bounds = { first: NOW - 10 * DAY, last: NOW - 3600 };
+  assert.deepEqual(dragPeriod(NOW - 2 * DAY, NOW - DAY, bounds), { from: NOW - 2 * DAY, to: NOW - DAY });
+  assert.deepEqual(dragPeriod(NOW - DAY, NOW - 2 * DAY, bounds), { from: NOW - 2 * DAY, to: NOW - DAY });
+  // past the newest candle (the empty slots ahead) the span ends on it, never in the future
+  assert.deepEqual(dragPeriod(NOW - DAY, NOW + DAY, bounds), { from: NOW - DAY, to: NOW - 3600 });
+  assert.deepEqual(dragPeriod(NOW - 99 * DAY, NOW - 9 * DAY, bounds), { from: NOW - 10 * DAY, to: NOW - 9 * DAY });
+  assert.equal(dragPeriod(null, NOW, bounds), null);
+  assert.equal(dragPeriod(NOW - DAY, NOW, null), null);
+  // a press without a drag is one candle: refused as too short, in the same words as typed dates
+  const tap = dragPeriod(NOW - DAY, NOW - DAY, bounds)!;
+  assert.equal(periodError(tap, NOW), "order");
+  assert.equal(periodError(dragPeriod(NOW - DAY, NOW - DAY + 60, bounds), NOW), "short");
+  assert.equal(periodError(dragPeriod(NOW - 2 * DAY, NOW - DAY, bounds), NOW), null);
 });
