@@ -129,3 +129,15 @@ test("1,000+ compositional cross-product sentences compile in < 2ms with 0% dead
   assert.equal(count, 1050);
   assert.ok(elapsed < 2500, `1050 compiles took ${elapsed.toFixed(1)}ms (expected < 2500ms)`);
 });
+
+test("the suggestions offered after a compile are English and compile to what they are labelled", () => {
+  const offered = new Map<string, string>();
+  for (const s of ["hi", "SOL 1 stake", "safely deposit USDC $500", "hedge oil $500", "loop JitoSOL 3x $500", "withdraw $250 from Kamino", "xyzzy"]) {
+    for (const a of compileUniversalIntent(s, CTX).alternatives) offered.set(a.prompt, a.label);
+  }
+  assert.ok(offered.size >= 5);
+  for (const [prompt, label] of offered) {
+    assert.doesNotMatch(prompt, /[\u3131-\uD79D]/, `${label}: ${prompt}`);
+    assert.notEqual(compileUniversalIntent(prompt, CTX).kind, "conversational_starter", `${label}: ${prompt}`);
+  }
+});

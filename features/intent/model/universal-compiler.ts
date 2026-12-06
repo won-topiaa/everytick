@@ -469,11 +469,11 @@ function pickTopMomentumPerp(markets: LiveMarketSnap[]): LiveMarketSnap {
 }
 
 const DEFAULT_ALTERNATIVES = [
-  { label: "Event Trigger", prompt: "Fed 90% 넘으면 BTC 숏 $300 익절 5%" },
-  { label: "Chained Loop", prompt: "SOL $500 사서 지토솔 스테이킹하고 3배 루핑" },
-  { label: "RWA Oil Hedge", prompt: "유가 $500 헷지해줘" },
-  { label: "Price Trigger", prompt: "$68 오면 SOL 5배 롱 $300" },
-  { label: "Best USDC APY", prompt: "USDC 오백불 안전하게 예치" },
+  { label: "Event Trigger", prompt: "if Fed odds go above 90% short BTC $300, take profit 5%" },
+  { label: "Chained Loop", prompt: "buy SOL $500 then stake JitoSOL then loop 3x" },
+  { label: "RWA Oil Hedge", prompt: "hedge oil $500" },
+  { label: "Price Trigger", prompt: "at $68 long SOL 5x $300" },
+  { label: "Best USDC APY", prompt: "safely deposit USDC $500" },
 ];
 
 // ----------------------------------------------------------------------------
@@ -540,11 +540,11 @@ function compileSingleClause(
         unit: "USDC",
       },
       alternatives: [
-        { label: "SOL 5x Long", prompt: "SOL 5배 롱 $100 익절 8% 손절 3%" },
-        { label: "Chained Loop", prompt: "SOL $500 사서 지토솔 스테이킹하고 3배 루핑" },
-        { label: "Event Trigger", prompt: "Fed 90% 넘으면 BTC 숏 $300 익절 5%" },
-        { label: "Oil Hedge", prompt: "유가 $500 헷지해줘" },
-        { label: "Best APY", prompt: "USDC $500 안전하게 예치" },
+        { label: "SOL 5x Long", prompt: "SOL 5x long $100, take profit 8%, stop loss 3%" },
+        { label: "Chained Loop", prompt: "buy SOL $500 then stake JitoSOL then loop 3x" },
+        { label: "Event Trigger", prompt: "if Fed odds go above 90% short BTC $300, take profit 5%" },
+        { label: "Oil Hedge", prompt: "hedge oil $500" },
+        { label: "Best APY", prompt: "safely deposit USDC $500" },
       ],
     });
   }
@@ -634,7 +634,7 @@ function compileSingleClause(
       alternatives: [
         { label: "Buy Prediction Now", prompt: `${ev.title} Yes $50` },
         { label: "Instant Perp Now", prompt: `${targetMkt.symbol} ${useLev}x ${side} $${usdAmt}` },
-        { label: "Delta-Neutral Hedge", prompt: `${targetMkt.symbol} $${usdAmt} 헷지해줘` },
+        { label: "Delta-Neutral Hedge", prompt: `hedge ${targetMkt.symbol} $${usdAmt}` },
       ],
     });
   }
@@ -686,7 +686,7 @@ function compileSingleClause(
       },
       alternatives: [
         { label: "Execute Now (Market)", prompt: `${mkt.symbol} ${useLev}x ${side} $${usdAmt}` },
-        { label: "Spot Only (No Lev)", prompt: `레버리지 쓰지 말고 ${mkt.symbol} $${usdAmt} 사줘` },
+        { label: "Spot Only (No Lev)", prompt: `buy ${mkt.symbol} $${usdAmt} spot, no leverage` },
       ],
     });
   }
@@ -766,9 +766,9 @@ function compileSingleClause(
         multiplyMint: pool?.mint,
       },
       alternatives: [
-        { label: "Plain Liquid Stake", prompt: `SOL 2개 ${targetSym} 스테이킹` },
-        { label: "Unwind Loop", prompt: `${targetSym} 루핑 청산` },
-        { label: "No-Liq xSOL", prompt: `청산 없는 SOL 2배 롱 $${usdAmt}` },
+        { label: "Plain Liquid Stake", prompt: `stake 2 SOL as ${targetSym}` },
+        { label: "Unwind Loop", prompt: `unwind ${targetSym} loop` },
+        { label: "No-Liq xSOL", prompt: `SOL 2x long $${usdAmt} with no liquidation` },
       ],
     });
   }
@@ -801,8 +801,8 @@ function compileSingleClause(
         lendAction: "withdraw",
       },
       alternatives: [
-        { label: "Stake SOL", prompt: "SOL 1개 JitoSOL 스테이킹" },
-        { label: "JitoSOL 3x Loop", prompt: "JitoSOL 3배 루핑 $500" },
+        { label: "Stake SOL", prompt: "stake 1 SOL as JitoSOL" },
+        { label: "JitoSOL 3x Loop", prompt: "loop JitoSOL 3x $500" },
       ],
     });
   }
@@ -838,9 +838,9 @@ function compileSingleClause(
         lendAction: "deposit",
       },
       alternatives: [
-        { label: "3x Loop Yield", prompt: `${sym} 3배 루핑 $500` },
-        { label: "Unstake", prompt: `${sym} 언스테이킹` },
-        { label: "Best USDC APY", prompt: "USDC $500 안전하게 예치" },
+        { label: "3x Loop Yield", prompt: `loop ${sym} 3x $500` },
+        { label: "Unstake", prompt: `unstake ${sym}` },
+        { label: "Best USDC APY", prompt: "safely deposit USDC $500" },
       ],
     });
   }
@@ -875,8 +875,8 @@ function compileSingleClause(
         lendAction: isRepay ? "repay" : "borrow",
       },
       alternatives: [
-        { label: "Supply USDC", prompt: "USDC $500 카미노 예치" },
-        { label: "JitoSOL Loop", prompt: "JitoSOL 3배 루핑 $500" },
+        { label: "Supply USDC", prompt: "deposit USDC $500 on Kamino" },
+        { label: "JitoSOL Loop", prompt: "loop JitoSOL 3x $500" },
       ],
     });
   }
@@ -942,9 +942,9 @@ function compileSingleClause(
         lendAction: "deposit",
       },
       alternatives: [
-        { label: "Delta-Neutral Carry", prompt: "SOL $500 델타중립 펀딩비 먹기" },
-        { label: "Stake SOL", prompt: "SOL 2개 JitoSOL 스테이킹" },
-        { label: "Withdraw Lend", prompt: "카미노 출금 $250" },
+        { label: "Delta-Neutral Carry", prompt: "SOL $500 delta-neutral funding carry" },
+        { label: "Stake SOL", prompt: "stake 2 SOL as JitoSOL" },
+        { label: "Withdraw Lend", prompt: "withdraw $250 from Kamino" },
       ],
     });
   }
@@ -980,8 +980,8 @@ function compileSingleClause(
         lendAction: "deposit",
       },
       alternatives: [
-        { label: "Phoenix 5x Perp", prompt: `SOL 5배 롱 $${usdAmt} 익절 8% 손절 3%` },
-        { label: "JitoSOL Loop", prompt: `JitoSOL 3배 루핑 $${usdAmt}` },
+        { label: "Phoenix 5x Perp", prompt: `SOL 5x long $${usdAmt}, take profit 8%, stop loss 3%` },
+        { label: "JitoSOL Loop", prompt: `loop JitoSOL 3x $${usdAmt}` },
       ],
     });
   }
@@ -1019,9 +1019,9 @@ function compileSingleClause(
         slPct: contrast.forbidSl ? null : (slPct ?? 5),
       },
       alternatives: [
-        { label: "Oil Maritime Hedge", prompt: "유가 $500 헷지해줘" },
-        { label: "NVDA Equity Hedge", prompt: "엔비디아 $500 델타중립 헷지" },
-        { label: "EURUSD FX Hedge", prompt: "환율 EURUSD $500 방어" },
+        { label: "Oil Maritime Hedge", prompt: "hedge oil $500" },
+        { label: "NVDA Equity Hedge", prompt: "hedge NVDA $500 delta neutral" },
+        { label: "EURUSD FX Hedge", prompt: "hedge EURUSD FX $500" },
       ],
     });
   }
@@ -1066,7 +1066,7 @@ function compileSingleClause(
         predictPrice: px,
       },
       alternatives: [
-        { label: "Auto-Trigger Perp", prompt: `${ev.title} 90% 넘으면 BTC 숏 $300` },
+        { label: "Auto-Trigger Perp", prompt: `if ${ev.title} goes above 90% short BTC $300` },
         { label: isNo ? "Flip to Yes" : "Flip to No", prompt: `${ev.title} ${isNo ? "Yes" : "No"} $${usdAmt}` },
       ],
     });
@@ -1110,7 +1110,7 @@ function compileSingleClause(
       alternatives: [
         { label: "Flip Side", prompt: `${hot.symbol} ${useLev}x ${side === "long" ? "short" : "long"} $${usdAmt}` },
         { label: "Safer 3x", prompt: `${hot.symbol} 3x ${side} $${usdAmt} TP 6% SL 2%` },
-        { label: "JitoSOL Loop", prompt: "JitoSOL 3배 루핑 $500" },
+        { label: "JitoSOL Loop", prompt: "loop JitoSOL 3x $500" },
       ],
     });
   }
@@ -1159,9 +1159,9 @@ function compileSingleClause(
         slPct: useSl,
       },
       alternatives: [
-        { label: "Buy Spot 1×", prompt: `레버리지 쓰지 말고 ${mkt.symbol} $${usdAmt} 현물 사줘` },
-        { label: "Delta-Neutral Hedge", prompt: `${mkt.symbol} $${usdAmt} 헷지해줘` },
-        { label: "Event Trigger", prompt: `Fed 90% 넘으면 ${mkt.symbol} ${side} $${usdAmt}` },
+        { label: "Buy Spot 1×", prompt: `buy ${mkt.symbol} $${usdAmt} spot, no leverage` },
+        { label: "Delta-Neutral Hedge", prompt: `hedge ${mkt.symbol} $${usdAmt}` },
+        { label: "Event Trigger", prompt: `if Fed odds go above 90% ${mkt.symbol} ${side} $${usdAmt}` },
       ],
     });
   }
@@ -1200,9 +1200,9 @@ function compileSingleClause(
         unit: "USDC",
       },
       alternatives: [
-        ...(mkt ? [{ label: `${sym} 5x Perp`, prompt: `${sym} 5배 롱 $${usdAmt} 익절 8% 손절 3%` }] : []),
-        { label: "JitoSOL 3x Loop", prompt: "JitoSOL 3배 루핑 $500" },
-        { label: "Best USDC APY", prompt: "USDC $500 안전하게 예치" },
+        ...(mkt ? [{ label: `${sym} 5x Perp`, prompt: `${sym} 5x long $${usdAmt}, take profit 8%, stop loss 3%` }] : []),
+        { label: "JitoSOL 3x Loop", prompt: "loop JitoSOL 3x $500" },
+        { label: "Best USDC APY", prompt: "safely deposit USDC $500" },
       ],
     });
   }
