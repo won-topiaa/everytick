@@ -26,20 +26,20 @@ s3 = boto3.client("s3", region_name=R, config=Config(signature_version="s3v4"))
 ship = s3.generate_presigned_url("put_object", Params={"Bucket": B, "Key": f"transfer/terminal/release-{h}.tgz"}, ExpiresIn=3600)
 # what a release prints back: its milestones and, when it is refused, why (the gate's summary line, a build error).
 # A failed install used to end the script before this ran, so a refused release said nothing at all.
-show = "grep -v '^$' /var/log/et-install.log | grep -E 'verify|done|active|NOT HEALTHY|BROKEN|rolling|nginx config|\"pass\"|shipped|SHIP FAILED|FAILED|failed the gate|Type error|Failed to compile|error TS|npm ERR' | cut -c1-900 | tail -12"
+show = "grep -v '^$' /var/log/et-install.log | grep -E 'verify|done|active|NOT HEALTHY|BROKEN|rolling|nginx config|\"pass\"|shipped|SHIP FAILED|FAILED|failed the gate|Type error|Failed to compile|error TS|npm ERR|retained|already exists|invalid id|RECOVERY|NGINX|RELEASE_ID=|RELEASE_SHA256=' | cut -c1-900 | tail -12"
 guard = "if pgrep -f install-terminal.sh >/dev/null; then echo 'an install is already running'; exit 1; fi"
-fresh = "rm -rf /tmp/etrel && mkdir -p /tmp/etrel && cd /tmp/etrel"
+fresh = """TMP=$(mktemp -d /tmp/etrel.XXXXXXXX); trap 'echo "Temporary files retained at $TMP for explicit cleanup" >&2' EXIT; cd "$TMP" """
 primary = [
     "set -e", guard, fresh,
     f"aws s3 cp s3://{B}/transfer/terminal/src-{h}.tgz src.tgz --region {R} --only-show-errors",
     "tar xzf src.tgz deploy/install-terminal.sh",
-    f"SHIP='{ship}' SRC=/tmp/etrel/src.tgz DOMAIN=everytick.xyz TLS=0 bash deploy/install-terminal.sh > /var/log/et-install.log 2>&1 || rc=$?; echo exit=${{rc:-0}}; {show}; rm -rf /tmp/etrel; exit ${{rc:-0}}",
+    f"""SHIP='{ship}' SRC="$TMP/src.tgz" DOMAIN=everytick.xyz TLS=0 bash deploy/install-terminal.sh > /var/log/et-install.log 2>&1 || rc=$?; echo exit=${{rc:-0}}; {show}; exit ${{rc:-0}}""",
 ]
 standby = [
     "set -e", guard, fresh,
     f"aws s3 cp s3://{B}/transfer/terminal/release-{h}.tgz release.tgz --region {R} --only-show-errors",
     "tar xzf release.tgz ./deploy/install-terminal.sh",
-    f"RELEASE=/tmp/etrel/release.tgz STANDBY=1 DOMAIN=everytick.xyz TLS=0 bash deploy/install-terminal.sh > /var/log/et-install.log 2>&1 || rc=$?; echo exit=${{rc:-0}}; {show}; rm -rf /tmp/etrel; exit ${{rc:-0}}",
+    f"""RELEASE="$TMP/release.tgz" STANDBY=1 DOMAIN=everytick.xyz TLS=0 bash deploy/install-terminal.sh > /var/log/et-install.log 2>&1 || rc=$?; echo exit=${{rc:-0}}; {show}; exit ${{rc:-0}}""",
 ]
 json.dump({"commands": primary, "executionTimeout": ["1800"]}, open("/tmp/d.json", "w"))
 json.dump({"commands": standby, "executionTimeout": ["900"]}, open("/tmp/s.json", "w"))

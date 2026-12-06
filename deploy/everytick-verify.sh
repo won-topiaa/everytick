@@ -7,7 +7,8 @@
 set -u
 MODE=${1:-local}; DOMAIN=${DOMAIN:-everytick.xyz}; APP=${APP:-/opt/everytick/current}
 RESOLVE=(); [ "$MODE" = local ] && RESOLVE=(--resolve "$DOMAIN:443:127.0.0.1")
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d)
+trap 'rm -f "$TMP/urls" "$TMP/page" "$TMP/bad" "$TMP/all" "$TMP/candles"; rmdir "$TMP"' EXIT
 ( cd "$APP/.next/static" 2>/dev/null && find . -type f \( -name '*.js' -o -name '*.css' -o -name '*.woff2' \) | sed 's#^\./#/_next/static/#' ) > "$TMP/urls"
 # The product is one screen (/os) and the front page: both must answer, and their scripts are checked below.
 for p in / /os /docs /docs/perps; do

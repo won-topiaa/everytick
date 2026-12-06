@@ -56,7 +56,7 @@ PY
 cmd_clone() {
   local dir="${1:-everytick-web}"
   [ ! -e "$dir" ] || { echo "Target directory already exists: $dir" >&2; exit 1; }
-  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"' RETURN
+  local tmp; tmp=$(mktemp -d); echo "Temporary files will be retained at $tmp for explicit cleanup" >&2
   echo "== Downloading internal git bundle from S3 =="
   aws s3 cp "$S3_GIT/everytick-web.bundle" "$tmp/everytick-web.bundle" --region "$S3_REGION" --only-show-errors
   git clone -b main "$tmp/everytick-web.bundle" "$dir"
@@ -68,7 +68,7 @@ cmd_clone() {
 
 cmd_pull() {
   git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "Run inside a git repository." >&2; exit 1; }
-  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"' RETURN
+  local tmp; tmp=$(mktemp -d); echo "Temporary files will be retained at $tmp for explicit cleanup" >&2
   echo "== Fetching latest internal git bundle from S3 =="
   aws s3 cp "$S3_GIT/everytick-web.bundle" "$tmp/everytick-web.bundle" --region "$S3_REGION" --only-show-errors
   git fetch --prune "$tmp/everytick-web.bundle" "refs/heads/*:refs/remotes/origin/*" "refs/tags/*:refs/tags/*"
@@ -90,7 +90,7 @@ cmd_push() {
     echo "Working tree has uncommitted changes. Commit or stash before pushing." >&2
     exit 1
   fi
-  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"' RETURN
+  local tmp; tmp=$(mktemp -d); echo "Temporary files will be retained at $tmp for explicit cleanup" >&2
 
   echo "== Checking remote main on S3/et-node =="
   aws s3 cp "$S3_GIT/HEAD.json" "$tmp/HEAD.json" --region "$S3_REGION" --only-show-errors
@@ -117,7 +117,7 @@ cmd_push() {
   push_script=$(cat << EOF
 set -euo pipefail
 TMP=\$(mktemp -d)
-trap 'rm -rf "\$TMP"' EXIT
+trap 'echo "Temporary files retained at \$TMP for explicit cleanup" >&2' EXIT
 aws s3 cp "${S3_GIT}/${key}" "\$TMP/push.bundle" --region "${S3_REGION}" --only-show-errors
 git clone --bare /opt/everytick/git/everytick-web.git "\$TMP/stage.git" >/dev/null 2>&1
 git -C "\$TMP/stage.git" fetch "\$TMP/push.bundle" "refs/heads/${branch}:refs/heads/main"
@@ -156,7 +156,7 @@ BARE=/opt/everytick/git/everytick-web.git
 COMMIT=\$(git -C "\$BARE" rev-parse "${ref}")
 SHORT=\${COMMIT:0:10}
 TMP=\$(mktemp -d /tmp/et-deploy.XXXXXX)
-trap 'rm -rf "\$TMP"' EXIT
+trap 'echo "Temporary files retained at \$TMP for explicit cleanup" >&2' EXIT
 mkdir -p "\$TMP/src"
 git -C "\$BARE" archive "\$COMMIT" | tar -x -C "\$TMP/src"
 echo "\$COMMIT" > "\$TMP/src/.git-commit"
@@ -164,22 +164,35 @@ tar czf "\$TMP/src.tgz" -C "\$TMP/src" .
 SHIP_S3="${S3_REL}/release-\${SHORT}.tgz"
 SRC="\$TMP/src.tgz" SHIP="\$SHIP_S3" GIT_COMMIT="\$COMMIT" DOMAIN=everytick.xyz TLS=0 bash "\$TMP/src/deploy/install-terminal.sh" > /var/log/et-install.log 2>&1 || rc=\$?
 rc=\${rc:-0}
-grep -v '^$' /var/log/et-install.log | grep -E '== |tests |pass |fail |verify|done:|active|NOT HEALTHY|BROKEN|rolling|shipped|SHIP FAILED|FAILED|GATE FAILED|Type error|Failed to compile' | tail -n 25 || true
+grep -v '^$' /var/log/et-install.log | grep -E '== |tests |pass |fail |verify|done:|active|NOT HEALTHY|BROKEN|rolling|shipped|SHIP FAILED|FAILED|GATE FAILED|Type error|Failed to compile|retained|already exists|invalid id|RECOVERY|ARTIFACT|NGINX|RELEASE_ID=|RELEASE_SHA256=' | tail -n 30 || true
 if [ "\$rc" != 0 ]; then exit "\$rc"; fi
-REL_ID=\$(basename "\$(readlink -f /opt/everytick/current)")
+REL_ID=\$(grep -E '^RELEASE_ID=[0-9]{14}\$' /var/log/et-install.log | tail -n 1 | cut -d= -f2 || true)
+REL_SHA=\$(grep -E '^RELEASE_SHA256=[0-9a-f]{64}\$' /var/log/et-install.log | tail -n 1 | cut -d= -f2 || true)
+[ -n "\$REL_ID" ] && [ -n "\$REL_SHA" ] || { echo "Install did not report its release id and shipped artifact hash"; exit 1; }
+[ "\$(readlink -f /opt/everytick/current)" = "/opt/everytick/releases/\$REL_ID" ] || { echo "Live release differs from installed release \$REL_ID"; exit 1; }
+[ "\$(cat /opt/everytick/current/.git-commit)" = "\$COMMIT" ] || { echo "Live commit differs from \$COMMIT"; exit 1; }
 git -C "\$BARE" tag -a "release/\${REL_ID}" "\$COMMIT" -m "Deployed release \${REL_ID} (\${SHORT})" 2>/dev/null || true
 /opt/everytick/git/everytick-web.git/hooks/post-receive </dev/null || true
 echo "DEPLOYED_COMMIT=\$COMMIT"
 echo "DEPLOYED_SHORT=\$SHORT"
 echo "DEPLOYED_RELEASE=\$REL_ID"
+echo "DEPLOYED_SHA256=\$REL_SHA"
 EOF
 )
   local out
-  out=$(ssm_exec "$PRIMARY_REGION" "$PRIMARY_ID" "$deploy_primary" 1800)
+  if ! out=$(ssm_exec "$PRIMARY_REGION" "$PRIMARY_ID" "$deploy_primary" 1800); then
+    echo "$out"
+    echo "Frankfurt primary deploy failed; Tokyo standby was not attempted" >&2
+    exit 1
+  fi
   echo "$out"
-  local short
-  short=$(grep '^DEPLOYED_SHORT=' <<< "$out" | tail -1 | cut -d= -f2)
-  [ -n "$short" ] || { echo "Primary deploy did not return DEPLOYED_SHORT" >&2; exit 1; }
+  local short release sha
+  short=$(grep -E '^DEPLOYED_SHORT=[0-9a-f]{10}$' <<< "$out" | tail -n 1 | cut -d= -f2 || true)
+  release=$(grep -E '^DEPLOYED_RELEASE=[0-9]{14}$' <<< "$out" | tail -n 1 | cut -d= -f2 || true)
+  sha=$(grep -E '^DEPLOYED_SHA256=[0-9a-f]{64}$' <<< "$out" | tail -n 1 | cut -d= -f2 || true)
+  [ -n "$short" ] && [ -n "$release" ] && [ -n "$sha" ] || {
+    echo "Primary deploy did not return its commit, release and artifact hash; Tokyo standby was not attempted" >&2; exit 1;
+  }
 
   echo "== Installing byte-identical verified release (${short}) on Tokyo standby (et-web) =="
   local deploy_standby
@@ -187,13 +200,18 @@ EOF
 set -euo pipefail
 if pgrep -f install-terminal.sh >/dev/null; then echo "An install is already running"; exit 1; fi
 TMP=\$(mktemp -d /tmp/et-standby.XXXXXX)
-trap 'rm -rf "\$TMP"' EXIT
+trap 'rm -f -- "\$TMP/release.tgz"; echo "Temporary files retained at \$TMP for explicit cleanup" >&2' EXIT
 aws s3 cp "${S3_REL}/release-${short}.tgz" "\$TMP/release.tgz" --region "${S3_REGION}" --only-show-errors
+echo "${sha}  \$TMP/release.tgz" | sha256sum -c --status || { echo "ARTIFACT MISMATCH: the Tokyo download is not the Frankfurt release ${release}"; exit 1; }
+echo "artifact sha256 verified ${sha}"
 tar xzf "\$TMP/release.tgz" -C "\$TMP" ./deploy/install-terminal.sh
-RELEASE="\$TMP/release.tgz" STANDBY=1 DOMAIN=everytick.xyz TLS=0 bash "\$TMP/deploy/install-terminal.sh" > /var/log/et-install.log 2>&1 || rc=\$?
+RELEASE="\$TMP/release.tgz" STANDBY=1 EXPECT_SHA256=${sha} EXPECT_RELEASE_ID=${release} DOMAIN=everytick.xyz TLS=0 bash "\$TMP/deploy/install-terminal.sh" > /var/log/et-install.log 2>&1 || rc=\$?
 rc=\${rc:-0}
-grep -v '^$' /var/log/et-install.log | grep -E '== |verify|done:|active|NOT HEALTHY|BROKEN|rolling|FAILED' | tail -n 20 || true
+grep -v '^$' /var/log/et-install.log | grep -E '== |verify|done:|active|NOT HEALTHY|BROKEN|rolling|FAILED|retained|already exists|invalid id|RECOVERY|ARTIFACT|NGINX|RELEASE_ID=' | tail -n 25 || true
 if [ "\$rc" != 0 ]; then exit "\$rc"; fi
+[ "\$(readlink -f /opt/everytick/current)" = "/opt/everytick/releases/${release}" ] || { echo "Tokyo live release differs from ${release}"; exit 1; }
+echo "STANDBY_RELEASE=${release}"
+echo "STANDBY_SHA256=${sha}"
 /opt/everytick/bin/et-git-mirror-sync || true
 EOF
 )
