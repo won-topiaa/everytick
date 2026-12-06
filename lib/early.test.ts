@@ -16,7 +16,7 @@ test("the previous terminal: the market in the address or the last one, the last
 
 test("a token page: that token's one-minute candles", () => {
   const mint = "So11111111111111111111111111111111111111112";
-  assert.deepEqual(earlyPlan("/t/" + mint, "", store({})), { look: "night", key: "tk:" + mint + ":60", url: "/api/tokens/" + mint + "/candles?interval=60", pre: [] });
+  assert.deepEqual(earlyPlan("/t/" + mint, "", store({})), { look: "night", key: "tk:" + mint + ":900", url: "/api/tokens/" + mint + "/candles?interval=900", pre: [] });
   assert.equal(earlyPlan("/t/nope", "", store({})).key, null);
 });
 
@@ -92,6 +92,6 @@ test("preload the actual stock, token and weekly feeds without an unrelated orde
   assert.deepEqual(earlyPlan("/os", "?board=stocks&market=NVDA", s).pre, ["/api/live/markets", "/api/stocks/candles?symbol=NVDA&interval=900"]);
   assert.deepEqual(earlyPlan("/os", "?board=earn", s).pre, ["/api/live/markets"]);
   const mint = "So11111111111111111111111111111111111111112";
-  assert.equal(earlyPlan("/os", "?token="+mint, s).url, "/api/tokens/"+mint+"/candles?interval=60");
+  assert.equal(earlyPlan("/os", "?token="+mint, s).url, "/api/tokens/"+mint+"/candles?interval=900");
   assert.equal(earlyPlan("/os", "", store(saved(board({ widgets:[{kind:"chart",link:"a",props:{interval:604800}}] })))).key, "ETH:86400");
 });

@@ -37,7 +37,7 @@ export function earlyPlan(path: string, search: string, read: (key: string) => s
     return out;
   }
   var m = /^\/t\/([1-9A-HJ-NP-Za-km-z]{32,44})$/.exec(path);
-  if (m) { out.key = "tk:" + m[1] + ":60"; out.url = "/api/tokens/" + m[1] + "/candles?interval=60"; return out; }
+  if (m) { out.key = "tk:" + m[1] + ":900"; out.url = "/api/tokens/" + m[1] + "/candles?interval=900"; return out; }
   if (path === "/os") {
     out.pre.push("/api/live/markets");
     var ids: string[] = [], ws: { template?: string; widgets?: { kind?: string; link?: string | null; symbol?: string; props?: { interval?: unknown } }[]; links?: { [group: string]: string } } | null = null;
@@ -49,8 +49,8 @@ export function earlyPlan(path: string, search: string, read: (key: string) => s
     if (q.get("ws")) return out;
     var token = (q.get("token") || "").trim();
     var tokenPage = function (mint: string) {
-      out.key = "tk:" + mint + ":60";
-      out.url = "/api/tokens/" + mint + "/candles?interval=60";
+      out.key = "tk:" + mint + ":900";
+      out.url = "/api/tokens/" + mint + "/candles?interval=900";
     };
     if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(token)) { tokenPage(token); return out; }
     var place = q.get("board");
