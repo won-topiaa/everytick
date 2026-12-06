@@ -14,7 +14,7 @@ test("the previous terminal: the market in the address or the last one, the last
   assert.equal(earlyPlan("/trade", "?market=%3Cscript%3E", store({})).key, null);
 });
 
-test("a token page: that token's one-minute candles", () => {
+test("a token page: that token's fifteen-minute candles", () => {
   const mint = "So11111111111111111111111111111111111111112";
   assert.deepEqual(earlyPlan("/t/" + mint, "", store({})), { look: "night", key: "tk:" + mint + ":900", url: "/api/tokens/" + mint + "/candles?interval=900", pre: [] });
   assert.equal(earlyPlan("/t/nope", "", store({})).key, null);
