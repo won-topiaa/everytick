@@ -20,9 +20,9 @@ test("the first trades of a launch are never held back", () => {
   assert.equal(out.length, 5);
 });
 
-test("dust far from the market is dropped; dust at the market is kept", () => {
+test("a print outside the band is held; one at the market is kept", () => {
   const g = new OutlierGuard<ReturnType<typeof p>>();
-  for (const x of series([1, 1, 1, 1, 1])) g.push(x);
+  for (const x of series([1, 1.05, 0.96, 1.03, 0.98])) g.push(x);
   assert.equal(g.push(p(6000, 1.5, 5)).length, 0);
   assert.equal(g.push(p(7000, 1.1, 5)).length, 1);
 });
@@ -36,4 +36,17 @@ test("after a long silence the old price is no reference", () => {
 test("two unrelated outliers in a row do not confirm each other", () => {
   const out = sane(series([1, 1, 1, 1, 1, 50, 0.01, 1, 1]));
   assert.deepEqual(out.map((x) => x.price), [1, 1, 1, 1, 1, 1, 1]);
+});
+
+test("a tightly tracking asset rejects single mis-priced hops that a memecoin band would let through", () => {
+  // live cbBTC tape: prints within a few bps of ~46.9k, then routed hops at -15%, -5% and 2x
+  const base = [46888, 46886, 46899, 46935, 46914, 46896, 46902, 46904];
+  const out = sane(series([...base, 40011, 46897, 44427, 46905, 93868, 46931, 46950], 30));
+  assert.ok(out.every((x) => Math.abs(x.price / 46900 - 1) < 0.01));
+  assert.equal(out.length, base.length + 4);
+});
+
+test("a tight asset that really reprices is followed once a second trade confirms it", () => {
+  const out = sane(series([100, 100.1, 99.9, 100, 100.05, 92, 91.5, 91.8]));
+  assert.deepEqual(out.map((x) => x.price), [100, 100.1, 99.9, 100, 100.05, 92, 91.5, 91.8]);
 });
