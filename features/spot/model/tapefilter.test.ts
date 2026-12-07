@@ -57,3 +57,12 @@ test("one wallet's mis-priced sell+buy pair does not confirm itself", () => {
   const out = sane([...tape, w(7000, 5.7e-3, "bot"), w(7000, 5.6e-3, "bot"), w(9000, 3.95e-4, "u7"), w(9500, 5.0e-3, "u8"), w(9600, 5.1e-3, "u9")]);
   assert.deepEqual(out.map((x) => x.wallet), ["u0", "u1", "u2", "u3", "u4", "u5", "u7", "u8", "u9"]);
 });
+
+test("a stray print right after a confirmed move is still checked", () => {
+  const at = (time: number, price: number) => ({ time, price, quote: 20, wallet: `w${time}` });
+  const before = [1, 1.01, 0.99, 1, 1.01, 0.99, 1, 1].map((x, i) => at(i * 1000, x));
+  const moved = [at(9000, 0.8), at(9100, 0.81)];
+  const out = sane([...before, ...moved, at(9500, 0.19), at(9600, 0.81), at(9700, 0.8)]);
+  assert.equal(out.length, before.length + 4);
+  assert.ok(out.every((x) => x.price > 0.5));
+});

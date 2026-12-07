@@ -21,6 +21,7 @@ const STALE_MS = 15 * 60_000;   // a reference older than this says nothing abou
 export class OutlierGuard<T extends Px> {
   private recent: { time: number; price: number }[] = [];
   private held: T | null = null;
+  private moved = false;   // the window restarted at a confirmed move, rather than at a launch or after silence
 
   /** Feed prints in time order; returns the ones to admit (possibly a held one first). */
   push(p: T): T[] {
@@ -33,8 +34,8 @@ export class OutlierGuard<T extends Px> {
     const agree = Math.min(AGREE_MAX, Math.max(AGREE_MIN, 2 * ref.band));
     // an arbitrage bot's own sell+buy pair across a mis-priced pool must not vouch for itself
     if (h && !(h.wallet && h.wallet === p.wallet) && Math.abs(Math.log(p.price / h.price)) <= agree) {
-      // the market really moved: start measuring from the new level
-      this.held = null; this.recent = [];
+      // the market really moved: start measuring from the new level, which the two agreeing prints already set
+      this.held = null; this.recent = []; this.moved = true;
       return this.admit([h, p]);
     }
     this.held = p;
@@ -42,8 +43,10 @@ export class OutlierGuard<T extends Px> {
   }
   private reference(now: number): { mid: number; band: number } | null {
     const r = this.recent;
-    if (r.length < 5 || now - r[r.length - 1].time > STALE_MS) return null;
+    if (r.length === 0 || now - r[r.length - 1].time > STALE_MS) { this.moved = false; return null; }
     const mid = median(r.map((x) => x.price));
+    // too few prints to measure dispersion: right after a move, still keep out what is wildly off the new level
+    if (r.length < 5) return this.moved ? { mid, band: MAX } : null;
     const mad = median(r.map((x) => Math.abs(Math.log(x.price / mid))));
     return { mid, band: Math.min(MAX, Math.max(MIN, K * mad)) };
   }
@@ -52,7 +55,7 @@ export class OutlierGuard<T extends Px> {
     return list;
   }
   /** Continue from prints that were already admitted (after a merge). */
-  seed(tail: Px[]) { this.recent = tail.slice(-WINDOW).map((p) => ({ time: p.time, price: p.price })); this.held = null; }
+  seed(tail: Px[]) { this.recent = tail.slice(-WINDOW).map((p) => ({ time: p.time, price: p.price })); this.held = null; this.moved = false; }
 }
 
 function median(xs: number[]): number {
