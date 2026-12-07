@@ -45,6 +45,16 @@ Source-available Trade + Vault frontend for **everytick**, the fully on-chain pe
 | `GET /api/ticking-fills-token`, `GET /api/v1/display/trades/{history,stream}` | Ticking integration (off unless `TICKING_ENABLED=1`) |
 
 ### Trading
+Token candles and `/api/tokens/:mint/stream` use the same Node Yellowstone tape:
+pool-side integer balance deltas, scaled-UI amounts, outlier admission and volume-weighted
+OHLC (`features/spot/model/tapebars.ts`). Jupiter/Gecko supply older history; unavailable
+history is retried, not replaced with Rust spotfeed OHLC or unadjusted prints. Those aggregates
+contain mispriced route legs whose original prints cannot be recovered from OHLC; they caused
+intermittent cbBTC wick spikes when reference history was unavailable (2026-12-07).
+Rust spotfeed remains a pool-discovery hint only. This intentionally uses Node's 25ms stream
+coalescing rather than Rust's 8ms fast path. MCap scaling, Log, studies and trade markers
+continue to consume the same canonical prices.
+
 Large-trade circles sit 6px clear of candle wicks: sells above the high and buys below the low.
 Amount labels stay outward (sell above, buy below) and are omitted when space is unavailable;
 the tooltip retains the execution price and amount. Size tiers, same-side aggregation and compact-plot

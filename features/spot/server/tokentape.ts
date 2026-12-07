@@ -25,14 +25,15 @@ import { jupHeaders, jupTake, JUP_HOST } from "./jupbudget";
 import { rpc, rpcRaw } from "../../../lib/server/rpc";
 import { live } from "../../perps/server/live";
 import { ROLE, WEB_URL } from "../../../lib/server/role";
-import { foldTrimmed, type Bar } from "../../charts/server/bars";
+import { type Bar } from "../../charts/server/bars";
+import { tapeBars } from "../model/tapebars.ts";
 import { cleanOutside } from "../../charts/model/spread";
 import { jupBars, jupHasInterval } from "../../charts/server/jupcharts";
 import { OutlierGuard, sane } from "@/features/spot/model/tapefilter";
 import { joinBars } from "@/features/charts/model/joinbars";
 import { busiestPools, MAX_TAPE_POOLS, wholeFrom } from "@/features/spot/model/tapepools";
 import { tokenPools } from "@/features/asset/server/pools";
-import { spotfeedCandles, spotfeedPrints, spotfeedToken } from "./spotfeed";
+import { spotfeedToken } from "./spotfeed";
 
 export type { TapePrint };
 
@@ -632,11 +633,6 @@ shared("tapeEvict", () => setInterval(() => evict(false), 60_000));
 
 export function subscribeTape(t: Tape, fn: Listener) { const first = !t.listeners.size; t.listeners.add(fn); t.touched = Date.now(); if (first) rewrite(); return () => { t.listeners.delete(fn); t.touched = Date.now(); }; }
 
-export function foldPrints(prints: TapePrint[], interval: number, from = 0): Bar[] {
-  // a candle's range is where its money traded, not every wallet's all-in price (features/charts/server/bars.ts trimBar)
-  return foldTrimmed(prints.filter((p) => p.time >= from).map((p) => ({ id: p.id, time: Math.floor(p.time / 1000), price: p.price, base: p.base, quote: p.quote, side: p.side })), interval);
-}
-
 // ---------- minute history beyond our ticks (GeckoTerminal) ----------
 // The public API is free, has no key, and is quick to answer 429: a handful of calls in a row is enough. So it is
 // asked slowly and as rarely as possible:
@@ -794,48 +790,22 @@ async function outsideBars(mint: string, interval: number, needFrom: number, hin
  * born (ms): when the token was created, if we know. A token minutes old has its whole history on our node and
  * nothing else needs asking; one older than the node's ledger never does.
  */
-function mergeTapePrints(nodePrints: TapePrint[], sfPrints: TapePrint[] | null): TapePrint[] {
-  if (!sfPrints?.length) return nodePrints.slice(-120);
-  if (!nodePrints.length) return sfPrints.slice(-120);
-  const seen = new Set<string>();
-  const out: TapePrint[] = [];
-  for (const p of [...sfPrints, ...nodePrints]) {
-    if (!p?.id || seen.has(p.id)) continue;
-    seen.add(p.id);
-    out.push(p);
-  }
-  out.sort((a, b) => a.time - b.time);
-  return out.slice(-120);
-}
-
-export async function tokenCandles(mint: string, interval: number, pools: string[] = [], born: number | null = null, isToken2022 = false) {
+export async function tokenCandles(mint: string, interval: number, pools: string[] = [], born: number | null = null) {
   const t = openTape(mint, pools);
   const started = Date.now();
   const BUDGET = 450;
   const age = born ? started - born : Infinity;
   const young = age < 30 * 60_000;
-  // Never mix unscaled spotfeed ticks into Token-2022 scaled-UI stocks before learnScale() confirms NO_SCALE.
-  const isScaled = Boolean((t.scale && t.scale !== NO_SCALE) || (t.scale === null && isToken2022));
   const whole = () => t.complete && age < RETAIN_MS;
   const from = () => (whole() ? 0 : t.coverFrom || t.prints[0]?.time || t.opened);
   const hint = pools[0] || null;   // the graduation pool when there is one, else the launch pool
 
-  // Fire <2ms local Rust Yellowstone spotfeed alongside Jupiter/outside history and RPC backfill.
-  const sfCandlesP = !isScaled ? spotfeedCandles(mint, interval, 1000) : Promise.resolve(null);
-  const sfPrintsP = !isScaled ? spotfeedPrints(mint, 120) : Promise.resolve(null);
+  // Rust OHLC has already lost the prints needed to undo mispriced route legs. Never use it as
+  // fallback history or mix its unadjusted prints with the pool-priced, scaled Node tape.
   let hist: Promise<{ bars: Bar[]; later: boolean }> | null = !young && !whole() ? outsideBars(mint, interval, t.loaded ? from() : Date.now(), hint) : null;
   const earlyHist = hist ? hist.then((r) => (r.bars.length ? r : new Promise<never>(() => undefined))) : new Promise<never>(() => undefined);
-  const earlySf = sfCandlesP.then((r) => (r?.bars.length ? r : new Promise<never>(() => undefined)));
-
-  // Wait up to BUDGET (450ms), returning immediately once either outside history or node backfill lands;
-  // if only fast Rust spotfeed landed, give Jupiter ~160ms to attach deep historical bars without stalling the UI.
-  await Promise.race([wait(t.ready, BUDGET), earlyHist, earlySf.then(() => wait(Promise.race([t.ready, earlyHist]), 160))]);
+  await Promise.race([wait(t.ready, BUDGET), earlyHist]);
   if (!hist && t.loaded && !whole()) hist = outsideBars(mint, interval, from(), hint);
-
-  const [sfRes, sfPrints] = await Promise.all([
-    wait(sfCandlesP, 40).then((r) => (r.done ? r.value : null)),
-    wait(sfPrintsP, 40).then((r) => (r.done ? r.value : null)),
-  ]);
 
   let old: Bar[] = [], histPending = false;
   if (hist && !whole()) {
@@ -843,28 +813,15 @@ export async function tokenCandles(mint: string, interval: number, pools: string
     if (r.done) { old = r.value.bars; histPending = r.value.later; } else histPending = true;
   }
 
-  const mergedPrints = mergeTapePrints(t.prints, sfPrints);
-  const ownFromTape = foldPrints(t.prints, interval, 0);
-  const sfBars = sfRes?.bars?.length ? cleanOutside(sfRes.bars) : [];
-  let ownBars = ownFromTape;
-  if (sfBars.length) {
-    if (!ownFromTape.length) ownBars = sfBars;
-    else {
-      const ownCut = Math.ceil((t.coverFrom || t.prints[0]?.time || started) / 1000 / interval) * interval;
-      ownBars = joinBars(ownFromTape, sfBars, ownCut, interval);
-    }
-  }
-
-  const cover = ownBars.length && !t.prints.length && sfBars.length ? sfBars[0].time * 1000 : from();
-  const wholeFrom = !cover ? 0 : Math.ceil(cover / 1000 / interval) * interval;
-  const bars = joinBars(ownBars, old, wholeFrom, interval);
+  const cover = from();
+  const bars = tapeBars(t.prints, interval, old, cover);
   return {
     bars: bars.slice(-5000),
-    prints: mergedPrints,
+    prints: t.prints.slice(-120),
     coverFrom: cover,
-    complete: whole() || Boolean(sfRes?.complete),
-    live: geo.connected || Boolean(sfRes),
-    loading: (!t.loaded && !sfBars.length) || (histPending && !bars.length),
+    complete: whole(),
+    live: geo.connected,
+    loading: !t.loaded || (histPending && !bars.length),
   };
 }
 
@@ -872,7 +829,7 @@ export async function tokenCandles(mint: string, interval: number, pools: string
 export async function tokenCandlesBefore(mint: string, interval: number, before: number, born: number | null) {
   if (born && Math.floor(born / 1000 / interval) * interval >= before) return { bars: [], more: false };
   const tape = tapes.get(mint);
-  const own = tape ? foldPrints(tape.prints, interval).filter(b => b.time < before) : [];
+  const own = tape ? tapeBars(tape.prints, interval).filter(b => b.time < before) : [];
   const complete = !!(tape?.complete && born && Date.now() - born < RETAIN_MS);
   const coverage = tape?.coverFrom ? Math.ceil(tape.coverFrom / 1000 / interval) * interval : Infinity;
   if (complete) return { bars: own.slice(-1000), more: own.length > 1000 };
