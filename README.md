@@ -18,6 +18,13 @@ Source-available Trade + Vault frontend for **everytick**, the fully on-chain pe
 | `app/api/*` | HTTP API (below) |
 | `scripts/` | `assemble.sh` (copy static into the standalone dir), `run-local.sh`, `release.sh`, `send-test.mjs`, `relay-check.mjs`, `sim-take-check.mjs` |
 
+### Asset chart switching
+The `/os` asset chart's symbol menu works in the header and fullscreen. Stocks and Pre-IPO keep their equity
+catalog; other DEX tokens use the existing trending/live catalog with the active shield filters and a starred tab.
+The token ticker dock shows the current token, then available starred tokens, then popular tokens (up to eight).
+Browser regression check: `node scripts/check-asset-switch.mjs http://127.0.0.1:3202 OUTPUT_DIR` against a local
+production build. Its alpha-pass and market fixtures are browser-only; screenshots use fixture prices.
+
 ### Server indexer
 - Polls all 50 market accounts, 50 FastBooks and the approved maker slabs with `getMultipleAccounts` every 400 ms
   (`INDEXER_POLL_MS`), oracle aggregate accounts every 2 s.

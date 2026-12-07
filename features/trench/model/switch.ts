@@ -1,14 +1,38 @@
 /**
- * The symbol switch on a share's trade view and in its fullscreen chart (owner, 4 Dec 2026: "change the stock
- * without going back, and from fullscreen too"): which shares and Pre-IPO tokens the list shows for what is typed.
+ * The symbol switch on a token's trade view and in its fullscreen chart: scoped catalogs and search ranking.
  * Shared by server and browser; nothing here reaches the network.
  */
 import type { TrenchAsset } from "./trench.ts";
 
 export type SwitchTab = "all" | "stock" | "preipo" | "starred";
 
-/** the switch is offered on shares and Pre-IPO tokens */
-export const switchable = (a: Pick<TrenchAsset, "assetClass"> | null | undefined) => a?.assetClass === "stock" || a?.assetClass === "preipo";
+export const switchable = (a: Pick<TrenchAsset, "assetClass"> | null | undefined) =>
+  a?.assetClass === "stock" || a?.assetClass === "preipo" || a?.assetClass === "meme";
+
+/** Keep equities separate from DEX tokens, including tokens whose pulse metadata has not caught up. */
+export function switchAssets(asset: TrenchAsset | null, equities: TrenchAsset[], tokens: TrenchAsset[]): TrenchAsset[] {
+  const equityMints = new Set(equities.map((a) => a.mint));
+  const pool = asset?.assetClass === "meme"
+    ? tokens.filter((a) => a.assetClass === "meme" && !equityMints.has(a.mint))
+    : equities;
+  const seen = new Set<string>();
+  return [...pool, ...(asset ? [asset] : [])].filter((a) => {
+    if (!a.mint || seen.has(a.mint)) return false;
+    seen.add(a.mint);
+    return true;
+  });
+}
+
+export function tokenTickers(asset: TrenchAsset, list: TrenchAsset[], stars: ReadonlySet<string>): TrenchAsset[] {
+  const seen = new Set<string>();
+  const current = list.find((a) => a.mint === asset.mint) ?? asset;
+  return [current, ...list.filter((a) => stars.has(a.mint)), ...list.filter((a) => !stars.has(a.mint))]
+    .filter((a) => {
+      if (seen.has(a.mint)) return false;
+      seen.add(a.mint);
+      return true;
+    }).slice(0, 8);
+}
 
 /**
  * The rows for a query: a symbol that starts with it first, then a name that does, then any that contain it (each
