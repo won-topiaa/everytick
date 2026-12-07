@@ -50,3 +50,10 @@ test("a tight asset that really reprices is followed once a second trade confirm
   const out = sane(series([100, 100.1, 99.9, 100, 100.05, 92, 91.5, 91.8]));
   assert.deepEqual(out.map((x) => x.price), [100, 100.1, 99.9, 100, 100.05, 92, 91.5, 91.8]);
 });
+
+test("one wallet's mis-priced sell+buy pair does not confirm itself", () => {
+  const w = (time: number, price: number, wallet: string) => ({ time, price, quote: 20, wallet });
+  const tape = [1, 1.01, 0.99, 1, 1.02, 1].map((x, i) => w(i * 1000, x * 4e-4, `u${i}`));
+  const out = sane([...tape, w(7000, 5.7e-3, "bot"), w(7000, 5.6e-3, "bot"), w(9000, 3.95e-4, "u7"), w(9500, 5.0e-3, "u8"), w(9600, 5.1e-3, "u9")]);
+  assert.deepEqual(out.map((x) => x.wallet), ["u0", "u1", "u2", "u3", "u4", "u5", "u7", "u8", "u9"]);
+});

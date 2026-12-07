@@ -7,7 +7,7 @@
  * print far from the recent median is held back until the next print agrees with it; if the next print is back
  * at the old level the held one is dropped.
  */
-export interface Px { time: number; price: number; quote: number }
+export interface Px { time: number; price: number; quote: number; wallet?: string | null }
 
 // How far a print may sit from the recent median depends on how tightly recent prints agree: a wrapped/pegged
 // asset (cbBTC trades within a few bps print to print) can't jump 15% on one trade, a fresh memecoin can.
@@ -31,7 +31,8 @@ export class OutlierGuard<T extends Px> {
     if (d <= ref.band) { this.held = null; return this.admit([p]); }
     const h = this.held;
     const agree = Math.min(AGREE_MAX, Math.max(AGREE_MIN, 2 * ref.band));
-    if (h && Math.abs(Math.log(p.price / h.price)) <= agree) {
+    // an arbitrage bot's own sell+buy pair across a mis-priced pool must not vouch for itself
+    if (h && !(h.wallet && h.wallet === p.wallet) && Math.abs(Math.log(p.price / h.price)) <= agree) {
       // the market really moved: start measuring from the new level
       this.held = null; this.recent = [];
       return this.admit([h, p]);
