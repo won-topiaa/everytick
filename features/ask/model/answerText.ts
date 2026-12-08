@@ -55,8 +55,9 @@ export function supportFilingClaims(text: string, e: Evidence): string {
   return out;
 }
 
-/** A generic "past documents do not guarantee the future" line, not a sourced risk or a required chart caveat. */
-const GENERIC_FUTURE_CAVEAT = /(?:과거|이전|기존)\s*(?:의\s*)?(?:공시|보도|기사|서류|문서|자료|발표)[\s\S]*(?:보장|담보|다를\s*수|달라질\s*수)|(?:공시|보도|기사|서류|문서|자료|발표|계획|프로젝트)[\s\S]*(?:미래|향후|앞으로)[\s\S]*(?:보장|담보)|\b(?:past|previous)\s+(?:filings?|news|reports?|documents?|disclosures?|announcements?)\b[\s\S]*(?:guarantee|promise|assure|may differ)|\b(?:filings?|news|reports?|documents?|disclosures?|announcements?|plans?|project)\b[\s\S]*\bfuture\b[\s\S]*(?:guarantee|promise|assure)|(?:이는|이것은|이\s*내용은)[^.。]*(?:자료|서류|공시|보도|기사)[^.。]*(?:계획|목표)[^.。]*(?:이며|일\s*뿐)[^.。]*(?:아닙니다|않습니다|보장)|\b(?:these|this) (?:are|is) (?:the )?(?:plans?|targets?|goals?)\b[^.]*\b(?:not|no)\b[^.]*\b(?:guarantee|reflect|show|indicate)/i;
+/** A generic "past documents do not guarantee the future" line, not a sourced risk or a required chart caveat.
+ * A sourced scope note ("these are plans, not current output") is specific uncertainty and stays. */
+const GENERIC_FUTURE_CAVEAT = /(?:과거|이전|기존)\s*(?:의\s*)?(?:공시|보도|기사|서류|문서|자료|발표)[\s\S]*(?:보장|담보|다를\s*수|달라질\s*수)|(?:공시|보도|기사|서류|문서|자료|발표|계획|프로젝트)[\s\S]*(?:미래|향후|앞으로)[\s\S]*(?:보장|담보)|\b(?:past|previous)\s+(?:filings?|news|reports?|documents?|disclosures?|announcements?)\b[\s\S]*(?:guarantee|promise|assure|may differ)|\b(?:filings?|news|reports?|documents?|disclosures?|announcements?|plans?|project)\b[\s\S]*\bfuture\b[\s\S]*(?:guarantee|promise|assure)/i;
 const ATTRIBUTED = /밝혔|밝힌|설명했|따르면|경고했|위험\s*요인|\b(?:stated|said|says|warned|according to|risk factors?)\b/i;
 const CHART_CAVEAT = /패턴|구간|차트|\bzones?\b|\bpatterns?\b|\bchart\b/i;
 

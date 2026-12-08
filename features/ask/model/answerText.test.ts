@@ -105,9 +105,12 @@ test("a 'this information is based on SEC filings' lead is dropped but the uncer
   assert.equal(cleanAnswerText("This information is based on SEC filings, and the timeline is unconfirmed."), "The timeline is unconfirmed.");
 });
 
-test("real-model variants: an on-screen headline reference and a 'plans, not results' caveat are dropped from company answers", () => {
+test("real-model variants: an on-screen headline reference is dropped but a sourced 'plans, not current output' scope note stays", () => {
+  const scope = "- 다만 이는 SEC 자료에 기재된 계획과 목표이며, 현재의 생산 성과나 일정을 보여주는 것은 아닙니다.";
   const output = new AnswerText(true);
-  const answer = output.push("관련이 있습니다. 화면의 SpaceX 토큰과 연결된 헤드라인에서도 SEC 공시가 Terafab을 성장 이니셔티브로 언급했습니다.\n\n- Intel도 2026년 4월 합류했습니다.\n- 다만 이는 SEC 자료에 기재된 계획과 목표이며, 현재의 생산 성과나 일정을 보여주는 것은 아닙니다.") + output.finish();
-  assert.equal(answer, "관련이 있습니다.\n\n- Intel도 2026년 4월 합류했습니다.");
-  assert.equal(cleanAnswerText("These are plans in the filing and do not show current output."), "");
+  const answer = output.push("관련이 있습니다. 화면의 SpaceX 토큰과 연결된 헤드라인에서도 SEC 공시가 Terafab을 성장 이니셔티브로 언급했습니다.\n\n- Intel도 2026년 4월 합류했습니다.\n" + scope) + output.finish();
+  assert.equal(answer, "관련이 있습니다.\n\n- Intel도 2026년 4월 합류했습니다.\n" + scope);
+  const english = "These are plans in the filing and do not show current output.";
+  assert.equal(cleanAnswerText(english), english);
+  assert.equal(cleanAnswerText("이는 SEC 자료의 계획이며 프로젝트의 향후 성과를 보장하지 않습니다."), "");
 });
