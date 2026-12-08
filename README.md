@@ -1,100 +1,77 @@
-# everytick-web
+# Everytick
 
-Source-available Trade + Vault frontend for **everytick**, the fully on-chain perp DEX on Solana devnet
-(program `7AY437YN1dupEhyahmKAQ6KTRm4nVx52BdyVzTcJbuRZ`). It reproduces the look of the earlier compiled-only build
-(same stylesheet, fonts and class names) on Next.js 15 (app router, `output: "standalone"`).
+**Discover. Research. Trade. One Solana workspace.**
 
-## What is in here
+Everytick brings market discovery, charts, risk context and trading into one screen.
+Follow a new meme token, research a tokenized stock or explore a Pre-IPO token without
+rebuilding your workflow across separate tools.
 
-| Path | What |
-|---|---|
-| `app/page.tsx`, `app/vault/page.tsx` | Trade page and Vault page (client-rendered) |
-| `components/` | UI: market selector, stats bar, chart (lightweight-charts), order book / trades, order panel, positions / orders / fills / funding, account card with Deposit / Withdraw and 1-Click Trading, vault |
-| `features/perps/model/everytick-sdk.ts` | copy of `hlbase/sdk/ts/everytick.ts` (hl-perf) |
-| `features/perps/model/chain.ts` | deployment config, extra decoders, `set_delegate` (42), `vault_deposit` (53), `vault_withdraw` (54), fill-event parser |
-| `lib/deployment.json` | public addresses of the devnet deployment (from `hl_state.json`: markets, fast books, aggs, mint, pool vault, vault PDA, maker slab) |
-| `features/perps/server/indexer.ts` | in-memory indexer started from `instrumentation.ts` |
-| `features/perps/server/sender.ts` | transaction relay with rebroadcast and latency stats |
-| `app/api/*` | HTTP API (below) |
-| `scripts/` | `assemble.sh` (copy static into the standalone dir), `run-local.sh`, `release.sh`, `send-test.mjs`, `relay-check.mjs`, `sim-take-check.mjs` |
+**[Open the live alpha](https://everytick.xyz/os)** ·
+[Read the docs](https://everytick.xyz/docs) ·
+[First steps](https://everytick.xyz/docs/first-steps)
 
-### Server indexer
-- Polls all 50 market accounts, 50 FastBooks and the approved maker slabs with `getMultipleAccounts` every 400 ms
-  (`INDEXER_POLL_MS`), oracle aggregate accounts every 2 s.
-- `logsSubscribe` (mentions = program) over the Helius websocket; parses `Program data:` fill events
-  (EVENTS_FAST_FILL 6, EVENTS_FAST_BATCH 7, EVENTS_FILL 1). Fast fills do not name the market, so the transaction is read
-  once to find the FastBook. On a cold start it backfills recent fills of books with `fills > 0`.
-- Candles 1m/5m/15m/1h/4h/1D from the on-chain mark price (series `mark`) and from fills (series `trade`); 24h stats,
-  recent trades, liquidation map (every User account via `getProgramAccounts`, SDK `liquidationPrice`, every 30 s), vault
-  NAV-per-share snapshots (every 60 s). Persisted to `DATA_DIR` (JSON) every 30 s.
+## From an idea to a trade
 
-### API
-| Route | |
-|---|---|
-| `GET /api/markets` | market configs (`tickUsd` = USD per price unit, `lotBase` = base per lot, IMR-capped leverage, slabs) |
-| `GET /api/book?market=BTC-USDC` | aggregated fast-path depth (`fastDepth` over FastBook + maker slabs), prices in price units |
-| `GET /api/trades?market=` | recent fills |
-| `GET /api/candles?market=&interval=60\|300\|900\|3600\|14400\|86400&series=mark\|trade\|ticking` | |
-| `GET /api/summary` | per-market last / mark / index / 24h change, high/low, volume, OI, funding |
-| `GET /api/vault[?owner=]` | vault state, NAV, share price, returns and APY from snapshots, on-chain proof, owner's VaultDeposit |
-| `GET /api/stream?market=` | SSE: market state, depth, new trades (≤ every 400 ms) |
-| `GET /api/fills?user=`, `GET /api/user?owner=`, `GET /api/liqmap?market=`, `GET /api/health` | |
-| `POST /api/rpc` | JSON-RPC proxy to Helius, allowlist: getAccountInfo, getMultipleAccounts, getLatestBlockhash, getSignatureStatuses, getBalance, getTokenAccountsByOwner, getMinimumBalanceForRentExemption, simulateTransaction, getSlot; per-IP token bucket |
-| `POST /api/send` `{tx: base64}` | returns the signature at once; forwards with `skipPreflight`, rebroadcasts every 400 ms until confirmed or 20 s |
-| `GET /api/send/status?sig=`, `GET /api/send/stats` | status; receive → confirm latency p50 / p90 |
-| `GET /api/ticking-fills-token`, `GET /api/v1/display/trades/{history,stream}` | Ticking integration (off unless `TICKING_ENABLED=1`) |
+| Step | What you do |
+| --- | --- |
+| **Discover** | Follow new launches in **Trenches**, from newly created tokens through graduation, or explore token and stock markets. |
+| **Research** | Read the chart alongside liquidity, holder concentration and token-risk context. Use chart **Ask** to investigate a move, with news or company filings as sources when relevant and available. |
+| **Trade** | Review the quote, price impact, slippage and fees, then approve the transaction in your wallet. Token swaps and perpetual futures have different risks and funding requirements. |
 
-### Trading
-- Taker orders are `take_fast` (IX 66) IOC against the approved maker slabs. Market = mark ± slippage limit; Limit = IOC
-  at the given price (nothing rests on the book: the fast path has no resting orders and no shards are deployed).
-- Pre-trade preview walks the live depth (levels crossed, average / worst price, slippage vs mark, fee) and runs
-  `simulateTransaction` on the exact transaction (signed by the session key when 1-Click is on) and shows the filled
-  quantity read from the program's fill events.
-- 1-Click Trading: a session keypair in `localStorage`; one wallet transaction creates the delegate record
-  (seeded, 88 B), calls `set_delegate` (IX 42: delegate, expiry slot, max lots per order) and funds the session key with
-  0.01 SOL for fees. Orders are then signed in the browser by the session key and posted to `/api/send`; no wallet popup.
-  Compute budget: price `NEXT_PUBLIC_CU_PRICE` (default 50,000 µlamports), limit 60k CU per take.
-- New User accounts are created at `createWithSeed(wallet, "everytick-user-0", program)`; existing accounts of the wallet
-  are found with `/api/user`.
+Arrange charts, research and order tickets as **blocks** on a **board**: a saved workspace
+for the way you trade. Keep the context you need beside the action you are considering.
 
-## Environment
+## Context before conviction
 
-| Variable | Default | |
-|---|---|---|
-| `HELIUS_RPC` | — (required) | Helius devnet HTTPS URL with API key. Server-only; never sent to the browser. |
-| `HELIUS_WS` | derived (`https`→`wss`) | websocket URL for `logsSubscribe` |
-| `VAULT_ACCOUNT` | unset | Vault account (state.rs `Vault`). Unset → the Vault page shows "No vault configured". |
-| `DATA_DIR` | `./data` | indexer persistence |
-| `PORT` / `HOSTNAME` | 3000 / 0.0.0.0 (Next) | use `PORT=3100` |
-| `INDEXER_POLL_MS`, `INDEXER_AGG_MS`, `LIQMAP_MS`, `VAULT_SNAPSHOT_MS` | 400, 2000, 30000, 60000 | |
-| `RPC_RATE_PER_SEC`, `RPC_BURST` | 20, 60 | `/api/rpc` per-IP bucket |
-| `SEND_REBROADCAST_MS`, `SEND_TIMEOUT_MS` | 400, 20000 | relay |
-| `TICKING_BRIDGE` | unset | Ticking candle bridge base URL (`{bridge}/hyperliquid/candles?market=HL-<ticker>`); adds the "Ticking" chart series. No external call when unset. |
-| `TICKING_ENABLED` | unset | `1` enables `/api/ticking-fills-token` and the `/api/v1/display/trades/*` feed for the Ticking chart service |
-| `NEXT_PUBLIC_CU_PRICE` | 50000 | build-time; priority fee in µlamports |
-| `NEXT_PUBLIC_LARGE_TRADE_USD`, `NEXT_PUBLIC_WHALE_TRADE_USD` | 250, 1000 | build-time; chart markers (large also adapts to the top 20 % of fills) |
+**Token risk** puts signals about the token, its holders and liquidity next to the market.
+A score is a starting point for research, not a safety guarantee.
 
-## Build and run
+**Bubble Map** shows large holders and connections such as shared funding or transfers.
+A connection is a clue to investigate, not proof of common ownership or wrongdoing.
 
-```bash
-npm ci
-npm run build                     # next build (standalone)
-./scripts/assemble.sh             # copy .next/static and public into .next/standalone
-HELIUS_RPC="$(cat ~/.helius_rpc)" PORT=3100 HOSTNAME=127.0.0.1 node .next/standalone/server.js
-# or: ./scripts/run-local.sh (reads HELIUS_FILE, default /home/claude/.helius_rpc)
-```
+**Chart Ask** helps turn a selected chart range into a research question. Check the
+underlying sources: an explanation is not proof of what caused a price move, and it is
+not an instruction to trade.
 
-## Deploy
+## Different markets, different exposure
 
-1. `npm run release` → `../everytick-web-release.tgz` (standalone server + `.next/static` + `public`; no secrets, no data).
-2. On the host: `mkdir -p /opt/everytick-web && tar xzf everytick-web-release.tgz -C /opt/everytick-web`.
-3. Run with Node 20+: `cd /opt/everytick-web && HELIUS_RPC=... PORT=3100 DATA_DIR=/var/lib/everytick-web node server.js`
-   (systemd unit: `Environment=` lines or an `EnvironmentFile=` readable only by the service user).
-4. Put it behind a reverse proxy that passes `X-Forwarded-For` (rate limiting is per client IP) and does not buffer SSE
-   (`/api/stream`; the route sends `X-Accel-Buffering: no`).
+| Market | What to understand |
+| --- | --- |
+| Meme and other Solana tokens | Liquidity, holder concentration and token permissions can change quickly. |
+| Tokenized stocks | You trade a token linked to a stock, not stock held directly in a brokerage account. Rights, restrictions and redemption depend on the issuer. |
+| Pre-IPO tokens | You trade a token associated with a private company, not direct ownership of that company's shares or a guaranteed allocation in its IPO. |
+| Perpetual futures | Leveraged price exposure, not ownership of the underlying asset. Funding payments and liquidation risk apply. |
 
-## Tests / checks
-- `BASE=http://127.0.0.1:3100 node scripts/relay-check.mjs` — proxy allowlist, rate limit, relay rebroadcast/expiry.
-- `BASE=... HELIUS_RPC=... node scripts/send-test.mjs 10` — throwaway keypair: airdrop, init_user, set_delegate,
-  session-signed take_fast through `/api/send`, latency stats (needs a working devnet airdrop).
-- `node scripts/sim-take-check.mjs` — simulates a take_fast for an existing account through `/api/rpc` (no keys).
+Availability depends on the market, venue, issuer and your region. Check the specific
+instrument before trading; a familiar company name does not make two products equivalent.
+
+## Start with the live alpha
+
+1. **Open the terminal.** Browse markets and research before connecting a wallet.
+2. **Connect and fund a supported wallet.** In supported regions, the hosted alpha's
+   partner fiat on-ramp offers a path to USDC without a separate exchange purchase and
+   manual withdrawal. Provider eligibility, verification, fees and limits apply.
+3. **Review and approve.** On-ramp funds are still USDC, not a fiat trading balance.
+   A standard swap still requires wallet approval; keep SOL available for network fees.
+   Perps may also require a venue margin account and a collateral deposit.
+
+Read [First steps](https://everytick.xyz/docs/first-steps) for the terminal walkthrough
+and [Fees](https://everytick.xyz/docs/fees) for current trading costs.
+
+> **Alpha software.** Features and market coverage can change. Research can be incomplete
+> or stale, and trading can result in loss. Review what your wallet is being asked to sign.
+
+## For developers
+
+This repository contains the Next.js application and supporting server code. It includes
+the board-based terminal, market and chart integrations, token research, wallet flows and
+older devnet trading components.
+
+**The hosted alpha and this source snapshot are not a feature-parity promise.** Some
+features need external services, provider credentials or deployment configuration.
+The hosted USDC on-ramp is not a documented standalone integration in this snapshot;
+Scout/Ask API requests are explicitly archived here.
+
+Use the [development guide](docs/DEVELOPMENT.md) for local setup, environment variables,
+build commands, repository layout and legacy limitations. Installing the dependencies
+alone does not reproduce the live service.
