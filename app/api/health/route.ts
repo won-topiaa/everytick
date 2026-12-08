@@ -8,12 +8,16 @@ import { ROLE, WORKER_URL } from "@/lib/server/role";
 import { loopLag } from "@/lib/server/looplag";
 import { sseMetrics } from "@/lib/server/subscription-stream";
 import { egressFetch, egressStats } from "@/lib/server/egress";
+import { internalRequest } from "@/lib/server/internal";
 export const dynamic = "force-dynamic";
 
 let phoenixProbeCache: { at: number; ok: boolean; ms: number; note?: string } | null = null;
 
-/** Everything an order needs: market data, the order service (relay), the Solana RPC and Phoenix's API. */
-export async function GET() {
+/**
+ * Everything an order needs: market data, the order service (relay), the Solana RPC and Phoenix's API.
+ * The public answer is only ok + 200/503; the details are for the loopback and operators (lib/server/internal.ts).
+ */
+export async function GET(req: Request) {
   const checks: Record<string, { ok: boolean; ms?: number; note?: string }> = {};
   const time = async (name: string, fn: () => Promise<unknown>) => {
     const t = Date.now();
@@ -44,6 +48,7 @@ export async function GET() {
   ]);
   // phoenix's public stats API rate-limits now and then: reported, not fatal (trading goes on chain)
   const ok = ["markets", "relay", "rpc"].every((k) => checks[k]?.ok);
+  if (!internalRequest(req)) return Response.json({ ok }, { status: ok ? 200 : 503, headers: { "cache-control": "no-store" } });
   const node = rpcHealth();
   // token side: in production it lives in the worker process
   let worker: unknown = null;
