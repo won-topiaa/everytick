@@ -329,6 +329,22 @@ close before it: `+0.35%` in the up colour, `-0.12%` in the down colour. The loc
 | `NEXT_PUBLIC_CU_PRICE` | 50000 | build-time; priority fee in µlamports |
 | `NEXT_PUBLIC_LARGE_TRADE_USD`, `NEXT_PUBLIC_WHALE_TRADE_USD` | 250, 1000 | build-time; chart markers (large also adapts to the top 20 % of fills) |
 
+### Alpha gate during judging
+
+For the December 15 demo judging period, the invite-code gate is **off by default**, including when
+`ALPHA_SECRET` is present. `/os` does not redirect visitors to `/alpha`, and server routes do not require an
+alpha pass. This only removes the invite restriction: wallet/session signatures, non-custodial transactions,
+rate limits and other server authentication remain unchanged.
+
+- **Open access:** set `ALPHA_GATE=0` (or leave it unset). Only `ALPHA_GATE=1` enables the gate.
+- **Restore the gate after judging:** set `ALPHA_GATE=1`; retain a server-only `ALPHA_SECRET` of at least 32 characters.
+  Without a usable secret, an enabled gate refuses trading with HTTP 503.
+
+This is a server-runtime flag, not a `NEXT_PUBLIC_*` setting. Update `/etc/everytick/terminal.env` on **each
+serving origin**, including standby, and restart the web service to apply it. Do not remove or rotate
+`ALPHA_SECRET` to open access: it also backs existing passes and other authentication. There is no automatic
+end date; restore the gate explicitly when judging ends. These instructions do not deploy or restart anything.
+
 ## Build and run
 
 ```bash

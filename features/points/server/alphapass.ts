@@ -6,13 +6,14 @@
  * primary. The lock is on what goes through us — building and sending transactions, the RPC lane, Ask — not on
  * pages: those are cached at the CDN for everyone, and the page-side door (AlphaGate) only sends people to /alpha.
  *
- * On when ALPHA_SECRET is set on the server (32+ characters); ALPHA_GATE=0 turns it off. An explicitly enabled gate requires a usable key.
+ * Off by default for the December 15 judging period, even when ALPHA_SECRET is set.
+ * Only ALPHA_GATE=1 restores the gate and requires a usable key (32+ characters); ALPHA_GATE=0 turns it off.
  */
 import crypto from "node:crypto";
 import { readCookie } from "../../../lib/cookies.ts";
 
 const secret = () => (process.env.ALPHA_SECRET || "").trim();
-export const gateOn = () => process.env.ALPHA_GATE === "1" || (process.env.ALPHA_GATE !== "0" && secret().length >= 32);
+export const gateOn = () => process.env.ALPHA_GATE === "1";
 
 const sign = (token: string, key: string) => crypto.createHmac("sha256", key).update("tester:" + token).digest("base64url").slice(0, 32);
 

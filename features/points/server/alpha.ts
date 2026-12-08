@@ -18,7 +18,7 @@ const SITE = (process.env.SITE_URL || "https://everytick.xyz").replace(/\/$/, ""
 const FROM = process.env.ALPHA_FROM || "everytick <alpha@everytick.xyz>";
 const KEY = () => (process.env.RESEND_API_KEY || "").trim();
 export const SEATS = Math.max(1, Math.min(100_000, Number(process.env.ALPHA_SEATS ?? ALPHA_SEATS)));
-/** When on, trading through us needs a tester's pass (./alphapass.ts): on once ALPHA_SECRET is set on the server. */
+/** Shared with trading routes: off for judging by default; ALPHA_GATE=1 restores tester-only access. */
 export const GATE = gateOn();
 
 let ready = false;
