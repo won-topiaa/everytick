@@ -21,6 +21,8 @@ Set chart_context to true only if the question asks about the chart, prices (inc
 For RESEARCH, list up to three known official corporate website domains for the companies actually asked about (e.g. spacex.com and tesla.com for Terafab). Resolve phonetic misspellings in context: "테라펩" on a SpaceX chart means Terafab, not a pharmaceutical company. These domains enable company IR and press releases. Never list media, blogs, wikis, aggregators, social networks or a guessed domain; SEC and major global media are enabled separately. For DATA, return an empty list.`;
 
 const MAJOR_DOMAINS = ["reuters.com", "bloomberg.com", "wsj.com", "ft.com", "cnbc.com", "apnews.com"];
+// The search provider rejects the other major outlets for crawler access; omit them up front instead of retrying every question.
+const SEARCHABLE_MAJOR_DOMAINS = ["bloomberg.com", "cnbc.com"];
 const OFFICIAL_DOMAINS = ["sec.gov", "nasdaq.com", "nyse.com", "londonstockexchange.com", "hkexnews.hk"];
 const SECONDARY_DOMAINS = ["namu.wiki", "wikipedia.org", "techcrunch.com", "electrek.co", "cryptobriefing.com", "medium.com", "naver.com", "daum.net", "x.com", "twitter.com", "facebook.com", "reddit.com"];
 const domainOf = (value: string) => value.toLowerCase().replace(/^www\./, "");
@@ -107,7 +109,7 @@ export async function* streamAnswer(client: Anthropic, q: SearchQuestion, system
   const messages: Anthropic.MessageParam[] = [...q.history.map((h) => ({ role: h.role, content: h.text })), { role: "user", content: q.question }];
   const { intent, officialDomains, chartContext } = await searchIntent(client, q, model, signal, meter);
   const webSearch: Anthropic.WebSearchTool20250305 = {
-    ...WEB_SEARCH, allowed_domains: [...new Set([...OFFICIAL_DOMAINS, ...officialDomains, ...MAJOR_DOMAINS])],
+    ...WEB_SEARCH, allowed_domains: [...new Set([...OFFICIAL_DOMAINS, ...officialDomains, ...SEARCHABLE_MAJOR_DOMAINS])],
   };
   const references: Pick<Meter, "sources"> = { sources: [] };
   const output = new AnswerText(!chartContext);

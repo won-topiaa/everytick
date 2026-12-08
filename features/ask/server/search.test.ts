@@ -7,7 +7,7 @@ const MODEL = "claude-haiku-5-5";
 const usage = { input_tokens: 500, output_tokens: 8 };
 const message = { type: "message", id: "msg_test", role: "assistant", model: MODEL, content: [], usage };
 const text = (value: string) => ({ type: "text", text: value, citations: null } as const);
-const source = { title: "SpaceX files a Terafab plan", url: "https://www.reuters.com/example" };
+const source = { title: "SpaceX files a Terafab plan", url: "https://www.bloomberg.com/example" };
 const search = { type: "server_tool_use", id: "srvtoolu_test", name: "web_search", input: { query: "SpaceX Terafab official filings Tesla Reuters" } };
 const results = { type: "web_search_tool_result", tool_use_id: search.id, content: [{ type: "web_search_result", ...source, encrypted_content: "fixture", page_age: null }] };
 
@@ -60,7 +60,7 @@ test("a Korean company follow-up forces a search even with headlines and streams
   assert.match(JSON.stringify(requests[1].system), /whole search query in English.*official filings \(SEC EDGAR\).*Reuters/s);
   const tool = requests[1].tools?.find((value) => "name" in value && value.name === "web_search");
   assert.ok(tool && "allowed_domains" in tool);
-  assert.deepEqual(tool.allowed_domains, ["sec.gov", "nasdaq.com", "nyse.com", "londonstockexchange.com", "hkexnews.hk", "spacex.com", "tesla.com", "reuters.com", "bloomberg.com", "wsj.com", "ft.com", "cnbc.com", "apnews.com"]);
+  assert.deepEqual(tool.allowed_domains, ["sec.gov", "nasdaq.com", "nyse.com", "londonstockexchange.com", "hkexnews.hk", "spacex.com", "tesla.com", "bloomberg.com", "cnbc.com"]);
   assert.equal(parts.map((part) => part.text || "").join(""), reply);
   assert.deepEqual(meter.sources, [source]);
   assert.equal(meter.searchFailed, false);
@@ -81,12 +81,13 @@ test("web evidence remains visible when the provider names its sources without s
 
 test("crawler-inaccessible domains are removed on one retry without widening the trusted sources", async () => {
   const { requests, parts, meter } = await run("What is Terafab?", "RESEARCH",
-    Response.json({ type: "error", error: { type: "invalid_request_error", message: "The following domains are not accessible to our user agent: ['reuters.com', 'wsj.com', 'ft.com', 'apnews.com']." } }, { status: 400 }),
+    Response.json({ type: "error", error: { type: "invalid_request_error", message: "The following domains are not accessible to our user agent: ['cnbc.com']." } }, { status: 400 }),
     streamed([search, results, text("SpaceX mentions Terafab in a filing.")]));
   assert.equal(requests.length, 3);
   const tools = requests.slice(1).map((request) => request.tools?.find((tool) => "name" in tool && tool.name === "web_search"));
   assert.ok(tools[0] && "allowed_domains" in tools[0] && tools[1] && "allowed_domains" in tools[1]);
-  assert.deepEqual(tools[1].allowed_domains, tools[0].allowed_domains?.filter((domain) => !["reuters.com", "wsj.com", "ft.com", "apnews.com"].includes(domain)));
+  assert.deepEqual(tools[1].allowed_domains, tools[0].allowed_domains?.filter((domain) => domain !== "cnbc.com"));
+  assert.ok(!tools[0].allowed_domains?.some((domain) => ["reuters.com", "wsj.com", "ft.com", "apnews.com"].includes(domain)));
   assert.deepEqual(requests[2].tool_choice, { type: "tool", name: "web_search" });
   assert.equal(parts.map((part) => part.text || "").join(""), "SpaceX mentions Terafab in a filing.");
   assert.equal(meter.searchFailed, false);
