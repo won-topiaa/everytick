@@ -17,7 +17,7 @@ export const INTERVALS: { sec: number; tf: string | null; label: string }[] = [
   { sec: 86400, tf: "1d", label: "1D" },
 ];
 
-export type Category = "Crypto" | "Stocks" | "Commodities" | "FX" | "Pre-IPO" | "Legacy";
+export type Category = "Crypto" | "Stocks" | "Indices" | "Commodities" | "FX" | "Pre-IPO" | "Legacy";
 
 export interface MarketRow {
   symbol: string;
@@ -26,6 +26,7 @@ export interface MarketRow {
   tags: string[];
   category: Category;
   postOnly: boolean;
+  isolatedOnly?: boolean;
   hours: string | null;
   session: string | null;
   earnings: string | null;
@@ -136,7 +137,8 @@ export function listed(raw: any): MarketRow | null {
   const tags: string[] = raw.metadata?.classifications || [];
   const category = categoryOf(raw);
   const tiers = raw.leverageTiers || [];
-  const maxLeverage = tiers.reduce((m: number, t: any) => Math.max(m, Number(t.maxLeverage) || 0), 0);
+  const activeTiers = tiers.filter((t: any) => t?.maxSizeBaseLots == null || Number(t.maxSizeBaseLots) > 0);
+  const maxLeverage = (activeTiers.length ? activeTiers : tiers).reduce((m: number, t: any) => Math.max(m, Number(t.maxLeverage) || 0), 0);
   const meta = raw.metadata || {};
   return {
     symbol: raw.symbol,
@@ -145,6 +147,7 @@ export function listed(raw: any): MarketRow | null {
     tags: category === "Legacy" ? tags.filter((tag) => tag !== "pre-ipo") : tags,
     category,
     postOnly: status === "postOnly",
+    isolatedOnly: Boolean(raw.isolatedOnly),
     hours: hoursOf(meta),
     session: null,
     earnings: earningsOf(meta),

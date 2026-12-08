@@ -275,7 +275,7 @@ async function main() {
   if (!api) { console.error("DATA_API_URL is not set"); process.exit(1); }
   if (secret.length < 16) { console.error("MAKER_SECRET (16+ chars) is not set"); process.exit(1); }
   const store = openStore();
-  const venue = createVenue({ api, rpc: (process.env.SOLANA_RPC || "https://api.mainnet-beta.solana.com").split(",")[0].trim(), cuPrice: Number(process.env.MAKER_CU_PRICE || 20_000) });
+  const venue = createVenue({ api, rpc: process.env.SOLANA_RPC || "https://api.mainnet-beta.solana.com", cuPrice: Number(process.env.MAKER_CU_PRICE || 20_000) });
   const maker = createMaker({ store, venue, live: process.env.MAKER_LIVE === "1" });
   const port = Number(process.env.MAKER_PORT || 8793);
   http.createServer((req, res) => {

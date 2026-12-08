@@ -1,6 +1,22 @@
 import type { RouteLeg } from "./model/routeview";
 
-export type Quote = { inputMint: string; outputMint: string; requested: string; inAmount: string; outAmount: string; otherAmountThreshold: string; priceImpactPct: string; slippageBps: number; routePlan: RouteLeg[]; platformFee?: { amount: string; feeBps: number } | null; fee?: { bps: number; lamports: number; side: "buy" | "sell" } | null; auto?: { bps: number; volBps: number | null } | null };
+export type Quote = {
+  inputMint: string;
+  outputMint: string;
+  requested: string;
+  inAmount: string;
+  outAmount: string;
+  otherAmountThreshold: string;
+  priceImpactPct: string;
+  swapUsdValue?: string;
+  slippageBps: number;
+  routePlan: RouteLeg[];
+  platformFee?: { amount: string; feeBps: number } | null;
+  fee?: { bps: number; lamports: number; side: "buy" | "sell"; mint?: "SOL" | "USDC" | "USDT" | "USDG"; atoms?: number } | null;
+  aggregator?: "dflow" | "jupiter";
+  meta?: { winner: "dflow" | "jupiter"; venues: string[]; jupiterOut: string | null; dflowOut: string | null; savedBps: number; quotedMs: number };
+  auto?: { bps: number; volBps: number | null } | null;
+};
 
 function fromB64(s: string) { const bin = atob(s); const out = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out; }
 

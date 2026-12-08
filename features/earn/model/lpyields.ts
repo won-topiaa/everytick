@@ -33,7 +33,13 @@ export type LpFilter = "all" | "stable" | "sol" | string;
 /** the list as shown: by venue or kind, ordered; a yield is compared on its 30-day mean where there is one, so one busy day does not lead */
 export function viewPools(pools: LpPool[], filter: LpFilter, sort: LpSort, q = ""): LpPool[] {
   const t = q.trim().toUpperCase();
-  const rows = pools.filter((p) => (filter === "all" || (filter === "stable" ? p.stable : filter === "sol" ? /(^|-)SOL(-|$)/.test(p.pair) : p.venue === filter)) && (!t || p.pair.toUpperCase().includes(t)));
+  const rows = pools.filter((p) => (filter === "all" || (filter === "stable" ? p.stable : filter === "sol" ? /(^|-)SOL(-|$)/.test(p.pair) : p.venue === filter)) && (
+    !t ||
+    p.pair.toUpperCase().includes(t) ||
+    p.venue.toUpperCase().includes(t) ||
+    (p.meta || "").toUpperCase().includes(t) ||
+    p.tokens.some((m) => m.toUpperCase().includes(t))
+  ));
   const key = (p: LpPool) => (sort === "tvl" ? p.tvl : sort === "vol" ? p.vol1d || 0 : p.mean30 ?? p.apy);
   return rows.sort((a, b) => key(b) - key(a));
 }

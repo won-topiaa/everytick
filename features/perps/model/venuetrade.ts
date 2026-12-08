@@ -37,6 +37,8 @@ export interface TradeMarket {
   chartMint?: string | null;
   /** yearly funding a long pays (fraction) and open interest, where the venue has them */
   fundingYear?: number | null; oiUsd?: number | null;
+  /** remaining executable pool capacity per side in USD, where reported by the venue */
+  longAvailableUsd?: number | null; shortAvailableUsd?: number | null;
   /** a pool's yearly borrow fee per side, where it charges one instead of funding (Jupiter) */
   borrowYear?: { long: number; short: number } | null;
 }
@@ -51,8 +53,26 @@ export interface OpenRequest {
   venue: TradeVenue; market: string; side: Side; pay: PayToken;
   /** amount of the pay token, in whole units (1.5 SOL, 25 USDC) */
   amount: number; leverage: number; slippageBps: number; wallet: string;
+  /** optional order type ("market" default, "limit" supported natively on GMX-Solana) */
+  orderType?: "market" | "limit";
+  /** target trigger/limit price in USD when orderType === "limit" */
+  limitPrice?: number;
 }
 export interface CloseRequest { venue: TradeVenue; position: string; wallet: string; slippageBps: number; receive?: PayToken }
+
+export interface VenueOrder {
+  venue: TradeVenue;
+  id: string;
+  market: string;
+  symbol: string;
+  side: Side;
+  kind: "limit" | "stop";
+  sizeUsd: number;
+  collateralUsd: number | null;
+  collateralToken: string | null;
+  triggerPrice: number;
+  mark: number | null;
+}
 
 export interface TradeQuote {
   venue: TradeVenue; market: string; symbol: string; side: Side;
@@ -77,6 +97,16 @@ export interface VenuePosition {
   venue: TradeVenue; id: string; market: string; symbol: string; side: Side;
   sizeUsd: number; collateralUsd: number | null; collateralToken: string | null;
   entry: number | null; mark: number | null; liq: number | null; pnlUsd: number | null; leverage: number | null;
+  /** Net annualized carry rate fraction (positive = trader receives, negative = trader pays) */
+  carryYear?: number | null;
+  /** Present for 1-TX low-leverage spot-backed perp positions across Kamino / Jupiter Lend / Save so UI closes them atomically via /api/swap/txm */
+  atomic?: {
+    protocol?: "kamino" | "juplend" | "save";
+    collReserveId: string;
+    debtReserveId: string;
+    vaultId?: number;
+    positionId?: number;
+  } | null;
 }
 
 export const isAddress = (s: unknown): s is string => typeof s === "string" && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s);
@@ -91,7 +121,11 @@ export function refuseOpen(r: Partial<OpenRequest>, m: Pick<TradeMarket, "maxLev
   if (!(Number(r.leverage) >= 1)) return "Leverage starts at 1×.";
   if (m.maxLeverage && Number(r.leverage) > m.maxLeverage) return "This market allows up to " + trimLev(m.maxLeverage) + "× here.";
   if (!(Number(r.slippageBps) >= 1 && Number(r.slippageBps) <= 1000)) return "Slippage must be between 0.01% and 10%.";
-  if (payUsd != null && payUsd < m.minCollateralUsd) return "The smallest position here needs $" + m.minCollateralUsd + " of collateral.";
+  if (r.orderType === "limit" && (!(Number(r.limitPrice) > 0) || !Number.isFinite(Number(r.limitPrice)))) return "Enter a limit price.";
+  if (payUsd != null && payUsd + 1e-9 < m.minCollateralUsd) {
+    const minTxt = m.minCollateralUsd < 1 ? m.minCollateralUsd.toFixed(2) : String(m.minCollateralUsd);
+    return "The smallest position here needs $" + minTxt + " of collateral.";
+  }
   return null;
 }
 export const trimLev = (v: number) => (v >= 10 ? String(Math.floor(v)) : String(Math.floor(v * 10) / 10));
@@ -198,6 +232,63 @@ export function readGmxPosition(data: Uint8Array): { side: Side; owner: string; 
 }
 /** Offsets used as account filters. */
 export const GMX_POSITION_OWNER_OFFSET = 56;
+export const GMX_ORDER_OWNER_OFFSET = 88;
+const SYS_PROGRAM_ID = "11111111111111111111111111111111";
+const optPubkey = (b: Uint8Array, o: number): string | undefined => {
+  const s = base58(b.subarray(o, o + 32));
+  return s === SYS_PROGRAM_ID ? undefined : s;
+};
+/** Decodes a resting GMX Order account (2472 bytes) for open-order display and 1-click cancellation. */
+export function readGmxOrder(data: Uint8Array): {
+  owner: string;
+  receiver: string;
+  rentReceiver: string;
+  marketToken: string;
+  initialCollateralToken: string | undefined;
+  finalOutputToken: string | undefined;
+  longToken: string | undefined;
+  shortToken: string | undefined;
+  collateralToken: string | null;
+  shouldUnwrapNativeToken: boolean;
+  side: Side;
+  kind: "limit" | "stop";
+  actionKind: number;
+  sizeUsd: bigint;
+  triggerPrice: bigint;
+  acceptablePrice: bigint;
+} | null {
+  if (data.length < 2248) return null;
+  const actionKind = data[2104];
+  const sideByte = data[2105];
+  if (sideByte !== 0 && sideByte !== 1) return null;
+  const sizeUsd = u128(data, 2184);
+  const triggerPrice = u128(data, 2216);
+  const acceptablePrice = u128(data, 2232);
+  // Market orders have triggerPrice === 0n and are filled in seconds by keepers; only resting trigger orders have triggerPrice > 0n
+  if (sizeUsd === 0n || triggerPrice === 0n) return null;
+  const owner = base58(data.subarray(88, 120));
+  const initialCollateralToken = optPubkey(data, 560);
+  const finalOutputToken = optPubkey(data, 624);
+  return {
+    owner,
+    receiver: optPubkey(data, 176) ?? owner,
+    rentReceiver: optPubkey(data, 208) ?? owner,
+    marketToken: base58(data.subarray(528, 560)),
+    initialCollateralToken,
+    finalOutputToken,
+    longToken: optPubkey(data, 688),
+    shortToken: optPubkey(data, 752),
+    collateralToken: optPubkey(data, 2112) ?? initialCollateralToken ?? finalOutputToken ?? null,
+    shouldUnwrapNativeToken: data[2106] !== 0,
+    side: sideByte === 0 ? "long" : "short",
+    // GMX OrderKind: 5 = LimitSwap, 6 = LimitIncrease, 7 = LimitDecrease, 8 = StopLossDecrease
+    kind: actionKind === 8 ? "stop" : "limit",
+    actionKind,
+    sizeUsd,
+    triggerPrice,
+    acceptablePrice,
+  };
+}
 /** The fee factor a builder advertises on its own user account (20 decimals; 1e16 = 0.01%). */
 export const readGmxBuilderFactor = (data: Uint8Array): bigint => (data.length >= 8 + 384 + 16 ? u128(data, 8 + 384) : 0n);
 

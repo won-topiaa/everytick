@@ -36,7 +36,7 @@ export const ROW = 28;
  * A board drawn taller than 26 rows (a page of lists: Earn, News, a token) is a page and scrolls, at the same row.
  * Between 12 px (below that a block's head takes most of a short block) and the 28 px the boards were drawn at.
  */
-export const SCREEN_ROWS: [number, number] = [22, 26], GRID_GAP = 8, ROW_MIN = 12;
+export const SCREEN_ROWS: [number, number] = [22, 26], GRID_GAP = 6, ROW_MIN = 12;
 /** how many rows a board's blocks reach down to */
 export function rowsOf(widgets: { y: number; h: number }[]): number { return widgets.reduce((m, w) => Math.max(m, w.y + w.h), 0); }
 export function rowFor(windowHeight: number, gridTop: number, boardRows = SCREEN_ROWS[1]): number {
@@ -79,7 +79,7 @@ export const WIDGETS: Record<WidgetKind, { title: string; blurb: string; w: numb
   activity: { title: "Token activity", blurb: "Who is buying and selling a token right now", w: 7, h: 12, minW: 6, minH: 8, symbol: false, token: true },
   // what were pages of the old site: each is a block of the one screen now
   stocks: { title: "Stocks", blurb: "Every listed company: perp, tokenized share, earnings date", w: 8, h: 16, minW: 6, minH: 8, symbol: false },
-  markets: { title: "All markets", blurb: "Every perp market in one table, with the venues that list it", w: 16, h: 16, minW: 10, minH: 8, symbol: false },
+  markets: { title: "Markets", blurb: "Live perpetuals: price, 24h move, volume, OI, and funding", w: 16, h: 16, minW: 10, minH: 8, symbol: false },
   alerts: { title: "Alerts", blurb: "Be told when a market reaches a price", w: 6, h: 11, minW: 5, minH: 7, symbol: true },
   trades: { title: "Large trades", blurb: "A token's biggest buys and sells, by wallet", w: 7, h: 13, minW: 6, minH: 8, symbol: false, token: true },
   record: { title: "Your record", blurb: "How your own trades went: by market, hour, hold, after a loss", w: 8, h: 16, minW: 6, minH: 9, symbol: false },
@@ -117,6 +117,78 @@ function currentLayout(ws: Workspace): Workspace {
     const market = widgets.find(w => w.kind === "predict" && w.x === 0 && w.y === 0 && w.w === 16 && w.h === 24);
     const news = widgets.find(w => w.kind === "news" && w.x === 16 && w.y === 0 && w.w === 8 && w.h === 24);
     if (market && news) return { ...ws, widgets: [{ ...market, w: 24 }, { ...news, x: 0, y: 24, w: 24, h: 8 }] };
+  }
+  // Upgrade only the original, unedited 3-column Spot layout into the unified Spot Explorer.
+  if (ws.template === "os-spot" && widgets.length === 5) {
+    const t0 = widgets.find(w => w.kind === "tokens" && w.x === 0 && w.y === 0 && w.w === 6 && w.h === 22);
+    const t1 = widgets.find(w => w.kind === "tokens" && w.x === 6 && w.y === 0 && w.w === 6 && w.h === 22);
+    const t2 = widgets.find(w => w.kind === "tokens" && w.x === 12 && w.y === 0 && w.w === 6 && w.h === 22);
+    const swap = widgets.find(w => w.kind === "swap" && w.x === 18 && w.y === 0 && w.w === 6);
+    const movers = widgets.find(w => w.kind === "movers" && w.x === 18 && w.w === 6);
+    if (t0 && t1 && t2 && swap && movers) {
+      return {
+        ...ws,
+        widgets: [
+          { ...t0, x: 0, y: 0, w: 18, h: 24, props: { ...t0.props, column: "all" } },
+          { ...swap, x: 18, y: 0, w: 6, h: 14 },
+          { ...movers, x: 18, y: 14, w: 6, h: 10 },
+        ],
+      };
+    }
+  }
+  // Upgrade only the original, unedited 7-widget Home soup into the full-width CEX Home Command Center.
+  if (ws.template === "os-home" && widgets.length === 7) {
+    const movers = widgets.find(w => w.kind === "movers" && w.x === 0 && w.y === 0 && w.w === 7 && w.h === 13);
+    const tokens = widgets.find(w => w.kind === "tokens" && w.x === 7 && w.y === 0 && w.w === 7 && w.h === 13);
+    const chart = widgets.find(w => w.kind === "chart" && w.x === 14 && w.y === 0 && w.w === 10 && w.h === 13);
+    const signals = widgets.find(w => w.kind === "signals" && w.x === 0 && w.y === 13 && w.w === 7 && w.h === 11);
+    const whales = widgets.find(w => w.kind === "whales" && w.x === 7 && w.y === 13 && w.w === 7 && w.h === 11);
+    const releases = widgets.find(w => w.kind === "releases" && w.x === 14 && w.y === 13 && w.w === 6 && w.h === 11);
+    const news = widgets.find(w => w.kind === "news" && w.x === 20 && w.y === 13 && w.w === 4 && w.h === 11);
+    if (movers && tokens && chart && signals && whales && releases && news) {
+      return {
+        ...ws,
+        widgets: [
+          { id: movers.id, kind: "markets", x: 0, y: 0, w: 24, h: 24, link: null },
+          { id: signals.id, kind: "funding", x: 0, y: 24, w: 12, h: 10, link: null },
+          { ...releases, x: 12, y: 24, w: 12, h: 10, link: null },
+        ],
+      };
+    }
+  }
+  // Upgrade the previous 3-widget Home layout (tokens + stocks + releases) in existing user localStorage into Node Data-Lake Explore Home.
+  if (ws.template === "os-home" && widgets.length <= 3 && !widgets.some((w) => w.kind === "markets")) {
+    const tokens = widgets.find((w) => w.kind === "tokens");
+    const stocks = widgets.find((w) => w.kind === "stocks");
+    const releases = widgets.find((w) => w.kind === "releases");
+    if (tokens) {
+      return {
+        ...ws,
+        widgets: [
+          { id: tokens.id, kind: "markets", x: 0, y: 0, w: 24, h: 24, link: null },
+          { id: stocks?.id || uid(), kind: "funding", x: 0, y: 24, w: 12, h: 10, link: null },
+          { id: releases?.id || uid(), kind: "releases", x: 12, y: 24, w: 12, h: 10, link: null },
+        ],
+      };
+    }
+  }
+  // Upgrade only the original, unedited cramped Portfolio layout (summary w:11) into full-width w:24 CEX Portfolio.
+  if (ws.template === "os-portfolio" && widgets.length === 5) {
+    const summary = widgets.find(w => w.kind === "summary" && w.x === 0 && w.y === 0 && w.w === 11 && w.h === 14);
+    const positions = widgets.find(w => w.kind === "positions" && w.x === 11 && w.y === 0 && w.w === 13 && w.h === 14);
+    const alerts = widgets.find(w => w.kind === "alerts" && w.x === 10 && w.y === 14 && w.w === 6 && w.h === 12);
+    const funding = widgets.find(w => w.kind === "funding" && w.x === 16 && w.y === 14 && w.w === 8 && w.h === 12);
+    const swap = widgets.find(w => w.kind === "swap" && w.x === 0 && w.y === 26 && w.w === 8 && w.h === 12);
+    if (summary && positions && alerts && funding && swap) {
+      return {
+        ...ws,
+        widgets: [
+          { ...summary, x: 0, y: 0, w: 24, h: 24, link: null },
+          { ...positions, x: 0, y: 24, w: 16, h: 10, link: null },
+          { ...alerts, x: 16, y: 24, w: 8, h: 10, link: "a" },
+        ],
+      };
+    }
   }
   return widgets.length === ws.widgets.length ? ws : { ...ws, widgets };
 }

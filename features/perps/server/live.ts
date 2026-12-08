@@ -5,10 +5,13 @@ import WebSocket from "ws";
 import { bucket, fold, preferBar, roll, upsert, type Bar, type Print } from "../../charts/server/bars";
 import type { ChartFault } from "../../charts/model/charthealth";
 import { INTERVALS, api, listed, num, sessionOf, unix, wsUrl, type MarketRow } from "./livemarket";
+import { basketBySymbol, composeAllBasketRows, composeBasketBook, composeBasketRow } from "../model/baskets";
 import { ChartRefresh } from "../model/chart-refresh";
 import { chartMethods } from "./livecharts";
 import { careMethods } from "./livecare";
 import { venueMethods } from "./livevenue";
+import { ROLE } from "../../../lib/server/role";
+import { egressFetch } from "../../../lib/server/egress";
 /** Levels kept a side. 80 covered about 2% of NEAR's book at its own tick, so any coarser grouping (0.02) drew three
  *  rows and the book looked empty (owner, 17 Nov). Phoenix sends more; the ladder groups them. */
 const BOOK_LEVELS = 400;
@@ -19,7 +22,12 @@ export { INTERVALS } from "./livemarket";
 export type { Category, MarketRow } from "./livemarket";
 
 interface Book { bids: [number, number][]; asks: [number, number][]; mid: number | null }
-type Listener = (frame: Uint8Array) => void;
+export interface StreamFrameMeta { type: string; conflateKey?: string; droppable?: boolean; seq?: number }
+type Listener = (frame: Uint8Array, meta?: StreamFrameMeta) => void;
+interface ReplayEntry { seq: number; type: string; sec?: number; frame: Uint8Array }
+interface SymbolReplay { droppedSeq: number; events: ReplayEntry[]; latestBook?: { seq: number; bookSeq: number; frame: Uint8Array } }
+const REPLAY_GLOBAL_MAX = 64;
+const REPLAY_SYMBOL_MAX = 96;
 const streamEncoder = new TextEncoder();
 
 const g = globalThis as unknown as { __etLive?: LiveHub };
@@ -38,12 +46,18 @@ const g = globalThis as unknown as { __etLive?: LiveHub };
 export class LiveHub {
   markets = new Map<string, MarketRow>();
   books = new Map<string, Book>();
+  bookSeq = new Map<string, number>();
+  eventSeq = 0;
+  globalReplay: ReplayEntry[] = [];
+  globalDroppedSeq = 0;
+  symbolReplay = new Map<string, SymbolReplay>();
   /** when the order-book channel last spoke for each market (its book wins over the stats message's coarser copy) */
   fineBookAt = new Map<string, number>();
   trades = new Map<string, Print[]>();
   bars = new Map<string, Map<number, Bar[]>>();
   seen = new Set<string>();
   listeners = new Set<{ symbol: string; interval: number; send: Listener }>();
+  tickListeners = new Set<(symbol: string) => void>();
   socket: WebSocket | null = null;
   retry = 1000;
   started = false;
@@ -92,14 +106,19 @@ export class LiveHub {
   applied = new Set<string>();
   connectedOnce = false;
   generation = 0;
+  statsNextAt = 0;
 
   start() {
     if (this.started) return;
     this.started = true;
+    if (ROLE === "worker") {
+      this.fromDisk();
+      return;
+    }
     this.boot();
     this.connect();
-    setInterval(() => this.refreshCharts(), 2000);
-    setInterval(() => { this.refreshStats().then((ok) => { if (ok) this.broadcastMarkets(); }).catch(() => undefined); }, 2000);
+    setInterval(() => this.refreshCharts(), 2000).unref?.();
+    setInterval(() => { if (Date.now() < this.statsNextAt) return; this.refreshStats().then((ok) => { if (ok) this.broadcastMarkets(); }).catch(() => undefined); }, 2000).unref?.();
     // Charts look after themselves: every 20 s the charts in use are checked and mended, and one market after
     // another is opened the way a visitor would, so a chart that would come out wrong is found before one does.
     this.audit.startedAt = Date.now();
@@ -135,11 +154,17 @@ export class LiveHub {
   }
 
   async readMarkets() {
-    const r = await fetch(api() + "/v1/view/exchange/markets", { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+    const r = await egressFetch(api() + "/v1/view/exchange/markets", { lane: "trade", timeoutMs: 10_000 });
     if (!r.ok) throw new Error("markets " + r.status);
     const rows = (await r.json()) as any[];
     this.applyMarkets(rows);
-    if (this.markets.size) { try { fs.mkdirSync(path.dirname(MARKETS_FILE), { recursive: true }); fs.writeFileSync(MARKETS_FILE + ".tmp", JSON.stringify(rows)); fs.renameSync(MARKETS_FILE + ".tmp", MARKETS_FILE); } catch { /* a read-only disk keeps working from the API */ } }
+    if (this.markets.size) {
+      const payload = JSON.stringify(rows);
+      void fs.promises.mkdir(path.dirname(MARKETS_FILE), { recursive: true })
+        .then(() => fs.promises.writeFile(MARKETS_FILE + ".tmp", payload))
+        .then(() => fs.promises.rename(MARKETS_FILE + ".tmp", MARKETS_FILE))
+        .catch(() => { /* a read-only disk keeps working from the API */ });
+    }
   }
 
   applyMarkets(rows: any[]) {
@@ -154,9 +179,10 @@ export class LiveHub {
     for (const s of [...this.markets.keys()]) if (!next.has(s)) this.markets.delete(s);
     this.ready = this.markets.size > 0;
     this.error = null;
+    if (ROLE === "worker") return;
     this.subscribeAll();
     this.broadcastMarkets(true);
-    if (this.ready && !this.warmed) { this.warmed = true; setTimeout(() => this.warmCharts().catch(() => undefined), 8000); }
+    if (this.ready && !this.warmed) { this.warmed = true; setTimeout(() => this.warmCharts().catch(() => undefined), 8000).unref?.(); }
   }
 
   warmed = false;
@@ -174,7 +200,7 @@ export class LiveHub {
 
   list(): MarketRow[] {
     this.seal();
-    return [...this.markets.values()].sort((a, b) => (b.volume || 0) - (a.volume || 0) || a.symbol.localeCompare(b.symbol));
+    return [...this.markets.values(), ...composeAllBasketRows(this.markets)].sort((a, b) => (b.volume || 0) - (a.volume || 0) || a.symbol.localeCompare(b.symbol));
   }
 
   connect() {
@@ -227,7 +253,7 @@ export class LiveHub {
 
   async warmStats() {
     if (!this.ready) await this.refreshMarkets();
-    const ok = await this.refreshStats();
+    const ok = await this.refreshStats(true);
     if (!ok) {
       this.subscribeStats();
       const deadline = Date.now() + 4000;
@@ -346,10 +372,17 @@ export class LiveHub {
 
 
   /** 24h volume and change come from Phoenix market stats, never from chart candles. */
-  async refreshStats() {
+  async refreshStats(force = false) {
+    if (!force && Date.now() < this.statsNextAt) return false;
     try {
-      const r = await fetch(api() + "/v1/markets/stats/latest", { cache: "no-store" });
-      if (!r.ok) return false;
+      const wsLive = this.socket?.readyState === WebSocket.OPEN && this.statsOn.size > 0;
+      const r = await egressFetch(api() + "/v1/markets/stats/latest", { lane: force ? "trade" : "bg", timeoutMs: 8000 });
+      if (!r.ok) {
+        const retrySec = Number(r.headers.get("retry-after")) || 0;
+        this.statsNextAt = Date.now() + (r.status === 429 ? Math.max(10_000, retrySec * 1000) : 5000);
+        return false;
+      }
+      this.statsNextAt = Date.now() + (wsLive ? 10_000 : 2000);
       const body = await r.json();
       const rows = Array.isArray(body?.markets) ? body.markets : [];
       if (!rows.length) return false;
@@ -367,6 +400,7 @@ export class LiveHub {
       }
       return true;
     } catch {
+      this.statsNextAt = Date.now() + 5000;
       return false;
     }
   }
@@ -409,20 +443,26 @@ export class LiveHub {
 
   hydratedAt = new Map<string, number>();
   hydrating = new Map<string, Promise<void>>();
-  /** hydrate at most every 10 s per market, sharing one call between concurrent requests */
-  hydrateSoon(symbol: string): Promise<void> {
+  /** hydrate at most every 10 s per market, skipping when WS already holds live mark + fresh fine-grained book */
+  hydrateSoon(symbol: string, urgent = true): Promise<void> {
     const busy = this.hydrating.get(symbol);
     if (busy) return busy;
-    if (Date.now() - (this.hydratedAt.get(symbol) || 0) < 10_000) return Promise.resolve();
-    const p = this.hydrate(symbol).catch(() => undefined).finally(() => { this.hydratedAt.set(symbol, Date.now()); this.hydrating.delete(symbol); });
+    const now = Date.now();
+    if (now - (this.hydratedAt.get(symbol) || 0) < 10_000) return Promise.resolve();
+    const row = this.markets.get(symbol);
+    const wsLive = this.socket?.readyState === WebSocket.OPEN;
+    if (wsLive && (row?.mark ?? row?.mid ?? 0) > 0 && (!urgent || now - (this.fineBookAt.get(symbol) || 0) < 15_000)) {
+      return Promise.resolve();
+    }
+    const p = this.hydrate(symbol, urgent).catch(() => undefined).finally(() => { this.hydratedAt.set(symbol, Date.now()); this.hydrating.delete(symbol); });
     this.hydrating.set(symbol, p);
     return p;
   }
 
-  async hydrate(symbol: string) {
+  async hydrate(symbol: string, urgent = true) {
     if (!symbol) return;
     try {
-      const r = await fetch(api() + "/v1/view/market/" + encodeURIComponent(symbol), { cache: "no-store", signal: AbortSignal.timeout(8_000) });
+      const r = await egressFetch(api() + "/v1/view/market/" + encodeURIComponent(symbol), { lane: urgent ? "trade" : "bg", timeoutMs: 8_000 });
       if (!r.ok) return;
       const body = await r.json();
       const m = body?.market;
@@ -447,8 +487,9 @@ export class LiveHub {
         const levels = (side: any[]) => side.map((l: any) => [Number(l[0]), Number(l[1])] as [number, number]).filter((l) => l[0] > 0 && l[1] > 0).slice(0, BOOK_LEVELS);
         const bids = levels(book.bids).sort((a, b) => b[0] - a[0]);
         const asks = levels(book.asks).sort((a, b) => a[0] - b[0]);
-        this.books.set(symbol, { bids, asks, mid: num(book.mid) });
-        this.emit(symbol, { type: "book", symbol, book: this.books.get(symbol) });
+        const nextBook = { bids, asks, mid: num(book.mid) };
+        const bSeq = this.setBook(symbol, nextBook);
+        this.emit(symbol, { type: "book", symbol, book: nextBook, bookSeq: bSeq });
       }
       this.emit(symbol, { type: "stats", symbol, market: row });
     } catch { /* the socket fills the same fields */ }
@@ -464,18 +505,40 @@ export class LiveHub {
     await Promise.all(jobs);
   }
 
+  onTick(fn: (symbol: string) => void): () => void {
+    this.tickListeners.add(fn);
+    return () => {
+      this.tickListeners.delete(fn);
+    };
+  }
+
+  fireTick(symbol: string) {
+    if (!this.tickListeners.size) return;
+    for (const fn of this.tickListeners) {
+      try {
+        fn(symbol);
+      } catch {
+        /* isolate listener error */
+      }
+    }
+  }
+
   onMessage(m: any) {
     if (m.channel === "allMids" && m.mids) {
       let changed = false;
+      const movedSymbols: string[] = [];
       for (const [symbol, mid] of Object.entries(m.mids as Record<string, number>)) {
         const row = this.markets.get(symbol);
         if (!row || typeof mid !== "number") continue;
+        if (row.mid === mid && row.mark != null) continue;
         row.mid = mid;
         if (row.mark == null) row.mark = mid;
-        if (row.prev) row.change = ( (row.mark ?? mid) - row.prev ) / row.prev;
+        if (row.prev) row.change = ((row.mark ?? mid) - row.prev) / row.prev;
         changed = true;
+        if (this.tickListeners.size) movedSymbols.push(symbol);
       }
       if (changed) this.emitAll({ type: "mids", mids: Object.fromEntries([...this.markets].map(([s, r]) => [s, r.mid])) });
+      for (const sym of movedSymbols) this.fireTick(sym);
       return;
     }
     if (m.channel === "market" && m.symbol && this.markets.has(m.symbol)) {
@@ -492,6 +555,7 @@ export class LiveHub {
       });
       this.touchMark(m.symbol);
       this.emit(m.symbol, { type: "stats", symbol: m.symbol, market: row });
+      this.fireTick(m.symbol);
       return;
     }
     if (m.channel === "fundingRate" && this.markets.has(m.symbol)) {
@@ -509,8 +573,9 @@ export class LiveHub {
       asks.sort((a, b) => a[0] - b[0]);
       const book = { bids: bids.slice(0, BOOK_LEVELS), asks: asks.slice(0, BOOK_LEVELS), mid: num(m.orderbook.mid) };
       this.fineBookAt.set(m.symbol, Date.now());
-      this.books.set(m.symbol, book);
-      this.emit(m.symbol, { type: "book", symbol: m.symbol, book });
+      const bSeq = this.setBook(m.symbol, book);
+      this.emit(m.symbol, { type: "book", symbol: m.symbol, book, bookSeq: bSeq });
+      this.fireTick(m.symbol);
       return;
     }
     if (m.channel === "trades" && Array.isArray(m.trades) && this.markets.has(m.symbol)) {
@@ -669,47 +734,202 @@ export class LiveHub {
 
 
 
-  snapshot(symbol: string, interval: number) {
-    const focus = this.markets.get(symbol) || this.list()[0] || null;
+  setBook(symbol: string, book: Book): number {
+    const next = (this.bookSeq.get(symbol) || 0) + 1;
+    this.books.set(symbol, book);
+    this.bookSeq.set(symbol, next);
+    return next;
+  }
+
+  snapshot(symbol: string, interval: number, opts?: { bookLevels?: number }) {
+    const bDef = basketBySymbol(symbol);
+    const focus = bDef ? composeBasketRow(bDef, this.markets) : (this.markets.get(symbol) || this.list()[0] || null);
+    const fullBook = bDef
+      ? composeBasketBook(bDef, this.markets, this.books)
+      : (focus ? this.books.get(focus.symbol) || null : null);
+    const lim = opts?.bookLevels && opts.bookLevels > 0 ? opts.bookLevels : 0;
+    const book = fullBook && lim ? { bids: fullBook.bids.slice(0, lim), asks: fullBook.asks.slice(0, lim), mid: fullBook.mid } : fullBook;
+    const bookPartial = !!(fullBook && lim && (fullBook.bids.length > lim || fullBook.asks.length > lim));
     return {
       type: "hello",
+      seq: this.eventSeq,
+      bookSeq: focus ? (this.bookSeq.get(focus.symbol) || 0) : 0,
+      bookPartial,
       now: Date.now(),
       ready: this.ready,
       error: this.error,
       markets: this.list(),
       focus: focus?.symbol || null,
       market: focus,
-      book: focus ? this.books.get(focus.symbol) || null : null,
+      book,
       trades: focus ? (this.trades.get(focus.symbol) || []).slice(0, 80) : [],
       interval,
     };
   }
 
+  replaySince(symbol: string, interval: number, sinceSeq: number): { ok: true; seq: number; bookSeq: number; frames: Uint8Array[] } | { ok: false } {
+    if (!Number.isSafeInteger(sinceSeq) || sinceSeq <= 0 || sinceSeq > this.eventSeq) return { ok: false };
+    if (sinceSeq <= this.globalDroppedSeq) return { ok: false };
+    const symBuf = this.symbolReplay.get(symbol);
+    if (symBuf && sinceSeq <= symBuf.droppedSeq) return { ok: false };
+    if (!symBuf && sinceSeq < this.eventSeq) return { ok: false };
+
+    const out: { seq: number; frame: Uint8Array }[] = [];
+    for (const e of this.globalReplay) {
+      if (e.seq > sinceSeq) out.push({ seq: e.seq, frame: e.frame });
+    }
+    if (symBuf) {
+      for (const e of symBuf.events) {
+        if (e.seq <= sinceSeq) continue;
+        if (e.sec !== undefined && e.sec !== interval) continue;
+        out.push({ seq: e.seq, frame: e.frame });
+      }
+      if (symBuf.latestBook && symBuf.latestBook.seq > sinceSeq) {
+        out.push({ seq: symBuf.latestBook.seq, frame: symBuf.latestBook.frame });
+      }
+    }
+    out.sort((a, b) => a.seq - b.seq);
+    return {
+      ok: true,
+      seq: this.eventSeq,
+      bookSeq: this.bookSeq.get(symbol) || 0,
+      frames: out.map((x) => x.frame),
+    };
+  }
+
   subscribe(symbol: string, interval: number, send: Listener) {
+    const bDef = basketBySymbol(symbol);
     const slot = { symbol, interval, send };
     this.listeners.add(slot);
+    if (bDef) {
+      for (const leg of bDef.legs) {
+        this.watched.add(leg.symbol);
+        this.watchSymbol(leg.symbol);
+        this.hydrateSoon(leg.symbol).catch(() => undefined);
+      }
+      let bSeq = 1;
+      let lastBar: Bar | null = null;
+      const timer = setInterval(() => {
+        const row = composeBasketRow(bDef, this.markets);
+        const book = composeBasketBook(bDef, this.markets, this.books);
+        if (book) {
+          const seq = ++this.eventSeq;
+          const msg = { type: "book", symbol: bDef.symbol, bookSeq: ++bSeq, book };
+          send(streamEncoder.encode(`id: ${seq}\ndata: ${JSON.stringify(msg)}\n\n`), { type: "book", conflateKey: "book", droppable: true, seq });
+        }
+        if (row && row.mark != null && row.mark > 0) {
+          const seq = ++this.eventSeq;
+          const statsMsg = { type: "stats", symbol: bDef.symbol, market: row };
+          send(streamEncoder.encode(`id: ${seq}\ndata: ${JSON.stringify(statsMsg)}\n\n`), { type: "stats", conflateKey: "stats", droppable: true, seq });
+          const nowS = Math.floor(Date.now() / 1000);
+          const bucketT = Math.floor(nowS / Math.max(1, interval)) * Math.max(1, interval);
+          const p = row.mark;
+          if (!lastBar || lastBar.time !== bucketT) {
+            lastBar = { time: bucketT, open: p, high: p, low: p, close: p, volume: 0, baseVolume: 0, count: 1 };
+          } else {
+            lastBar = { ...lastBar, high: Math.max(lastBar.high, p), low: Math.min(lastBar.low, p), close: p };
+          }
+          const barSeq = ++this.eventSeq;
+          const barMsg = { type: "bar", symbol: bDef.symbol, sec: interval, bar: lastBar };
+          send(streamEncoder.encode(`id: ${barSeq}\ndata: ${JSON.stringify(barMsg)}\n\n`), { type: "bar", conflateKey: `bar:${interval}`, droppable: true, seq: barSeq });
+        }
+      }, 1000);
+      timer.unref?.();
+      return () => {
+        clearInterval(timer);
+        this.listeners.delete(slot);
+      };
+    }
     this.watched.add(symbol);
+    if (!this.symbolReplay.has(symbol)) this.symbolReplay.set(symbol, { droppedSeq: 0, events: [] });
     this.watchSymbol(symbol);
     this.hydrateSoon(symbol).catch(() => undefined);
     return () => this.listeners.delete(slot);
   }
 
+  private recordSymbolReplay(symbol: string, msg: any, seq: number, frame: Uint8Array) {
+    let buf = this.symbolReplay.get(symbol);
+    if (!buf) {
+      buf = { droppedSeq: 0, events: [] };
+      this.symbolReplay.set(symbol, buf);
+    }
+    if (msg.type === "book") {
+      buf.latestBook = { seq, bookSeq: Number(msg.bookSeq) || (this.bookSeq.get(symbol) || 0), frame };
+      return;
+    }
+    const sec = typeof msg.sec === "number" ? msg.sec : undefined;
+    // Conflate latest stats/forming-bar per key inside replay buffer so bursts do not evict trades.
+    if (msg.type === "stats") {
+      const idx = buf.events.findIndex((e) => e.type === "stats");
+      if (idx >= 0) buf.events.splice(idx, 1);
+    } else if (msg.type === "bar" && sec !== undefined) {
+      const idx = buf.events.findIndex((e) => e.type === "bar" && e.sec === sec);
+      if (idx >= 0) buf.events.splice(idx, 1);
+    }
+    buf.events.push({ seq, type: String(msg.type || ""), sec, frame });
+    while (buf.events.length > REPLAY_SYMBOL_MAX) {
+      const evicted = buf.events.shift();
+      if (evicted && evicted.seq > buf.droppedSeq) buf.droppedSeq = evicted.seq;
+    }
+  }
+
+  private metaFor(msg: any, seq: number): StreamFrameMeta {
+    const type = String(msg?.type || "");
+    if (type === "book" || type === "stats" || type === "mids" || type === "markets") {
+      return { type, conflateKey: type, droppable: true, seq };
+    }
+    if ((type === "bar" || type === "bars") && typeof msg?.sec === "number") {
+      return { type, conflateKey: `${type}:${msg.sec}`, droppable: true, seq };
+    }
+    return { type, droppable: true, seq };
+  }
+
   emit(symbol: string, msg: any) {
-    let frame: Uint8Array | undefined;
+    const hasWatched = this.watched.has(symbol);
+    let hasListener = false;
     for (const l of this.listeners) {
       if (msg.type === "bar" || msg.type === "bars" || msg.type === "barsPatch" || msg.type === "trade" || msg.type === "book" || msg.type === "stats") {
         if (l.symbol !== symbol) continue;
         if ((msg.type === "bar" || msg.type === "bars" || msg.type === "barsPatch") && l.interval !== msg.sec) continue;
       }
-      frame ??= streamEncoder.encode(`data: ${JSON.stringify(msg)}\n\n`);
-      l.send(frame);
+      hasListener = true;
+      break;
+    }
+    if (!hasListener && !hasWatched) return;
+
+    const seq = ++this.eventSeq;
+    const frame = streamEncoder.encode(`id: ${seq}\ndata: ${JSON.stringify(msg)}\n\n`);
+    this.recordSymbolReplay(symbol, msg, seq, frame);
+    if (!hasListener) return;
+
+    const meta = this.metaFor(msg, seq);
+    for (const l of this.listeners) {
+      if (msg.type === "bar" || msg.type === "bars" || msg.type === "barsPatch" || msg.type === "trade" || msg.type === "book" || msg.type === "stats") {
+        if (l.symbol !== symbol) continue;
+        if ((msg.type === "bar" || msg.type === "bars" || msg.type === "barsPatch") && l.interval !== msg.sec) continue;
+      }
+      l.send(frame, meta);
     }
   }
 
   emitAll(msg: unknown) {
+    if (!this.listeners.size && !this.watched.size) return;
+    const seq = ++this.eventSeq;
+    const frame = streamEncoder.encode(`id: ${seq}\ndata: ${JSON.stringify(msg)}\n\n`);
+    const type = String((msg as { type?: string })?.type || "");
+    // Conflate latest mids so high-frequency mid ticks never evict marketsPatch frames from replay.
+    if (type === "mids") {
+      const idx = this.globalReplay.findIndex((e) => e.type === "mids");
+      if (idx >= 0) this.globalReplay.splice(idx, 1);
+    }
+    this.globalReplay.push({ seq, type, frame });
+    while (this.globalReplay.length > REPLAY_GLOBAL_MAX) {
+      const evicted = this.globalReplay.shift();
+      if (evicted && evicted.seq > this.globalDroppedSeq) this.globalDroppedSeq = evicted.seq;
+    }
     if (!this.listeners.size) return;
-    const frame = streamEncoder.encode(`data: ${JSON.stringify(msg)}\n\n`);
-    for (const l of this.listeners) l.send(frame);
+    const meta = this.metaFor(msg, seq);
+    for (const l of this.listeners) l.send(frame, meta);
   }
 }
 
@@ -722,6 +942,8 @@ export function matchSymbol(raw: string) {
   const want = raw.trim();
   const hub = live();
   if (!want) return "SOL";
+  const bDef = basketBySymbol(want);
+  if (bDef) return bDef.symbol;
   if (hub.markets.has(want)) return want;
   const lower = want.toLowerCase();
   for (const symbol of hub.markets.keys()) if (symbol.toLowerCase() === lower) return symbol;

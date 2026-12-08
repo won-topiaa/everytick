@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { phaseWords, pricePerShare, sharesOfQ32, sharesText, decimalText, atomsText } from "./mesh.ts";
+import { applyOptimisticStockFill, phaseWords, pricePerShare, sharesOfQ32, sharesText, decimalText, atomsText } from "./mesh.ts";
 
 test("a Q32 exposure is shares; $10 for 0.0643 NVDA is about $155.50 a share", () => {
   const s = sharesOfQ32("276161368")!;
@@ -26,4 +26,24 @@ test("amounts go to StockMesh as plain decimals cut to the asset's places; sell 
   assert.equal(atomsText("1234567", 6), "1.234567");
   assert.equal(atomsText("1000000", 6), "1");
   assert.equal(atomsText("5", 8), "0.00000005");
+});
+
+test("applyOptimisticStockFill updates cash and share balances immediately for buy and sell", () => {
+  const base = {
+    holdings: [{ instrument: "NVDA", symbol: "NVDAx", issuer: "Backed", mint: "MINT1", rawDecimals: 8, atoms: "100000000" }],
+    usdc: 500,
+    sol: 2,
+    at: 1000,
+  };
+  const bought = applyOptimisticStockFill(base, {
+    side: "BUY", instrument: "NVDA", pay: "USDC", spend: 150, estShares: 1.25, estProceedsUsd: null, now: 2000,
+  });
+  assert.equal(bought.usdc, 350);
+  assert.equal(bought.holdings[0].atoms, "225000000");
+
+  const sold = applyOptimisticStockFill(bought, {
+    side: "SELL", instrument: "NVDA", pay: "USDC", spend: 0.5, estShares: null, estProceedsUsd: 75, mint: "MINT1", now: 3000,
+  });
+  assert.equal(sold.usdc, 425);
+  assert.equal(sold.holdings[0].atoms, "175000000");
 });

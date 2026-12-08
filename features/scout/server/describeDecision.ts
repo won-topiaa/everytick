@@ -48,8 +48,13 @@ function short(x:View,scope:string){
     if(x.liquidityPositions)lines.push("Liquidity · "+x.liquidityPositions.positions+" positions observed · "+x.liquidityPositions.outOfRange+" out of range");
     return lines.join("\n") || "Wallet sources unavailable";
   }
-  if(x.levels)return (x.symbol||"Options")+" · "+(x.source||"options")+" · "+Object.entries(x.levels).filter(([k,v])=>["callWall","putWall","gammaFlip"].includes(k) && typeof v==="number").map(([k,v])=>k+" "+v).join(" · ");
-  if(x.slot!=null)return "Solana slot "+x.slot.toLocaleString()+" · "+(x.launched1h??0)+" tokens launched in the past hour";
+  if(x.levels)return (x.symbol||"Options")+" · "+(x.source||"options")+" · "+Object.entries(x.levels).filter(([k,v])=>["callWall","putWall","gammaFlip","flip"].includes(k) && typeof v==="number").map(([k,v])=>(k==="flip"?"gammaFlip":k)+" "+v).join(" · ");
+  const out = x as unknown as { asset?: string; horizons?: Record<"4"|"24", { up: number; flat: number; down: number; paperSide?: number|null }> };
+  if(out.horizons?.["4"] && out.horizons?.["24"]) {
+    const fmtH = (h: "4"|"24") => `${h}h up ${pct(100*out.horizons![h].up)} · flat ${pct(100*out.horizons![h].flat)} · down ${pct(100*out.horizons![h].down)}`;
+    return `${out.asset || "Market"} · ${fmtH("4")} / ${fmtH("24")}`;
+  }
+  if(x.slot!=null)return "Solana slot "+x.slot.toLocaleString("en-US")+" · "+(x.launched1h??0)+" tokens launched in the past hour";
   return "No measured observation";
 }
 export function describeDecision(data:unknown,scope:string){

@@ -126,3 +126,34 @@ function pump() {
     void icon(url).catch(() => null).finally(() => { active--; done.add(iconId(url)); if (done.size > 50_000) done.clear(); pump(); });
   }
 }
+
+const MINT_SAFE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+export async function mintIconCached(mint: string): Promise<Buffer | null> {
+  if (!MINT_SAFE.test(mint)) return null;
+  const file = path.join(dir, "mint-" + mint + ".webp");
+  try {
+    const st = await stat(file);
+    if (Date.now() - st.mtimeMs < TTL_MS) return readFile(file);
+  } catch { /* miss */ }
+  return null;
+}
+
+export async function saveMintIconCache(mint: string, buf: Buffer): Promise<void> {
+  if (!MINT_SAFE.test(mint) || !buf.length) return;
+  try {
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "mint-" + mint + ".webp"), buf);
+  } catch { /* ignore */ }
+}
+
+export function prefetchMint(mint: string, url: string | null | undefined) {
+  if (!url || !MINT_SAFE.test(mint)) return;
+  const key = "m:" + mint;
+  if (done.has(key)) return;
+  done.add(key);
+  if (done.size > 50_000) done.clear();
+  void icon(url)
+    .then((buf) => (buf ? saveMintIconCache(mint, buf) : undefined))
+    .catch(() => undefined);
+}

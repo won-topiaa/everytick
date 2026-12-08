@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { tuneSqlite } from "../../../lib/server/sqlite-tuning.ts";
 import { applyBoost, crossWalletWash, isFinal, referrerShare, scoreFills, scoreQuotes, weekEpoch, type Credit, type Fill, type QuoteSample, type Weights } from "./score.ts";
 import { createHash, randomBytes } from "node:crypto";
 
@@ -9,14 +10,30 @@ const DEFAULT_DB = "/opt/everytick-terminal/data/points.sqlite";
 let cached: DatabaseSync | null = null;
 let cachedPath = "";
 
+const sessionCache = new Map<string, { pubkey: string | null; expires: number; at: number }>();
+const leaderboardCache = new Map<number, { rows: { pubkey: string; points: number }[]; at: number }>();
+const totalsCache = new Map<string, { value: ReturnType<typeof computeTotals>; at: number }>();
+const referrerCache = new Map<string, { value: string | null; at: number }>();
+
+function clearPointsCaches(pubkey?: string) {
+  leaderboardCache.clear();
+  if (pubkey) {
+    totalsCache.delete(pubkey);
+    for (const k of referrerCache.keys()) if (k.startsWith(pubkey + "|")) referrerCache.delete(k);
+  } else {
+    sessionCache.clear();
+    totalsCache.clear();
+    referrerCache.clear();
+  }
+}
+
 export function db() {
   const path = process.env.POINTS_DB || DEFAULT_DB;
   if (cached && cachedPath === path) return cached;
   mkdirSync(dirname(path), { recursive: true });
   const database = new DatabaseSync(path);
+  tuneSqlite(database, { cacheKb: 16000 });
   database.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS wallets (
       pubkey TEXT PRIMARY KEY,
       created_at INTEGER NOT NULL,
@@ -89,6 +106,7 @@ export function db() {
 export function resetDbForTests() {
   cached = null;
   cachedPath = "";
+  clearPointsCaches();
 }
 
 export function loadWeights(): Weights {
@@ -133,6 +151,7 @@ export function bindReferral(pubkey: string, code: string) {
   if (!owner) return { ok: false, reason: "unknown" as const };
   if (owner.pubkey === pubkey) return { ok: false, reason: "self" as const };
   const changed = db().prepare("UPDATE wallets SET referred_by = ?, bound_at = ? WHERE pubkey = ? AND referred_by IS NULL").run(owner.pubkey, Math.floor(Date.now() / 1000), pubkey);
+  if (Number(changed.changes) === 1) clearPointsCaches(pubkey);
   return { ok: Number(changed.changes) === 1, reason: Number(changed.changes) === 1 ? "bound" as const : "already" as const };
 }
 
@@ -154,14 +173,24 @@ export function openSession(pubkey: string) {
   const token = randomBytes(32).toString("hex");
   const expires = Math.floor(Date.now() / 1000) + 30 * 24 * 3600;
   db().prepare("INSERT INTO sessions (token, pubkey, expires_at) VALUES (?, ?, ?)").run(token, pubkey, expires);
+  if (sessionCache.size > 4000) sessionCache.clear();
+  sessionCache.set(token, { pubkey, expires, at: Date.now() });
   return { token, expires };
 }
 
 export function sessionWallet(token: string) {
-  const now = Math.floor(Date.now() / 1000);
+  const nowMs = Date.now();
+  const now = Math.floor(nowMs / 1000);
+  const hit = sessionCache.get(token);
+  if (hit && nowMs - hit.at < 30_000) {
+    if (!hit.pubkey || hit.expires < now) return null;
+    return hit.pubkey;
+  }
   const row = db().prepare("SELECT pubkey, expires_at FROM sessions WHERE token = ?").get(token) as { pubkey: string; expires_at: number } | undefined;
-  if (!row || row.expires_at < now) return null;
-  return row.pubkey;
+  const pubkey = !row || row.expires_at < now ? null : row.pubkey;
+  if (sessionCache.size > 4000) sessionCache.clear();
+  sessionCache.set(token, { pubkey, expires: row?.expires_at ?? 0, at: nowMs });
+  return pubkey;
 }
 
 function api() {
@@ -175,8 +204,9 @@ export async function fetchFills(authority: string, maxPages = 50, known: (id: s
   const out: Fill[] = [];
   let cursor = "";
   for (let page = 0; page < maxPages; page++) {
+    const { egressFetch } = await import("../../../lib/server/egress");
     const url = api() + "/v1/trader/" + encodeURIComponent(authority) + "/trades-history?limit=100" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
-    const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+    const response = await egressFetch(url, { lane: "bg", timeoutMs: 10_000 });
     if (response.status === 404) return out;
     if (!response.ok) throw new Error("Could not read trade history.");
     const body = await response.json();
@@ -208,9 +238,18 @@ export async function fetchFills(authority: string, maxPages = 50, known: (id: s
 }
 
 function storeFills(pubkey: string, fills: Fill[]) {
-  const put = db().prepare(`INSERT INTO fills (pubkey, id, signature, market, price, base_delta, base_after, liquidity, trade_type, time, subaccount)
+  if (!fills.length) return;
+  const database = db();
+  const put = database.prepare(`INSERT INTO fills (pubkey, id, signature, market, price, base_delta, base_after, liquidity, trade_type, time, subaccount)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(pubkey, id) DO NOTHING`);
-  for (const f of fills) put.run(pubkey, f.id, f.signature, f.market, f.price, f.baseDelta, f.baseAfter, f.liquidity, f.tradeType, f.time, f.subaccount ?? 0);
+  database.exec("BEGIN");
+  try {
+    for (const f of fills) put.run(pubkey, f.id, f.signature, f.market, f.price, f.baseDelta, f.baseAfter, f.liquidity, f.tradeType, f.time, f.subaccount ?? 0);
+    database.exec("COMMIT");
+  } catch (e) {
+    database.exec("ROLLBACK");
+    throw e;
+  }
 }
 
 function walletFills(pubkey: string): Fill[] {
@@ -235,9 +274,18 @@ function peersOf(pubkey: string, fills: Fill[]) {
 }
 
 export function recordQuoteSamples(pubkey: string, samples: QuoteSample[]) {
-  const put = db().prepare(`INSERT INTO quote_samples (pubkey, market, minute, mark, bid_px, ask_px, bid_usd, ask_usd)
+  if (!samples.length) return;
+  const database = db();
+  const put = database.prepare(`INSERT INTO quote_samples (pubkey, market, minute, mark, bid_px, ask_px, bid_usd, ask_usd)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(pubkey, market, minute) DO NOTHING`);
-  for (const s of samples) put.run(pubkey, s.market, Math.floor(s.time / 60) * 60, s.mark, s.bidPx, s.askPx, s.bidUsd, s.askUsd);
+  database.exec("BEGIN");
+  try {
+    for (const s of samples) put.run(pubkey, s.market, Math.floor(s.time / 60) * 60, s.mark, s.bidPx, s.askPx, s.bidUsd, s.askUsd);
+    database.exec("COMMIT");
+  } catch (e) {
+    database.exec("ROLLBACK");
+    throw e;
+  }
 }
 
 function quoteSamples(pubkey: string): QuoteSample[] {
@@ -304,6 +352,9 @@ export function recordCredits(pubkey: string, joinedAt: number, referredBy: stri
       database.exec("ROLLBACK");
       throw e;
     }
+    clearPointsCaches(pubkey);
+    if (referredBy) totalsCache.delete(referredBy);
+    for (const t of wash.theirs) totalsCache.delete(t.pubkey);
     return { added, weights, washed: wash.mine.size };
   };
 }
@@ -335,7 +386,7 @@ export async function syncAll(limit = 2) {
   return { wallets: wallets.length, failed };
 }
 
-export function totals(pubkey: string) {
+function computeTotals(pubkey: string) {
   const epoch = weekEpoch(Math.floor(Date.now() / 1000));
   const total = (db().prepare("SELECT COALESCE(SUM(points), 0) AS points FROM ledger WHERE pubkey = ?").get(pubkey) as { points: number }).points;
   const current = (db().prepare("SELECT COALESCE(SUM(points), 0) AS points FROM ledger WHERE pubkey = ? AND epoch = ?").get(pubkey, epoch) as { points: number }).points;
@@ -344,8 +395,24 @@ export function totals(pubkey: string) {
   return { total, epoch, current, rank: total > 0 ? ahead + 1 : null, history };
 }
 
+export function totals(pubkey: string) {
+  const now = Date.now();
+  const hit = totalsCache.get(pubkey);
+  if (hit && now - hit.at < 10_000) return hit.value;
+  const value = computeTotals(pubkey);
+  if (totalsCache.size > 500) totalsCache.clear();
+  totalsCache.set(pubkey, { value, at: now });
+  return value;
+}
+
 export function leaderboard(limit = 50) {
-  return db().prepare(`SELECT pubkey, SUM(points) AS points FROM ledger GROUP BY pubkey HAVING points > 0 ORDER BY points DESC LIMIT ?`).all(limit) as { pubkey: string; points: number }[];
+  const now = Date.now();
+  const hit = leaderboardCache.get(limit);
+  if (hit && now - hit.at < 15_000) return hit.rows;
+  const rows = db().prepare(`SELECT pubkey, SUM(points) AS points FROM ledger GROUP BY pubkey HAVING points > 0 ORDER BY points DESC LIMIT ?`).all(limit) as { pubkey: string; points: number }[];
+  if (leaderboardCache.size > 16) leaderboardCache.clear();
+  leaderboardCache.set(limit, { rows, at: now });
+  return rows;
 }
 
 /**
@@ -353,10 +420,18 @@ export function leaderboard(limit = 50) {
  * referral cookie), otherwise the owner of the referral code on this request. Never the trader themself.
  */
 export function referrerFor(trader: string, cookieCode: string): string | null {
+  const norm = cookieCode ? cookieCode.toLowerCase() : "";
+  const key = trader + "|" + norm;
+  const now = Date.now();
+  const hit = referrerCache.get(key);
+  if (hit && now - hit.at < 60_000) return hit.value;
   const row = db().prepare("SELECT referred_by FROM wallets WHERE pubkey = ?").get(trader) as { referred_by: string | null } | undefined;
   let ref = row?.referred_by || null;
-  if (!ref && cookieCode) ref = (db().prepare("SELECT pubkey FROM wallets WHERE code = ?").get(cookieCode.toLowerCase()) as { pubkey: string } | undefined)?.pubkey || null;
-  return ref && ref !== trader ? ref : null;
+  if (!ref && norm) ref = (db().prepare("SELECT pubkey FROM wallets WHERE code = ?").get(norm) as { pubkey: string } | undefined)?.pubkey || null;
+  const value = ref && ref !== trader ? ref : null;
+  if (referrerCache.size > 2000) referrerCache.clear();
+  referrerCache.set(key, { value, at: now });
+  return value;
 }
 export function isReferrer(pubkey: string) { return !!db().prepare("SELECT 1 FROM wallets WHERE pubkey = ? AND code IS NOT NULL").get(pubkey); }
 export function recordPayout(signature: string, referrer: string, trader: string, lamports: number) {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SOL_MINT, atMarket, levelAt, listed, plainPrice, cleanCraft, cleanCreate, intentWords, kindOf, limitIntent, limitProblem, orderFrom, receiveAtLevel, sessionFrom, sessionState, stateWords } from "./limit.ts";
+import { SOL_MINT, USDC_MINT, atMarket, levelAt, listed, plainPrice, cleanCraft, cleanCreate, intentWords, kindOf, limitIntent, limitProblem, orderFrom, receiveAtLevel, sessionFrom, sessionState, stateWords } from "./limit.ts";
 
 const TOK = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", W = "3xdWc8XWw7jhn95yinAuBYKN4XAzFkqKQtWGca179HNS";
 
@@ -25,7 +25,9 @@ test("what cannot be placed, and why", () => {
   assert.match(limitProblem({ ...ok, priceUsd: 0 })!, /Set the price/);
   assert.match(limitProblem({ ...ok, amount: 0 })!, /how much SOL/);
   assert.match(limitProblem({ ...ok, marketUsd: null })!, /Waiting for the price/);
-  assert.match(limitProblem({ ...ok, inputUsd: 9.99 })!, /least a limit order can be is \$10/);
+  assert.match(limitProblem({ ...ok, inputUsd: 4.99 })!, /least a resting limit order can be is \$5/);
+  // Micro order right at market ("Now") fills immediately in 1 TX with no $5 vault floor!
+  assert.equal(limitProblem({ ...ok, priceUsd: 1, marketUsd: 1, amount: 0.005, inputUsd: 0.4 }) , null);
   assert.match(limitProblem({ ...ok, amount: 1.995 })!, /Not enough SOL/);          // the fee's reserve counts
   assert.match(limitProblem({ ...ok, side: "sell", amount: 5, tokenBalance: 4 })!, /More than the wallet holds/);
   assert.match(limitProblem({ ...ok, side: "sell", amount: 5, tokenBalance: 5, solBalance: 0.001 })!, /a little SOL for the fee/);
@@ -117,4 +119,55 @@ test("the field opens on the price now, rounded: that is not 'above the market'"
   assert.equal(limitIntent("buy", TOK, SOL_MINT, 1.0002, 1).kind, "buy_below");     // a hair over, from rounding
   assert.equal(limitIntent("sell", TOK, SOL_MINT, 0.9998, 1).kind, "take_profit");
   assert.match(intentWords("buy_below", "BONK", "$1", true), /would fill right away/);
+});
+
+test("USDC-quoted spot limit orders check USDC balance directly and price without needing SOL USD", () => {
+  assert.deepEqual(limitIntent("buy", TOK, USDC_MINT, 0.9, 1), {
+    inputMint: USDC_MINT,
+    outputMint: TOK,
+    triggerMint: TOK,
+    triggerCondition: "below",
+    kind: "buy_below",
+  });
+  assert.deepEqual(limitIntent("sell", TOK, USDC_MINT, 1.25, 1), {
+    inputMint: TOK,
+    outputMint: USDC_MINT,
+    triggerMint: TOK,
+    triggerCondition: "above",
+    kind: "take_profit",
+  });
+
+  // Trader with 100 USDC and 0.02 SOL for gas can place a $50 USDC limit buy without needing 0.35 SOL
+  assert.equal(
+    limitProblem({
+      side: "buy",
+      amount: 50,
+      priceUsd: 2,
+      marketUsd: 2.5,
+      inputUsd: 50,
+      solBalance: 0.02,
+      usdcBalance: 100,
+      tokenBalance: 0,
+      quoteAsset: "USDC",
+    }),
+    null,
+  );
+  assert.match(
+    limitProblem({
+      side: "buy",
+      amount: 150,
+      priceUsd: 2,
+      marketUsd: 2.5,
+      inputUsd: 150,
+      solBalance: 0.02,
+      usdcBalance: 100,
+      tokenBalance: 0,
+      quoteAsset: "USDC",
+    })!,
+    /Not enough USDC/,
+  );
+
+  // receiveAtLevel works for USDC even when solUsd is null
+  assert.equal(receiveAtLevel("buy", 50, 2, null, "USDC"), 25);
+  assert.equal(receiveAtLevel("sell", 25, 2, null, "USDC"), 50);
 });

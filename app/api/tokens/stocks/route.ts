@@ -2,6 +2,7 @@ import { stockCatalog } from "@/features/stocks/server/catalog";
 import { tradable } from "@/features/stocks/model/catalog";
 import { cachedJson } from "@/lib/server/memo";
 import { allow, clientIp } from "@/lib/server/ratelimit";
+import { rememberIcon } from "@/features/spot/server/tokens";
 export const dynamic = "force-dynamic";
 /**
  * Every tokenized share on Solana (xStocks, Ondo), one row a company, read from the chain (features/stocks/server/catalog.ts).
@@ -17,8 +18,9 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request) {
   if (!allow("stockcat:" + clientIp(req), 1, 2, 10)) return Response.json({ error: "rate limited" }, { status: 429 });
   const q = new URL(req.url).searchParams, slim = !!q.get("slim"), part = q.get("part") === "tradable";
-  return cachedJson("stockcat:" + (slim ? "s" : "f") + (part ? "t" : "a"), 15_000, () => {
+  return cachedJson("stockcat:" + (slim ? "s" : "f") + (part ? "t" : "a"), 60_000, () => {
     const cat = stockCatalog();
+    for (const c of cat.companies) if (c.mint && c.icon) rememberIcon(c.mint, c.icon);
     const companies = part ? tradable(cat.companies) : cat.companies;
     const counts: Record<string, number> = {};
     for (const c of cat.companies) counts[c.sector] = (counts[c.sector] || 0) + 1;

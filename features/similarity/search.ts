@@ -54,6 +54,13 @@ function warp(a:number[],b:number[]) {
   }
   return 1/(1+Math.sqrt(prev[n]/n));
 }
+/**
+ * The least shape score (DTW similarity, `warp`) a match needs while the shape leads the search (weight at least
+ * half; owner, 3 Dec 2026). Below it the path is only loosely alike (about 0.78 correlation unwarped), and at half
+ * and half such windows ranked first on indicator state alone (hourly BTC: shape 0.56-0.66, state 0.87-0.97).
+ * A state-led search is not held to it.
+ */
+export const SHAPE_FLOOR=.6;
 function returns(bars:Candle[],base:number) { return bars.map(b=>pct(b.close,base)); }
 function outcome(bars:Candle[],base:number) {
   let peak=base,drawdown=0,high=base;
@@ -68,7 +75,9 @@ export function search(q:Input, query:Series, others:Series[]=[]) {
   type Match={symbol:string;source:string;start_time:number;end_time:number;outcome_end:number;score:number;fractal:number;state:number;closest:string[];furthest:string[];historical:number[];after:number[];outcomes:Record<number,ReturnType<typeof outcome>>};
   const matches:Match[]=[];
   const summary_stats:Record<number,{sample_count:number;up_count:number;win_rate:number;avg_return_pct:number;median_return_pct:number;avg_mfe_pct:number;avg_close_drawdown_pct:number}>={};
-  const report={symbol:q.symbol,timeframe:q.timeframe,as_of:q.as_of,query_end:anchor,query_start:target.bars[start]?.time??null,coverage,eligible_windows:0,query_path:[] as number[],matches,summary_stats,status:"insufficient_history"};
+  const floor=q.weights.fractal>=.5?SHAPE_FLOOR:null;
+  const report={symbol:q.symbol,timeframe:q.timeframe,as_of:q.as_of,query_end:anchor,query_start:target.bars[start]?.time??null,coverage,eligible_windows:0,query_path:[] as number[],matches,summary_stats,
+    shape_floor:floor,status:"insufficient_history" as "insufficient_history"|"no_close_shape"|"matched"};
   if (!validWindow(target,start,end)) return report;
   const qp=shape(target,start,n);if(!qp)return report;
   const qs=state(target,end), cutoff=target.bars[start].time, weight=q.weights.fractal;
@@ -94,6 +103,7 @@ export function search(q:Input, query:Series, others:Series[]=[]) {
   shortlist.sort((a,b)=>b.score-a.score || a.s.bars[a.i].time-b.s.bars[b.i].time);
   for(const c of shortlist){
     const {bars}=c.s, i=c.i, first=i-n+1, from=bars[first].time, until=bars[i+horizon].time+step;
+    if(floor!=null && c.fractal<floor)continue;
     if(matches.some(m=>from<m.outcome_end && until>m.start_time))continue;
     const base=bars[i].close,outcomes:Match["outcomes"]={};
     for(const h of q.forecast_horizons)outcomes[h]=outcome(bars.slice(i+1,i+h+1),base);
@@ -107,6 +117,7 @@ export function search(q:Input, query:Series, others:Series[]=[]) {
     summary_stats[h]={sample_count:r.length,up_count:up,win_rate:up/r.length,avg_return_pct:average(r),median_return_pct:median(r),
       avg_mfe_pct:average(v.map(x=>x.mfe_pct)),avg_close_drawdown_pct:average(v.map(x=>x.close_drawdown_pct))};
   }
-  report.status=matches.length?"matched":"insufficient_history";return report;
+  // windows enough to compare, none of them close enough in shape
+  report.status=matches.length?"matched":floor!=null&&shortlist.length?"no_close_shape":"insufficient_history";return report;
 }
 export type Report=ReturnType<typeof search>;

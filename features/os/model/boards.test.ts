@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { intentBoard, afterDelete, boardOf, copyName, duplicate, fits, tradeBoard, marketIn, withMarket }  from "./boards.ts";
-import { addedBlock, instrumentBoard } from "./boards.ts";
+import { addedBlock, buildCoreDesk, coreDeskOfTemplate, instrumentBoard, isCoreDesk, migrateLegacyBoards, uniqueTabName } from "./boards.ts";
 import { PLACES, isPlace, placeBoard, placeBoardIn, tokenBoard, tokenBoardIn, type Place } from "./boards.ts";
 import { mintOf } from "../../workspace/marketid.ts";
 import { TEMPLATES, WIDGETS } from "../../workspace/model.ts";
@@ -174,4 +174,36 @@ test("opening a trading instrument preserves the product and pinned panels", () 
   const pinned = {...perp, widgets:perp.widgets.map(w => w.kind === "order" ? {...w, link:null, symbol:"BTC"} : w)};
   assert.notEqual(instrumentBoard([pinned], "perp", "SOL").id, pinned.id);
   assert.equal(pinned.widgets.find(w => w.kind === "order")?.symbol, "BTC");
+});
+
+test("legacy auto-spawned place boards migrate cleanly into core desks while keeping custom user tabs", () => {
+  const tradeOld = { ...tradeBoard(), links: { a: "BTC", b: "BTC", c: "ETH", d: "HYPE" }, updatedAt: 10 };
+  const tradeActive = { ...tradeBoard(), links: { a: "SOL", b: "BTC", c: "ETH", d: "HYPE" }, updatedAt: 20 };
+  const home = placeBoard("home");
+  const predict1 = { ...placeBoard("predict"), updatedAt: 5 };
+  const predict2 = { ...placeBoard("predict"), updatedAt: 30 };
+  const spotAuto = placeBoard("spot");
+  const earnAuto = placeBoard("earn");
+  const customScalp = { ...tradeBoard(), name: "HYPE Scalp" };
+  const untitled = { ...tradeBoard(), name: "Untitled", template: null };
+
+  const migrated = migrateLegacyBoards(
+    [earnAuto, predict1, spotAuto, home, predict2, tradeOld, tradeActive, customScalp, untitled],
+    tradeActive.id,
+  );
+
+  assert.equal(migrated.desks.perps?.id, tradeActive.id);
+  assert.equal(migrated.desks.perps?.links.a, "SOL");
+  assert.equal(migrated.desks.home?.id, home.id);
+  assert.equal(migrated.desks.predict?.id, predict2.id);
+  assert.equal(migrated.desks.portfolio, undefined);
+  assert.deepEqual(migrated.userTabs.map((w) => w.name), ["HYPE Scalp", "Untitled"]);
+
+  assert.equal(isCoreDesk("perps"), true);
+  assert.equal(isCoreDesk("spot"), false);
+  assert.equal(coreDeskOfTemplate("os-trade"), "perps");
+  assert.equal(coreDeskOfTemplate("os-spot"), null);
+  assert.equal(buildCoreDesk("perps").template, "os-trade");
+  assert.equal(uniqueTabName("Trade", []), "Trade");
+  assert.equal(uniqueTabName("Trade", ["Trade", "Trade 2"]), "Trade 3");
 });

@@ -1,6 +1,6 @@
 /** Taker fills pay the builder fee. A resting order does not. */
 export function takesLiquidity(orderType: string, tif: string) {
-  return orderType === "market" || orderType === "stop" || tif === "ioc";
+  return orderType === "market" || orderType === "stop" || orderType === "trailing" || tif === "ioc";
 }
 
 export function everytickFeeUsd(notional: number | null, feeBps: number | null, takes: boolean) {

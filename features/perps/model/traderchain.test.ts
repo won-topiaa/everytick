@@ -92,3 +92,12 @@ test("spot collateral keeps its registered symbol and decimals beside native SOL
     { symbol: "cbBTC", balance: "12345", decimals: 8 }, { symbol: "SOL", balance: "1", decimals: 9 },
   ]);
 });
+
+test("snapshotOf exposes pendingTriggers on zero-lot market entries so resting limit orders show TP/SL lines", () => {
+  const subs = [{ sub: 0, collateralLots: "5000000", positions: [{ assetId: 0, baseLots: "0", virtualQuoteLots: "0", seq: 1 }] }];
+  const s = snapshotOf(subs, ASSETS, new Map([[0, triggersOfCollection(COLLECTION_LONG)]]));
+  assert.equal(s.snapshot.subaccounts[0].positions.length, 0);
+  assert.deepEqual(s.snapshot.subaccounts[0].pendingTriggers, [
+    { symbol: "SOL", greater: true, triggerTicks: "25111", side: "ask" },
+  ]);
+});

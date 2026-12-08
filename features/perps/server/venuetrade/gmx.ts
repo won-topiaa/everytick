@@ -19,9 +19,9 @@ import { ownPrice, tokenPrices } from "./prices";
 import { FEE_NOTE, feeLabel, venueFee, venueFeeIx, type VenueFee } from "./fee";
 import { pickTip, TIP_SWQOS } from "../tips";
 import {
-  base58, decodeGmxTokenMap, fromGmxUnitPrice, fromGmxUsd, gmxMarketName, gmxUnitPrice, gmxUsd, GMX_POSITION_OWNER_OFFSET, GMX_USD, parseGmxName, pickGmxPools,
-  readGmxPosition, refuseBuiltTx, roughLiq, worstPrice,
-  type Built, type CloseRequest, type GmxPool, type GmxToken, type OpenRequest, type TradeMarket, type TradeQuote, type VenuePosition,
+  base58, decodeGmxTokenMap, fromGmxUnitPrice, fromGmxUsd, gmxMarketName, gmxUnitPrice, gmxUsd, GMX_ORDER_OWNER_OFFSET, GMX_POSITION_OWNER_OFFSET, GMX_USD, parseGmxName, pickGmxPools,
+  readGmxOrder, readGmxPosition, refuseBuiltTx, roughLiq, worstPrice,
+  type Built, type CloseRequest, type GmxPool, type GmxToken, type OpenRequest, type TradeMarket, type TradeQuote, type VenueOrder, type VenuePosition,
 } from "@/features/perps/model/venuetrade";
 
 const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", WSOL = "So11111111111111111111111111111111111111112";
@@ -32,7 +32,10 @@ const disc = (name: string) => base58(crypto.createHash("sha256").update("accoun
 
 interface Pool extends GmxPool { symbol: string; data: Buffer }
 interface State { at: number; program: string; store: string; tokens: Map<string, GmxToken>; picked: Map<string, Pool>; all: Map<string, Pool>; /** token map entries that are mints on Solana (the rest are names for an index price) */ real: Set<string> }
-let state: State | null = null, loading: Promise<State> | null = null;
+const gMem = globalThis as unknown as {
+  __etGmxMem?: { state: State | null; loading: Promise<State> | null; statsKept: { at: number; rows: GmxRow[] } | null; statusErrAt: number };
+};
+const mem = (gMem.__etGmxMem ??= { state: null, loading: null, statsKept: null, statusErrAt: 0 });
 const STATE_MS = 10 * 60_000;
 
 async function load(sdk: GmxSdk): Promise<State> {
@@ -61,11 +64,11 @@ async function load(sdk: GmxSdk): Promise<State> {
 }
 async function ready(): Promise<{ sdk: GmxSdk; s: State }> {
   const sdk = await gmxSdk();
-  if (state && Date.now() - state.at < STATE_MS) return { sdk, s: state };
-  loading ??= load(sdk).then((s) => (state = s)).finally(() => { loading = null; });
+  if (mem.state && Date.now() - mem.state.at < STATE_MS) return { sdk, s: mem.state };
+  mem.loading ??= load(sdk).then((s) => (mem.state = s)).finally(() => { mem.loading = null; });
   // a refresh that fails keeps the list we had
-  if (state) { void loading.catch(() => undefined); return { sdk, s: state }; }
-  return { sdk, s: await loading };
+  if (mem.state) { void mem.loading.catch(() => undefined); return { sdk, s: mem.state }; }
+  return { sdk, s: await mem.loading };
 }
 
 interface Px { index: number; long: number; short: number }
@@ -83,16 +86,28 @@ const sdkPrices = (s: State, p: Pool, px: Px) => {
   return { index_token: v(px.index, p.index), long_token: v(px.long, p.long), short_token: v(px.short, p.short) };
 };
 
-export type GmxRow = TradeMarket & { oiUsd: number; fundingYearLong: number; ownPrice: boolean };
+export type GmxRow = TradeMarket & {
+  oiUsd: number;
+  oiLongUsd: number;
+  oiShortUsd: number;
+  longAvailableUsd: number;
+  shortAvailableUsd: number;
+  poolLongUsd: number;
+  poolShortUsd: number;
+  fundingYearLong: number;
+  fundingYearShort: number;
+  borrowYearLong: number;
+  borrowYearShort: number;
+  ownPrice: boolean;
+};
 /** The token itself on Solana, when the market's underlying is one (BONK, WIF…): its spot candles chart the market. */
 function realMint(s: State, symbol: string): string | null {
   for (const [mint, t] of s.tokens) if (s.real.has(mint) && (t.name === symbol || t.name === "W" + symbol) && t.name !== "USDC" && t.name !== "USDT") return mint;
   return null;
 }
-let statsKept: { at: number; rows: GmxRow[] } | null = null;
-/** One row per symbol (the deepest USDC pool), with the leverage limit, open interest and funding the pool reports. */
+/** One row per symbol (the deepest USDC pool), with the leverage limit, open interest, available liquidity and funding the pool reports. */
 export async function gmxMarkets(): Promise<GmxRow[]> {
-  if (statsKept && Date.now() - statsKept.at < 15_000) return statsKept.rows;
+  if (mem.statsKept && Date.now() - mem.statsKept.at < 15_000) return mem.statsKept.rows;
   const { sdk, s } = await ready();
   const pools = [...s.picked.values()];
   const px = await pricesOf(s, pools);
@@ -100,26 +115,58 @@ export async function gmxMarkets(): Promise<GmxRow[]> {
   for (const p of pools) {
     const pr = px.get(p.marketToken);
     if (!pr || p.supply === 0n) continue;
-    let maxLeverage: number | null = null, oiUsd = 0, fundingYearLong = 0;
+    let maxLeverage: number | null = null, oiUsd = 0, oiLongUsd = 0, oiShortUsd = 0;
+    let longAvailableUsd = 0, shortAvailableUsd = 0, poolLongUsd = 0, poolShortUsd = 0;
+    let fundingYearLong = 0, fundingYearShort = 0, borrowYearLong = 0, borrowYearShort = 0;
     try {
-      const market = sdk.Market.decode(p.data), model = market.to_model(p.supply);
-      const st = model.status({ prices: sdkPrices(s, p, pr) });
+      const st = withNode(() => {
+        const market = sdk.Market.decode(p.data), model = market.to_model(p.supply);
+        return model.status({ prices: sdkPrices(s, p, pr) });
+      });
       const f = st.min_collateral_factor_for_long > st.min_collateral_factor_for_short ? st.min_collateral_factor_for_long : st.min_collateral_factor_for_short;
       if (f > 0n) maxLeverage = Math.floor(Number(GMX_USD * 10n / f)) / 10;
-      oiUsd = fromGmxUsd(st.open_interest_for_long) + fromGmxUsd(st.open_interest_for_short);
+      oiLongUsd = fromGmxUsd(st.open_interest_for_long);
+      oiShortUsd = fromGmxUsd(st.open_interest_for_short);
+      oiUsd = oiLongUsd + oiShortUsd;
+      const longRem = st.max_reserve_value_for_long > st.reserved_value_for_long ? st.max_reserve_value_for_long - st.reserved_value_for_long : 0n;
+      const shortRem = st.max_reserve_value_for_short > st.reserved_value_for_short ? st.max_reserve_value_for_short - st.reserved_value_for_short : 0n;
+      const stAny = st as unknown as Record<string, bigint | undefined>;
+      const maxOiL = typeof stAny.max_open_interest_for_long === "bigint" && stAny.max_open_interest_for_long > 0n
+        ? (stAny.max_open_interest_for_long > st.open_interest_for_long ? fromGmxUsd(stAny.max_open_interest_for_long - st.open_interest_for_long) : 0)
+        : Infinity;
+      const maxOiS = typeof stAny.max_open_interest_for_short === "bigint" && stAny.max_open_interest_for_short > 0n
+        ? (stAny.max_open_interest_for_short > st.open_interest_for_short ? fromGmxUsd(stAny.max_open_interest_for_short - st.open_interest_for_short) : 0)
+        : Infinity;
+      const pvL = st.pool_value_without_pnl_for_long as unknown as { min?: bigint; max?: bigint };
+      const pvS = st.pool_value_without_pnl_for_short as unknown as { min?: bigint; max?: bigint };
+      poolLongUsd = pvL?.min != null ? fromGmxUsd(pvL.min) : fromGmxUsd(longRem);
+      poolShortUsd = pvS?.min != null ? fromGmxUsd(pvS.min) : fromGmxUsd(shortRem);
+      longAvailableUsd = Math.max(0, Math.min(fromGmxUsd(longRem), maxOiL, poolLongUsd > 0 ? poolLongUsd : Infinity));
+      shortAvailableUsd = Math.max(0, Math.min(fromGmxUsd(shortRem), maxOiS, poolShortUsd > 0 ? poolShortUsd : Infinity));
       fundingYearLong = Number(st.funding_rate_per_second_for_long) / 1e20 * 31_536_000;
-    } catch { /* the row still trades; it only shows less */ }
+      fundingYearShort = Number(st.funding_rate_per_second_for_short) / 1e20 * 31_536_000;
+      borrowYearLong = Math.max(0, Number(st.borrowing_rate_per_second_for_long) / 1e20 * 31_536_000);
+      borrowYearShort = Math.max(0, Number(st.borrowing_rate_per_second_for_short) / 1e20 * 31_536_000);
+    } catch (e) {
+      if (Date.now() - mem.statusErrAt > 60_000) {
+        mem.statusErrAt = Date.now();
+        console.warn("[gmx] status " + p.symbol + ": " + String((e as Error)?.message ?? e).slice(0, 200));
+      }
+    }
     rows.push({
       venue: "gmx", id: p.marketToken, symbol: p.symbol, name: p.name, price: pr.index,
       // a little under the venue's limit: an order sized at the very limit is refused once its fees are taken
       maxLeverage: maxLeverage ? Math.max(1, Math.min(100, Math.floor(maxLeverage * 0.9))) : 20,
-      minCollateralUsd: 2, pay: p.long === WSOL ? ["USDC", "SOL"] : ["USDC"], oiUsd, fundingYearLong, ownPrice: ownPrice(p.index),
+      minCollateralUsd: 0.1, pay: p.long === WSOL ? ["USDC", "SOL"] : ["USDC"],
+      oiUsd, oiLongUsd, oiShortUsd, longAvailableUsd, shortAvailableUsd, poolLongUsd, poolShortUsd,
+      fundingYearLong, fundingYearShort, borrowYearLong, borrowYearShort, ownPrice: ownPrice(p.index),
       chartMint: realMint(s, p.symbol), fundingYear: fundingYearLong,
     });
   }
-  statsKept = { at: Date.now(), rows };
+  mem.statsKept = { at: Date.now(), rows };
   return rows;
 }
+export async function gmxDepths(): Promise<GmxRow[]> { return gmxMarkets(); }
 
 /**
  * The builder fee for an order (gmxbuilder.ts): our builder's user account and the rate it advertises, only when it
@@ -132,12 +179,15 @@ async function builderFee(_s: State): Promise<{ builder: string; factor: bigint 
 }
 
 function reasonOf(logs: string[] | null | undefined, err: unknown): string {
-  const all = (logs || []).join("\n");
+  const raw = logs || [];
+  const all = raw.join("\n");
   if (/insufficient lamports/i.test(all)) return "Not enough SOL in the wallet for this order and its fees.";
   if (/insufficient funds/i.test(all)) return "Not enough of the collateral token in the wallet.";
-  const line = (logs || []).reverse().find((l) => /Error Message:|Error Code:/.test(l));
-  const msg = line ? line.replace(/^.*Error Message:\s*/, "").replace(/\.$/, "") : null;
-  return msg ? "GMX refused the order: " + msg + "." : "The order would fail on chain (" + JSON.stringify(err).slice(0, 80) + ").";
+  const line = [...raw].reverse().find((l) => /Error Message:|Error Code:/.test(l));
+  const msg = line
+    ? line.replace(/^.*Error Message:\s*/, "").replace(/^.*Error Code:\s*/, "").replace(/\. Error Number:.*$/, "").trim().replace(/[.!?]*$/, "")
+    : null;
+  return msg ? "GMX refused the order: " + msg + "." : "GMX rejected this order on chain.";
 }
 async function simulate(b64: string): Promise<string | null> {
   const r = await rpc<{ value: { err: unknown; logs: string[] | null } }>("simulateTransaction", [b64, { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true, commitment: "confirmed" }], 8000);
@@ -177,7 +227,7 @@ async function ownFee(s: State, sizeUsd: number, builderOn: boolean): Promise<Ve
 }
 const blockhash = async () => (await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }], 6000)).value.blockhash;
 
-export async function gmxOpen(r: OpenRequest): Promise<Built> {
+export async function gmxOpen(r: OpenRequest, opts?: { blockhash?: string }): Promise<Built> {
   const { sdk, s } = await ready();
   const p = s.all.get(r.market);
   if (!p || s.picked.get(p.symbol)?.marketToken !== p.marketToken) throw new Error("This market is not available on GMX.");
@@ -188,14 +238,29 @@ export async function gmxOpen(r: OpenRequest): Promise<Built> {
   const payUsd = r.amount * (collateral === p.long ? px.long : px.short);
   const sizeUsd = payUsd * r.leverage;
   const dec = s.tokens.get(p.index)!.decimals, payDec = s.tokens.get(collateral)!.decimals;
-  const worst = worstPrice(px.index, r.side, r.slippageBps, true);
+  const wantLimit = r.orderType === "limit" && Number(r.limitPrice) > 0 && Number.isFinite(Number(r.limitPrice));
+  const limitPx = wantLimit ? Number(r.limitPrice) : null;
+  const isMarketableLimit = limitPx != null && (r.side === "long" ? limitPx >= px.index : limitPx <= px.index);
+  const isRestingLimit = limitPx != null && !isMarketableLimit;
+  const entryPx = isRestingLimit ? limitPx! : px.index;
+  const worst = isMarketableLimit
+    ? limitPx!
+    : isRestingLimit
+      ? worstPrice(limitPx!, r.side, Math.max(10, Math.min(200, r.slippageBps)), true)
+      : worstPrice(px.index, r.side, r.slippageBps, true);
   const fee = await builderFee(s);
   const own = await ownFee(s, sizeUsd, !!fee);
-  const bh = await blockhash();
+  const bh = opts?.blockhash || await blockhash();
   const extra = [...(own ? [venueFeeIx(new PublicKey(r.wallet), own)] : []), tipIx(r.wallet)];
-  const order = (withFee: boolean) => sdk.create_orders("MarketIncrease", [{
-    market_token: p.marketToken, is_long: r.side === "long", size: gmxUsd(sizeUsd), amount: BigInt(Math.round(r.amount * 10 ** payDec)),
-    acceptable_price: gmxUnitPrice(worst, dec), nonce: new PublicKey(crypto.randomBytes(32)).toBase58() as never,
+  const orderKind = isRestingLimit ? "LimitIncrease" : "MarketIncrease";
+  const order = (withFee: boolean) => sdk.create_orders(orderKind, [{
+    market_token: p.marketToken,
+    is_long: r.side === "long",
+    size: gmxUsd(sizeUsd),
+    amount: BigInt(Math.max(1, Math.round(r.amount * 10 ** payDec))),
+    ...(isRestingLimit ? { trigger_price: gmxUnitPrice(limitPx!, dec) } : {}),
+    acceptable_price: gmxUnitPrice(worst, dec),
+    nonce: new PublicKey(crypto.randomBytes(32)).toBase58() as never,
   }], {
     recent_blockhash: bh, payer: r.wallet, collateral_or_swap_out_token: collateral, pay_token: collateral,
     hints: new Map([[p.marketToken, { long_token: p.long, short_token: p.short }]]),
@@ -207,24 +272,29 @@ export async function gmxOpen(r: OpenRequest): Promise<Built> {
   let bad = await simulate(made.tx);
   // a builder fee that does not go through must never be what stops a trade
   if (bad && fee && !/Not enough/.test(bad)) { const plain = build(false); const again = await simulate(plain.tx); if (!again) { made = plain; feeOn = false; bad = null; } }
-  // nor may our own fee: an order that only fails with it goes out without it
+  // nor may our own fee or delivery tip: an order that only fails with them goes out without
   if (bad && own) { const bare = single(withNode(() => order(feeOn)), r.wallet, [tipIx(r.wallet)]); if (!(await simulate(bare.tx))) { made = { tx: bare.tx, extras: false }; bad = null; } }
+  if (bad && /Not enough SOL/i.test(bad)) { const rawTx = single(withNode(() => order(feeOn)), r.wallet, []); if (!(await simulate(rawTx.tx))) { made = { tx: rawTx.tx, extras: false }; bad = null; } }
   if (bad) throw new Error(bad);
   const tx = made.tx, taken = own && made.extras ? own : null;
   const quote: TradeQuote = {
-    venue: "gmx", market: p.marketToken, symbol: p.symbol, side: r.side, price: px.index, worst, sizeUsd, collateralUsd: payUsd, leverage: r.leverage, liq: roughLiq(px.index, r.side, r.leverage),
+    venue: "gmx", market: p.marketToken, symbol: p.symbol, side: r.side, price: entryPx, worst, sizeUsd, collateralUsd: payUsd, leverage: r.leverage, liq: roughLiq(entryPx, r.side, r.leverage),
     fees: [
       { label: "GMX order fee", usd: null, text: "taken at fill" },
       ...(feeOn && fee ? [{ label: "everytick fee", usd: sizeUsd * Number(fee.factor) / 1e20 }] : []),
       ...(taken ? [{ label: feeLabel(taken), usd: taken.usd }] : []),
       { label: "Keeper", usd: null, text: (EXECUTION_LAMPORTS / 1e9).toFixed(4) + " SOL" },
     ],
-    notes: ["A GMX keeper fills the order at the oracle price within a few seconds. If it cannot fill inside your price limit the order is cancelled and the collateral returns to your wallet." + (taken ? " " + FEE_NOTE : "")],
+    notes: [
+      isRestingLimit
+        ? "On-chain limit order rests on GMX until the oracle reaches your limit price. Cancelling returns collateral and refundable order deposit to your wallet." + (taken ? " " + FEE_NOTE : "")
+        : "A GMX keeper fills the order at the oracle price within a few seconds. If it cannot fill inside your price limit the order is cancelled and the collateral returns to your wallet." + (taken ? " " + FEE_NOTE : ""),
+    ],
   };
   return { quote, tx, submit: "send" };
 }
 
-export async function gmxClose(r: CloseRequest): Promise<Built> {
+export async function gmxClose(r: CloseRequest, opts?: { fraction?: number; blockhash?: string }): Promise<Built> {
   const { sdk, s } = await ready();
   const acc = await getMultiple([r.position]);
   const pos = acc.data[0] ? readGmxPosition(acc.data[0]) : null;
@@ -237,12 +307,14 @@ export async function gmxClose(r: CloseRequest): Promise<Built> {
   const dec = s.tokens.get(p.index)!.decimals;
   const worst = worstPrice(px.index, pos.side, r.slippageBps, false);
   const fee = await builderFee(s);
-  const sizeUsd = fromGmxUsd(pos.sizeUsd);
+  const frac = opts?.fraction != null ? Math.max(0.01, Math.min(1, opts.fraction)) : 1;
+  const closeRaw = frac >= 0.995 ? pos.sizeUsd : (pos.sizeUsd * BigInt(Math.round(frac * 10_000))) / 10_000n;
+  const sizeUsd = fromGmxUsd(closeRaw);
   const own = await ownFee(s, sizeUsd, !!fee);
-  const bh = await blockhash();
+  const bh = opts?.blockhash || await blockhash();
   const extra = [...(own ? [venueFeeIx(new PublicKey(r.wallet), own)] : []), tipIx(r.wallet)];
   const order = (withFee: boolean) => sdk.create_orders("MarketDecrease", [{
-    market_token: p.marketToken, is_long: pos.side === "long", size: pos.sizeUsd, amount: 0n,
+    market_token: p.marketToken, is_long: pos.side === "long", size: closeRaw, amount: 0n,
     acceptable_price: gmxUnitPrice(worst, dec), nonce: new PublicKey(crypto.randomBytes(32)).toBase58() as never,
   }], {
     recent_blockhash: bh, payer: r.wallet, collateral_or_swap_out_token: pos.collateralToken,
@@ -254,8 +326,9 @@ export async function gmxClose(r: CloseRequest): Promise<Built> {
   let made = build(true), feeOn = !!fee;
   let bad = await simulate(made.tx);
   if (bad && fee && !/Not enough/.test(bad)) { const plain = build(false); const again = await simulate(plain.tx); if (!again) { made = plain; feeOn = false; bad = null; } }
-  // nor may our own fee: an order that only fails with it goes out without it
+  // nor may our own fee or delivery tip: an order that only fails with them goes out without
   if (bad && own) { const bare = single(withNode(() => order(feeOn)), r.wallet, [tipIx(r.wallet)]); if (!(await simulate(bare.tx))) { made = { tx: bare.tx, extras: false }; bad = null; } }
+  if (bad && /Not enough SOL/i.test(bad)) { const rawTx = single(withNode(() => order(feeOn)), r.wallet, []); if (!(await simulate(rawTx.tx))) { made = { tx: rawTx.tx, extras: false }; bad = null; } }
   if (bad) throw new Error(bad);
   const tx = made.tx, taken = own && made.extras ? own : null;
   return {
@@ -298,4 +371,94 @@ export async function gmxPositions(wallet: string): Promise<VenuePosition[]> {
     out.push(row);
   }
   return out;
+}
+
+export async function gmxOrders(wallet: string): Promise<VenueOrder[]> {
+  const { s } = await ready();
+  const accs = await getProgramAccounts(s.program, [
+    { memcmp: { offset: 0, bytes: disc("Order") } },
+    { memcmp: { offset: GMX_ORDER_OWNER_OFFSET, bytes: wallet } },
+  ]);
+  const open = accs
+    .map((a) => ({ pubkey: a.pubkey, ord: readGmxOrder(a.data) }))
+    .filter((x): x is { pubkey: string; ord: NonNullable<ReturnType<typeof readGmxOrder>> } => !!x.ord && x.ord.owner === wallet);
+  if (!open.length) return [];
+  const pools = [...new Set(open.map((x) => x.ord.marketToken))].map((t) => s.all.get(t)).filter((p): p is Pool => !!p);
+  const px = pools.length ? await pricesOf(s, pools) : new Map<string, Px>();
+  const out: VenueOrder[] = [];
+  for (const { pubkey, ord } of open) {
+    const p = s.all.get(ord.marketToken);
+    if (!p) continue;
+    const idxTok = s.tokens.get(p.index);
+    if (!idxTok) continue;
+    const colMint = ord.collateralToken ?? ord.initialCollateralToken ?? ord.finalOutputToken ?? null;
+    const colTok = colMint ? s.tokens.get(colMint) : undefined;
+    const triggerPrice = fromGmxUnitPrice(ord.triggerPrice, idxTok.decimals);
+    if (!(triggerPrice > 0) || !Number.isFinite(triggerPrice)) continue;
+    out.push({
+      venue: "gmx",
+      id: pubkey,
+      market: ord.marketToken,
+      symbol: p.symbol,
+      side: ord.side,
+      kind: ord.kind,
+      sizeUsd: fromGmxUsd(ord.sizeUsd),
+      collateralUsd: null,
+      collateralToken: colTok?.name.replace(/^W(?=SOL|BTC|ETH)/, "") || null,
+      triggerPrice,
+      mark: px.get(ord.marketToken)?.index ?? null,
+    });
+  }
+  return out;
+}
+
+export async function gmxCancelOrder(wallet: string, orderAddress: string): Promise<{ tx: string; submit: "send" }> {
+  const { sdk, s } = await ready();
+  const acc = await getMultiple([orderAddress]);
+  const ord = acc.data[0] ? readGmxOrder(acc.data[0]) : null;
+  if (!ord) throw new Error("This order was already filled or cancelled.");
+  if (ord.owner !== wallet) throw new Error("This order belongs to another wallet.");
+  const p = s.all.get(ord.marketToken);
+  if (!p) throw new Error("This order's market is not listed.");
+  const bh = await blockhash();
+  const buildCancel = (withTip: boolean) =>
+    single(
+      withNode(() =>
+        sdk.close_orders({
+          recent_blockhash: bh,
+          payer: wallet,
+          compute_unit_price_micro_lamports: PRIORITY_MICRO_LAMPORTS,
+          orders: new Map([
+            [
+              orderAddress,
+              {
+                owner: ord.owner,
+                receiver: ord.receiver,
+                rent_receiver: ord.rentReceiver,
+                referrer: undefined,
+                initial_collateral_token: ord.initialCollateralToken,
+                final_output_token: ord.finalOutputToken,
+                long_token: ord.longToken ?? p.long,
+                short_token: ord.shortToken ?? p.short,
+                should_unwrap_native_token: ord.shouldUnwrapNativeToken,
+                callback: undefined,
+              },
+            ],
+          ]),
+        }),
+      ),
+      wallet,
+      withTip ? [tipIx(wallet)] : [],
+    );
+  let made = buildCancel(true);
+  let bad = await simulate(made.tx);
+  if (bad && /Not enough SOL/i.test(bad)) {
+    const bare = buildCancel(false);
+    if (!(await simulate(bare.tx))) {
+      made = bare;
+      bad = null;
+    }
+  }
+  if (bad) throw new Error(bad);
+  return { tx: made.tx, submit: "send" };
 }

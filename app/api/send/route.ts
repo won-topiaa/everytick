@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 export async function POST(req: Request) {
   const closed = alphaRefuse(req);
   if (closed) return closed;
-  if (!allow("send:" + clientIp(req), 1, 10, 30)) return Response.json({ error: "The send queue is busy. This request was declined before broadcast." }, { status: 429, headers: { "retry-after": "1", "x-everytick-admission": "rejected", "cache-control": "no-store" } });
+  if (!allow("send:" + clientIp(req), 1, 20, 60)) return Response.json({ error: "The send queue is busy. This request was declined before broadcast." }, { status: 429, headers: { "retry-after": "1", "x-everytick-admission": "rejected", "cache-control": "no-store" } });
   const input = await readObjectBody<{ tx?: unknown; wait?: unknown; until?: unknown }>(req, 8192);
   if (!input.ok) return json({ error: input.status === 413 ? "request too large" : "bad json" }, input.status);
   const b = input.value;
@@ -22,7 +22,8 @@ export async function POST(req: Request) {
   try {
     const hub = sender();
     const r = hub.submit(b.tx);
-    const wait = Math.min(3000, Math.max(0, Number(b.wait) || 0));
+    const accepted = b.until === "accepted";
+    const wait = accepted ? 0 : Math.min(3000, Math.max(0, Number(b.wait) || 0));
     const until: Until = b.until === "landed" ? "landed" : "confirmed";
     return json(publicRec(wait ? (await hub.wait(r.sig, wait, until)) || r : r));
   } catch (e: any) { return json({ error: String(e?.message ?? e) }, 400); }

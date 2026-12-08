@@ -54,10 +54,11 @@ import { reasonOf } from "./txreason";
 import { applyStatus, reached, type SendRec, type Until } from "../model/sendstate";
 export type { SendRec };
 
-const REBROADCAST_MS = Number(process.env.SEND_REBROADCAST_MS || 400);
+const REBROADCAST_MS = Number(process.env.SEND_REBROADCAST_MS || 200);
 const TIMEOUT_MS = Number(process.env.SEND_TIMEOUT_MS || 20_000);
-/** how often the chain is asked about a transaction just sent, and for how long before the 400 ms pace takes over */
-const WATCH_MS = Number(process.env.SEND_WATCH_MS || 120), WATCH_FOR_MS = 6000;
+/** how often the local 1ms node is asked about a freshly broadcast tx, and for how long before the 200 ms pace takes over */
+const FIRST_WATCH_MS = Number(process.env.SEND_FIRST_WATCH_MS || 40);
+const WATCH_MS = Number(process.env.SEND_WATCH_MS || 25), WATCH_FOR_MS = 4000;
 
 class Sender {
   recs = new Map<string, SendRec>();
@@ -124,30 +125,51 @@ class Sender {
           if (step === "confirmed" && payout) { try { recordPayout(sig, payout.referrer, payout.trader, payout.lamports); } catch { /* stats only */ } }
           if (step === "confirmed" && phoenix) { try { recordRouted(sig, phoenix); } catch { /* the ledger only */ } }
           if (step === "failed") {
-            // say why: the program logs carry the exchange's own reason
+            // say why: wait briefly for program logs before waking the client so the real reason arrives on first reply
             rec.reason = "The transaction failed on chain.";
-            rpc<any>("getTransaction", [sig, { encoding: "json", maxSupportedTransactionVersion: ANY_TX_VERSION, commitment: "confirmed" }], 5000)
-              .then((tx) => { rec.reason = reasonOf(tx?.meta?.logMessages || [], v.err); }).catch(() => undefined);
+            const tx = await Promise.race([
+              rpc<any>("getTransaction", [sig, { encoding: "json", maxSupportedTransactionVersion: ANY_TX_VERSION, commitment: "confirmed" }], 3000).catch(() => null),
+              new Promise<null>((ok) => setTimeout(() => ok(null), 1500)),
+            ]);
+            if (tx?.meta?.logMessages) rec.reason = reasonOf(tx.meta.logMessages, v.err);
           }
         }
+        if ((rec.status as string) !== "pending") stopTimers();
         this.tell(sig);
       } catch { /* the next look */ } finally { looking = false; }
     };
-    // the first seconds decide how fast a trade feels: look often, then fall back to the rebroadcast pace
-    const watch = setInterval(() => {
-      if (rec.status !== "pending" || Date.now() - rec.receivedAt > WATCH_FOR_MS) return clearInterval(watch);
+    // the first seconds decide how fast a trade feels: first check right as the earliest leader slot can replay (~40ms), then every 25ms on local 1ms RPC
+    let watch: ReturnType<typeof setInterval> | null = null;
+    let tick: ReturnType<typeof setInterval> | null = null;
+    let startWatch: ReturnType<typeof setTimeout> | null = null;
+    const stopTimers = () => {
+      if (startWatch) { clearTimeout(startWatch); startWatch = null; }
+      if (watch) { clearInterval(watch); watch = null; }
+      if (tick) { clearInterval(tick); tick = null; }
+    };
+    startWatch = setTimeout(() => {
+      startWatch = null;
+      if (rec.status !== "pending") return;
       void look();
-    }, WATCH_MS);
-    const tick = setInterval(() => {
-      if (rec.status !== "pending") return clearInterval(tick);
+      watch = setInterval(() => {
+        if (rec.status !== "pending" || Date.now() - rec.receivedAt > WATCH_FOR_MS) { if (watch) { clearInterval(watch); watch = null; } return; }
+        void look();
+      }, WATCH_MS);
+      watch.unref?.();
+    }, FIRST_WATCH_MS);
+    startWatch.unref?.();
+    tick = setInterval(() => {
+      if (rec.status !== "pending") { stopTimers(); return; }
       if (Date.now() - rec.receivedAt > TIMEOUT_MS) {
         rec.status = "expired"; rec.reason = "It did not land in time. Check your positions before trying again.";
+        stopTimers();
         this.tell(sig);
-        return clearInterval(tick);
+        return;
       }
       send();
       void look();
     }, REBROADCAST_MS);
+    tick.unref?.();
     return rec;
   }
   stats() {

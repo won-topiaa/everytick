@@ -6,7 +6,7 @@
 import "server-only";
 import { fundingFacts } from "../model/read";
 import { px } from "@/lib/format";
-import { live } from "@/features/perps/server/live";
+import { ensureLiveMarkets } from "../../perps/server/marketlist";
 import { headlines, matchNews } from "@/features/asset/server/news";
 import { snapshot } from "@/features/asset/server/options";
 import { complete, modelConfig } from "@/features/scout/server/llm";
@@ -21,9 +21,8 @@ const flying = shared("scoutReadsFlying", () => new Map<string, Promise<MarketRe
 const LANGS: Record<string, string> = { en: "English", ko: "Korean" };
 
 async function gather(symbol: string): Promise<{ facts: MarketFacts; dp: number } | null> {
-  const hub = live();
-  await hub.ensureStats().catch(() => undefined);
-  const m = hub.list().find((x) => x.symbol === symbol);
+  const rows = await ensureLiveMarkets();
+  const m = rows.find((x) => x.symbol === symbol);
   if (!m) return null;
   const dp = m.dp ?? 2;
   const mark = m.mark ?? m.oracle ?? m.mid ?? null;
@@ -33,7 +32,7 @@ async function gather(symbol: string): Promise<{ facts: MarketFacts; dp: number 
     whaleLongUsd: null, whaleShortUsd: null, liqBelowUsd: null, liqAboveUsd: null, nearestLiq: null, callWall: null, putWall: null, gammaFlip: null, expectedMove: null, headlines: [],
   };
   const [w, opt, news] = await Promise.all([
-    import("@/features/perps/server/whales").then((x) => x.whales().view(symbol)).catch(() => null),
+    import("@/features/perps/server/whales").then((x) => x.whalesView(symbol)).catch(() => null),
     Promise.race([snapshot(symbol).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), 4000))]),
     Promise.race([headlines().then((all) => matchNews(all, symbol, m.name || symbol)).catch(() => []), new Promise<never[]>((r) => setTimeout(() => r([]), 3000))]),
   ]);

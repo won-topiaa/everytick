@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseAccount } from "./account.ts";
+import { collateralBreakdown, collateralShort, parseAccount } from "./account.ts";
 
 /**
  * The owner's wallet 6PCX…Bgue as the live server answered on 19 Nov 2026, 01:45 KST. The screen said $29.74; the
@@ -125,4 +125,77 @@ test("non-SOL collateral counts at its margin value and its full portfolio value
   assert.equal(account.worth, 61);
   assert.equal(account.available, 49);
   assert.equal(parseAccount({ ...payload, spotUsd: null, spotWorthUsd: null }, []).available, null);
+  assert.equal(collateralBreakdown(account), "1.00 USDC · 0.001 cbBTC ($60.00)");
+  assert.equal(collateralShort(account), "1.00 USDC · 0.001 cbBTC");
+});
+
+test("collateralBreakdown names SOL-only, USDC-only, and mixed Phoenix collateral cleanly", () => {
+  const solOnly = parseAccount({
+    open: true, spotUsd: 13.69, spotWorthUsd: 17.12,
+    state: { snapshot: { subaccounts: [{ subaccountIndex: 0, collateral: "0", spotCollaterals: [{ symbol: "SOL", balance: "252600000", decimals: 9 }], positions: [], orders: [] }] } },
+  }, []);
+  assert.equal(collateralBreakdown(solOnly), "0.2526 SOL ($17.12)");
+  assert.equal(collateralShort(solOnly), "0.2526 SOL");
+  const usdcOnly = parseAccount({
+    open: true,
+    state: { snapshot: { subaccounts: [{ subaccountIndex: 0, collateral: "50000000", positions: [], orders: [] }] } },
+  }, []);
+  assert.equal(collateralBreakdown(usdcOnly), "50.00 USDC");
+  assert.equal(collateralShort(usdcOnly), "50.00 USDC");
+});
+
+test("parseAccount skips unscaled positions when neither markets nor payload.decimals provide baseLotsDecimals", () => {
+  const unscaled = parseAccount({
+    open: true,
+    state: { snapshot: { subaccounts: [{ subaccountIndex: 0, collateral: "375525023030", positions: [{ symbol: "BTC", basePositionLots: "-52821", entryPriceUsd: "73437" }], orders: [] }] } },
+  }, []);
+  assert.equal(unscaled.positions.length, 0);
+  const withDec = parseAccount({
+    open: true,
+    decimals: { BTC: 4 },
+    state: { snapshot: { subaccounts: [{ subaccountIndex: 0, collateral: "375525023030", positions: [{ symbol: "BTC", basePositionLots: "-52821", entryPriceUsd: "73437" }], orders: [] }] } },
+  }, []);
+  assert.equal(withDec.positions.length, 1);
+  assert.equal(withDec.positions[0].size, -5.2821);
+});
+
+test("resting cross limit orders deduct initial margin from available, while offsetting limit orders do not double-count", () => {
+  const mkts = [{ symbol: "SOL", mark: 100, baseLotsDecimals: 2, dp: 2, tick: 0.01, maxLeverage: 25 }] as never[];
+  // Flat account with $20 USDC and a resting 2 SOL bid @ $100 (holds $200 / 25 = $8 margin -> $12 available)
+  const restingOpen = parseAccount({
+    open: true,
+    state: {
+      snapshot: {
+        subaccounts: [{
+          subaccountIndex: 0,
+          collateral: "20000000",
+          positions: [],
+          orders: [{
+            symbol: "SOL",
+            orders: [{ side: "Bid", priceUsd: "100", sizeRemainingLots: "200", initialSizeLots: "200", orderSequenceNumber: "1" }],
+          }],
+        }],
+      },
+    },
+  }, mkts);
+  near(restingOpen.available, 12, 0.01);
+
+  // Existing +2 SOL long ($8 held) with a resting 2 SOL sell @ $105 (reduces position -> $0 extra margin held!)
+  const restingClose = parseAccount({
+    open: true,
+    state: {
+      snapshot: {
+        subaccounts: [{
+          subaccountIndex: 0,
+          collateral: "20000000",
+          positions: [{ symbol: "SOL", basePositionLots: "200", entryPriceUsd: "100" }],
+          orders: [{
+            symbol: "SOL",
+            orders: [{ side: "Ask", priceUsd: "105", sizeRemainingLots: "200", initialSizeLots: "200", orderSequenceNumber: "2" }],
+          }],
+        }],
+      },
+    },
+  }, mkts);
+  near(restingClose.available, 12, 0.01);
 });

@@ -6,10 +6,11 @@ import "server-only";
  */
 import { decodeConditionalOrderCollection, decodeGlobalTraderIndex, decodeOrderbook, decodeStopLosses, decodeTrader, getGlobalTraderIndexAddresses, getPhoenixConditionalOrdersAddress, getPhoenixStopLossAddress, getPhoenixTraderSubaccountAddress, PHOENIX_GLOBAL_CONFIGURATION_ADDRESS, PHOENIX_PROGRAM_ADDRESS } from "@ellipsis-labs/rise";
 import { getMultiple } from "../../../lib/server/rpc";
-import { ROLE, WEB_URL } from "../../../lib/server/role";
+import { ROLE } from "../../../lib/server/role";
 import { chainSubOf, snapshotOf, triggersOfCollection, triggersOfStops, type AssetInfo, type ChainSub, type ChainTrigger } from "../model/traderchain";
 import { collateralAssets } from "./collateral-assets";
 import { live } from "./live";
+import { ensureLiveMarkets } from "./marketlist";
 
 /** 0 (cross) and up to 100 isolated: MAX_SUBACCOUNTS in the venue's SDK */
 const SUBACCOUNTS = 101;
@@ -34,10 +35,8 @@ async function assets(): Promise<Map<number, Asset>> {
   if (assetsKept && Date.now() - assetsKept.at < 60_000 && assetsKept.map.size) return assetsKept.map;
   type Row = { assetId?: number; symbol: string; baseLotsDecimals: number; marketPubkey?: string | null };
   let rows: Row[] = [];
-  if (ROLE === "worker") {
-    const r = await fetch(WEB_URL + "/api/live/markets", { cache: "no-store", signal: AbortSignal.timeout(3000) }).catch(() => null);
-    rows = r?.ok ? (((await r.json()) as { markets?: Row[] }).markets || []) : [];
-  } else rows = live().list() as unknown as Row[];
+  if (ROLE === "worker") rows = (await ensureLiveMarkets()) as unknown as Row[];
+  else rows = live().list() as unknown as Row[];
   const map = new Map(rows.filter((m) => Number.isInteger(m.assetId) && (m.assetId as number) >= 0).map((m) => [m.assetId as number, { symbol: m.symbol, baseLotsDecimals: m.baseLotsDecimals, marketPubkey: m.marketPubkey ?? null }]));
   if (map.size) assetsKept = { at: Date.now(), map };
   return map.size ? map : assetsKept?.map || map;
@@ -65,9 +64,10 @@ async function triggersFor(subs: ChainSub[], addressOf: (sub: number) => string)
   const out = new Map<number, ChainTrigger[]>();
   const asks: { sub: number; kind: "collection" | "stops"; address: Promise<string> }[] = [];
   for (const s of subs) {
+    if (!s.positions.length) continue;
     const held = s.positions.filter((p) => Number(p.baseLots) !== 0);
-    if (!held.length) continue;
     const trader = addressOf(s.sub);
+    // Read conditional-order collection whenever the subaccount has any market entry (including unfilled limit orders with attached TP/SL)
     asks.push({ sub: s.sub, kind: "collection", address: derive("c:" + trader, () => getPhoenixConditionalOrdersAddress({ traderAccount: trader as never })) });
     for (const p of held) asks.push({ sub: s.sub, kind: "stops", address: derive("s:" + trader + ":" + p.assetId, () => getPhoenixStopLossAddress({ traderAccount: trader as never, assetId: BigInt(p.assetId) })) });
   }
@@ -99,7 +99,7 @@ export async function traderFromChain(authority: string, only?: number[], fresh 
   const all = await addressesOf(authority);
   const k = known.get(authority), whole = !!only?.length || fresh || !k || Date.now() - k.at > RESCAN_MS;
   const idx = only?.length ? only.filter((i) => i >= 0 && i < SUBACCOUNTS) : whole ? all.map((_, i) => i) : k!.idx;
-  const [{ slot, data }, map] = await Promise.all([getMultiple(idx.map((i) => all[i])), assets()]);
+  const [{ slot, data }, map] = await Promise.all([getMultiple(idx.map((i) => all[i]), fresh ? "processed" : "confirmed"), assets()]);
   const subs: ChainSub[] = [];
   const accounts: ChainState["accounts"] = [];
   const there: number[] = [];
@@ -112,8 +112,11 @@ export async function traderFromChain(authority: string, only?: number[], fresh 
     } catch { /* not a trader account */ }
   });
   if (!only?.length && whole) { if (known.size > 20_000) known.clear(); known.set(authority, { at: Date.now(), idx: there.includes(0) ? there : [0, ...there] }); }
-  const triggers = await triggersFor(subs, (sub) => accounts.find((a) => a.sub === sub)!.address);
-  return { ...snapshotOf(subs, map, triggers, subs.some(s => s.spotBalances?.length) ? await collateralAssets() : []), slot, accounts };
+  const [triggers, collat] = await Promise.all([
+    triggersFor(subs, (sub) => accounts.find((a) => a.sub === sub)!.address),
+    subs.some((s) => s.spotBalances?.length) ? collateralAssets().catch(() => []) : Promise.resolve([]),
+  ]);
+  return { ...snapshotOf(subs, map, triggers, collat), slot, accounts };
 }
 
 /**
@@ -152,11 +155,11 @@ const lookup = {
   },
   addresses: { globalConfigurationAddress: PHOENIX_GLOBAL_CONFIGURATION_ADDRESS, phoenixProgramAddress: PHOENIX_PROGRAM_ADDRESS },
 };
-async function traderIndex() {
-  if (indexKept && Date.now() - indexKept.at < 5000) return indexKept;
+async function traderIndex(fresh = false) {
+  if (!fresh && indexKept && Date.now() - indexKept.at < 5000) return indexKept;
   // the GTI's accounts change only when it grows: asked for again every ten minutes
   if (!gtiAddresses || Date.now() - gtiAddresses.at > 600_000) gtiAddresses = { at: Date.now(), list: (await getGlobalTraderIndexAddresses(lookup as never)).map(String) };
-  const { data } = await getMultiple(gtiAddresses.list);
+  const { data } = await getMultiple(gtiAddresses.list, fresh ? "processed" : "confirmed");
   if (data.some((d) => !d)) throw new Error("trader index account missing");
   const gti = decodeGlobalTraderIndex(data.map((d) => new Uint8Array(d!)));
   if (gti.header.numActiveArenas > gtiAddresses.list.length) { gtiAddresses = null; throw new Error("trader index grew"); }
@@ -166,10 +169,10 @@ async function traderIndex() {
 
 /** a market's book, read through our node and shared by everyone asking within 1.5 s */
 const bookKept = new Map<string, { at: number; p: Promise<ReturnType<typeof decodeOrderbook> | null> }>();
-function book(address: string) {
+function book(address: string, fresh = false) {
   const now = Date.now(), k = bookKept.get(address);
-  if (k && now - k.at < 1500) return k.p;
-  const p = getMultiple([address]).then(({ data }) => (data[0] ? decodeOrderbook(new Uint8Array(data[0])) : null));
+  if (!fresh && k && now - k.at < 1500) return k.p;
+  const p = getMultiple([address], fresh ? "processed" : "confirmed").then(({ data }) => (data[0] ? decodeOrderbook(new Uint8Array(data[0])) : null));
   bookKept.set(address, { at: now, p });
   p.catch(() => bookKept.delete(address));
   return p;
@@ -177,8 +180,8 @@ function book(address: string) {
 
 export interface ChainOrder { side: "bid" | "ask"; priceUsd: string; sizeRemainingLots: string; orderSequenceNumber: string }
 /** The wallet's resting orders by subaccount, in the API's shape ({symbol, orders}[]); complete says whether every subaccount could be read. */
-export async function ordersFromChain(state: ChainState): Promise<{ bySub: Map<number, { symbol: string; orders: ChainOrder[] }[]>; complete: boolean }> {
-  const [index, map] = await Promise.all([traderIndex(), assets()]);
+export async function ordersFromChain(state: ChainState, fresh = false): Promise<{ bySub: Map<number, { symbol: string; orders: ChainOrder[] }[]>; complete: boolean }> {
+  const [index, map] = await Promise.all([traderIndex(fresh), assets()]);
   const bySub = new Map<number, { symbol: string; orders: ChainOrder[] }[]>();
   let complete = true;
   const want = new Map<number, Set<number>>();
@@ -192,7 +195,7 @@ export async function ordersFromChain(state: ChainState): Promise<{ bySub: Map<n
   await Promise.all([...want.entries()].map(async ([asset, ids]) => {
     const m = map.get(asset);
     if (!m?.marketPubkey) { complete = false; return; }
-    const ob = await book(m.marketPubkey).catch(() => null);
+    const ob = await book(m.marketPubkey, fresh).catch(() => null);
     if (!ob) { complete = false; return; }
     const tick = Number(ob.header.tickSizeInQuoteLotsPerBaseLot) / 1e6 * 10 ** Number(ob.header.baseLotsDecimals);
     for (const [side, list] of [["bid", ob.bids], ["ask", ob.asks]] as const) {

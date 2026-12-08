@@ -1,3 +1,4 @@
+import { allow, clientIp } from "@/lib/server/ratelimit";
 import { payoutsView, referralView, syncWallet, totals } from "@/features/points/server/db";
 import { REF_SHARE_BPS } from "@/features/spot/server/swap";
 import { sessionFrom } from "@/features/points/server/http";
@@ -5,6 +6,7 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function GET(req: Request) {
+  if (!allow("pme:" + clientIp(req), 1, 2, 12)) return Response.json({ error: "rate limited" }, { status: 429 });
   const pubkey = sessionFrom(req);
   if (!pubkey) return Response.json({ signedIn: false });
   // The wallet's new fills come from Phoenix's API, which often answers this host 429 now: the board waited on it

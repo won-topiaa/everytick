@@ -10,8 +10,10 @@ export function outlookIntent(text:string) {
     /(?:outlook|forecast|probabilit|odds|예측|전망|확률|headed (?:higher|lower)|오를까|내릴까|오를 가능성|방향성)/i.test(text) &&
     /(?:price|market|news|headline|on.?chain|4\s*(?:h|시간)|24\s*(?:h|시간)|btc|sol|eth|뉴스|가격|온체인|비트코인|솔라나|이더리움)/i.test(text);
 }
+const OUTLOOK_BASE = () => (process.env.SCOUT_OUTLOOK_URL || "http://127.0.0.1:3186").replace(/\/$/, "");
+export const outlookScoreUrl = () => OUTLOOK_BASE() + "/score";
 export async function getOutlook(asset:string,text=""):Promise<Outlook> {
-  const res=await fetch("http://127.0.0.1:3186/forecast",{method:"POST",cache:"no-store",headers:{"content-type":"application/json"},
+  const res=await fetch(OUTLOOK_BASE()+"/forecast",{method:"POST",cache:"no-store",headers:{"content-type":"application/json"},
     body:JSON.stringify({asset,text:text.slice(0,4000)}),signal:AbortSignal.timeout(8000)});
   if(res.status===422)throw new RangeError("Unsupported market");
   if(!res.ok)throw Error("Scout outlook unavailable");

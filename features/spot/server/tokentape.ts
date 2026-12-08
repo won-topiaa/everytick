@@ -13,6 +13,7 @@
  *             token minted ten minutes ago has tick-level history; GeckoTerminal fills minute bars beyond.
  */
 import { TapeGapRecovery } from "../model/tapeGapRecovery.ts";
+import { isTapeFilter, planTapeShards } from "../model/tapeshard.ts";
 import { catchUpWallets, onWatchChange, walletTx, watchedWallets } from "../../wallet/server/watch";
 import { multAt, NO_SCALE, readUiScale, type UiScale } from "@/features/spot/model/uiscale";
 import { ANY_TX_VERSION, fromGeyser, geyserIsV1, parsePrint, readRpc, WSOL, type Norm, type TapePrint } from "@/features/spot/model/tapeparse";
@@ -24,13 +25,15 @@ import { jupHeaders, jupTake, JUP_HOST } from "./jupbudget";
 import { rpc, rpcRaw } from "../../../lib/server/rpc";
 import { live } from "../../perps/server/live";
 import { ROLE, WEB_URL } from "../../../lib/server/role";
-import { foldTrimmed, type Bar } from "../../charts/server/bars";
+import { type Bar } from "../../charts/server/bars";
+import { tapeBars } from "../model/tapebars.ts";
 import { cleanOutside } from "../../charts/model/spread";
 import { jupBars, jupHasInterval } from "../../charts/server/jupcharts";
 import { OutlierGuard, sane } from "@/features/spot/model/tapefilter";
 import { joinBars } from "@/features/charts/model/joinbars";
 import { busiestPools, MAX_TAPE_POOLS, wholeFrom } from "@/features/spot/model/tapepools";
 import { tokenPools } from "@/features/asset/server/pools";
+import { spotfeedToken } from "./spotfeed";
 
 export type { TapePrint };
 
@@ -372,24 +375,32 @@ async function backfill(t: Tape, attempt = 0) {
 onWatchChange(() => rewrite());
 
 interface TapeStream { write: (req: unknown) => void }
-const geo = shared("tapeGeyser", () => ({ stream: null as TapeStream | null, starting: false, timer: null as NodeJS.Timeout | null, connected: false, lastRx: 0, ticks: 0, v1: 0, mod: null as unknown }));
+const geo = shared("tapeGeyser", () => ({
+  stream: null as TapeStream | null, starting: false, timer: null as NodeJS.Timeout | null,
+  connected: false, lastRx: 0, ticks: 0, v1: 0, mod: null as unknown,
+  shards: 0, watchedKeys: 0, capacityKeys: 7000, overflowMints: [] as string[],
+}));
 
 /**
- * One transactions filter for every watched mint (the plugin allows 8 filters per stream, 1000 accounts per
- * filter): mints with live viewers first, then the most recently touched. Updates are routed back to tapes by
- * the mints in their token balances.
+ * Shard watched mints and pools across up to 7 Yellowstone gRPC transaction filters (1,000 accounts each;
+ * 1 of the node's 8 filters is reserved for followed wallets). Mints with live viewers come first, then
+ * most recently touched. Any mints beyond the 7,000-key cap are tracked in `geo.overflowMints` so the
+ * gap/poll loop keeps them alive instead of silently dropping ticks.
  */
 function request() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const mod = geo.mod as any;
-  const ranked = [...tapes.values()].sort((a, b) => (b.listeners.size ? 1 : 0) - (a.listeners.size ? 1 : 0) || b.touched - a.touched);
-  const include: string[] = [];
-  for (const t of ranked) {
-    const keys = [t.mint, ...t.pools].filter((k) => !include.includes(k));
-    if (include.length + keys.length > 1000) break;
-    include.push(...keys);
+  const plan = planTapeShards(
+    [...tapes.values()].map((t) => ({ mint: t.mint, pools: t.pools, listeners: t.listeners.size, touched: t.touched })),
+  );
+  geo.shards = plan.shards.length;
+  geo.watchedKeys = plan.watchedKeys;
+  geo.capacityKeys = plan.capacityKeys;
+  geo.overflowMints = plan.overflowMints;
+  const transactions: Record<string, unknown> = {};
+  for (const shard of plan.shards) {
+    transactions[shard.name] = { vote: false, failed: false, accountInclude: shard.keys, accountExclude: [], accountRequired: [] };
   }
-  const transactions: Record<string, unknown> = include.length ? { tape: { vote: false, failed: false, accountInclude: include, accountExclude: [], accountRequired: [] } } : {};
   // the wallets pages follow live (features/wallet/server/watch.ts), as a filter of their own
   const wallets = watchedWallets();
   if (wallets.length) transactions.wallets = { vote: false, failed: false, accountInclude: wallets, accountExclude: [], accountRequired: [] };
@@ -430,7 +441,7 @@ async function startStream() {
       if ((up.filters as string[]).includes("wallets")) walletTx(n);
       const sol = solUsd();
       if (!sol) return;
-      if (!(up.filters as string[]).includes("tape")) return;
+      if (!(up.filters as string[]).some(isTapeFilter)) return;
       // counted so /api/health can show that version 1 transactions do arrive on the stream
       if (geyserIsV1(up.transaction)) geo.v1 = (geo.v1 || 0) + 1;
       const mints = new Set<string>();
@@ -459,7 +470,7 @@ async function startStream() {
 export function tapeStatus() {
   return {
     gaps: { lastBeat: gap.lastBeat, downSince: gap.downSince, gaps: gap.gaps, filled: gap.filled, polls: gap.polls, pendingSince: recovery.pendingSince, retryAt: recovery.nextAttempt, failedReads: recovery.failures, down: gap.downSince ? Date.now() - gap.downSince : 0 },
-    connected: geo.connected, watched: tapes.size, ticks: geo.ticks, lastRx: geo.lastRx, v1: geo.v1 || 0, history: { ...hist },
+    connected: geo.connected, watched: tapes.size, shards: geo.shards, watchedKeys: geo.watchedKeys, capacityKeys: geo.capacityKeys, overflow: geo.overflowMints.length, ticks: geo.ticks, lastRx: geo.lastRx, v1: geo.v1 || 0, history: { ...hist },
     // candles of SOL's own price held for valuing history: zero means history is valued at the current price
     solPast: { minutes: solPast.fine?.t.length || 0, hours: solPast.coarse?.t.length || 0 },
   };
@@ -541,11 +552,19 @@ async function fillGap(since: number, full: boolean) {
   return complete;
 }
 
-// the watch: a gap starts when the beat stops; while it lasts, the watched tapes and wallets are polled
+// the watch: a gap starts when the beat stops; while it lasts, the watched tapes and wallets are polled.
+// Active tapes that exceeded the 7,000-key Yellowstone filter capacity are also polled so no viewer goes dark.
 if (!gap.timer) gap.timer = setInterval(() => {
   if (recovery.pendingSince !== null) void recovery.run(Date.now(),null,fillGap).catch(() => undefined);
-  if (!geo.stream && !tapes.size && !watchedWallets().length) return;
   const now = Date.now();
+  if (geo.overflowMints.length) {
+    const activeOverflow = geo.overflowMints
+      .map((m) => tapes.get(m))
+      .filter((t): t is Tape => !!t && t.listeners.size > 0 && !!t.scale)
+      .slice(0, POLL_TAPES);
+    for (const t of activeOverflow) void catchUp(t, now - 15_000, false).catch(() => undefined);
+  }
+  if (!geo.stream && !tapes.size && !watchedWallets().length) return;
   if (!gap.lastBeat || now - gap.lastBeat < BEAT_LOST_MS) return;
   if (!gap.downSince) { gap.downSince = gap.lastBeat; gap.gaps++; console.error("[tape] stream silent: polling history until it is back"); }
   gap.polls++;
@@ -577,8 +596,8 @@ export function openTape(mint: string, pools: string[] = []): Tape {
   t.poolSet = new Set(t.pools);
   tapes.set(mint, t);
   const tape = t;
-  // the pools that carry the trading are found before history is read, so history covers them too
-  t.ready = learnScale(tape).then(() => findPools(tape)).then(() => backfill(tape)).catch((e) => console.error("[tape] backfill " + String((e as Error).message)));
+  // Run scale lookup + <2ms Rust spotfeed pools + 300ms-capped pool discovery in parallel so backfill starts immediately.
+  t.ready = Promise.all([learnScale(tape), findPools(tape)]).then(() => backfill(tape)).catch((e) => console.error("[tape] backfill " + String((e as Error).message)));
   rewrite();
   return t;
 }
@@ -590,10 +609,18 @@ export function openTape(mint: string, pools: string[] = []): Tape {
  * rather than late, and they join the live filter whenever they come.
  */
 async function findPools(t: Tape) {
-  const book = await Promise.race([tokenPools(t.mint).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), 2500))]);
-  if (!book) return;
-  const more = busiestPools(t.pools, book.pools, t.mint);
-  if (more.length) { t.pools = [...t.pools, ...more]; t.poolSet = new Set(t.pools); rewrite(); }
+  const sf = await spotfeedToken(t.mint);
+  if (sf?.pools?.length) {
+    const sfMore = sf.pools.filter((p) => p && p !== t.mint && MINT_RE.test(p) && !t.poolSet.has(p)).slice(0, Math.max(0, MAX_TAPE_POOLS - t.pools.length));
+    if (sfMore.length) { t.pools = [...t.pools, ...sfMore]; t.poolSet = new Set(t.pools); rewrite(); }
+  }
+  const bookP = tokenPools(t.mint).catch(() => null);
+  bookP.then((book) => {
+    if (!book || tapes.get(t.mint) !== t) return;
+    const more = busiestPools(t.pools, book.pools, t.mint);
+    if (more.length) { t.pools = [...t.pools, ...more]; t.poolSet = new Set(t.pools); rewrite(); }
+  }).catch(() => undefined);
+  await Promise.race([bookP, new Promise<null>((r) => setTimeout(() => r(null), sf?.pools?.length ? 80 : 350))]);
 }
 
 function evict(force = false) {
@@ -606,11 +633,6 @@ shared("tapeEvict", () => setInterval(() => evict(false), 60_000));
 
 export function subscribeTape(t: Tape, fn: Listener) { const first = !t.listeners.size; t.listeners.add(fn); t.touched = Date.now(); if (first) rewrite(); return () => { t.listeners.delete(fn); t.touched = Date.now(); }; }
 
-export function foldPrints(prints: TapePrint[], interval: number, from = 0): Bar[] {
-  // a candle's range is where its money traded, not every wallet's all-in price (features/charts/server/bars.ts trimBar)
-  return foldTrimmed(prints.filter((p) => p.time >= from).map((p) => ({ id: p.id, time: Math.floor(p.time / 1000), price: p.price, base: p.base, quote: p.quote, side: p.side })), interval);
-}
-
 // ---------- minute history beyond our ticks (GeckoTerminal) ----------
 // The public API is free, has no key, and is quick to answer 429: a handful of calls in a row is enough. So it is
 // asked slowly and as rarely as possible:
@@ -622,33 +644,43 @@ export function foldPrints(prints: TapePrint[], interval: number, from = 0): Bar
 
 const GT_DIR = path.join(process.env.DATA_DIR || "/opt/everytick-terminal/data", "gt");
 // The pace adapts: every 429 widens the gap between calls, a run of good answers narrows it again.
+const cgProKeyNow = () => (process.env.COINGECKO_PRO_API_KEY || "").trim();
 const GT_GAP_MIN = 3000, GT_GAP_START = 4000, GT_GAP_MAX = 15_000, GT_QUEUE = 10, GT_BACKOFF = 45_000, SERIES_MS = 6 * 3600_000;
+const CG_PRO_GAP_MIN = 150, CG_PRO_QUEUE = 36, CG_PRO_BACKOFF = 12_000;
 interface Series { bars: Bar[]; at: number }
 const gt = shared("gtCache4", () => ({
-  gap: GT_GAP_START, streak: 0, badHint: new Set<string>(),
+  gap: cgProKeyNow() ? CG_PRO_GAP_MIN : GT_GAP_START, streak: 0, badHint: new Set<string>(),
   pools: new Map<string, { pool: string | null; at: number }>(), poolsLoaded: false, poolsDirty: false,
   bars: new Map<string, Series>(), busy: new Map<string, Promise<{ bars: Bar[]; later: boolean }>>(),
   chain: Promise.resolve() as Promise<unknown>, queued: 0, last: 0, backoffUntil: 0,
   stats: { ok: 0, limited: 0, failed: 0, shed: 0, lastStatus: 0, lastAt: 0 },
 }));
-export function historyStatus() { return { ...gt.stats, gapMs: Math.round(gt.gap), queued: gt.queued, paused: Date.now() < gt.backoffUntil, series: gt.bars.size, pools: gt.pools.size }; }
+export function historyStatus() { return { ...gt.stats, gapMs: Math.round(gt.gap), queued: gt.queued, paused: Date.now() < gt.backoffUntil, series: gt.bars.size, pools: gt.pools.size, pro: Boolean(cgProKeyNow()) }; }
 
-/** One paced call. "later": not now (queue full, or the API asked us to slow down). null: asked and failed. */
+/** One paced call. Uses CoinGecko Pro Onchain (500 req/min) when COINGECKO_PRO_API_KEY is set, else public GeckoTerminal. */
 function gtGet(path: string): Promise<unknown | "later" | null> {
-  if (Date.now() < gt.backoffUntil || gt.queued >= GT_QUEUE) { gt.stats.shed += 1; return Promise.resolve("later"); }
+  const proKey = cgProKeyNow();
+  const maxQ = proKey ? CG_PRO_QUEUE : GT_QUEUE;
+  if (Date.now() < gt.backoffUntil || gt.queued >= maxQ) { gt.stats.shed += 1; return Promise.resolve("later"); }
   gt.queued += 1;
   const run = async (): Promise<unknown | "later" | null> => {
     try {
-      const gap = gt.last + gt.gap - Date.now();
+      const minGap = proKey ? CG_PRO_GAP_MIN : GT_GAP_MIN;
+      const curGap = proKey ? Math.min(gt.gap, 1500) : gt.gap;
+      const gap = gt.last + curGap - Date.now();
       if (gap > 0) await new Promise((r) => setTimeout(r, gap));
       if (Date.now() < gt.backoffUntil) { gt.stats.shed += 1; return "later"; }
       gt.last = Date.now();
-      const r = await fetch("https://api.geckoterminal.com/api/v2" + path, { headers: { accept: "application/json;version=20230302" }, signal: AbortSignal.timeout(6000) });
+      const url = proKey ? "https://pro-api.coingecko.com/api/v3/onchain" + path : "https://api.geckoterminal.com/api/v2" + path;
+      const headers: Record<string, string> = proKey
+        ? { accept: "application/json", "x-cg-pro-api-key": proKey }
+        : { accept: "application/json;version=20230302" };
+      const r = await fetch(url, { headers, signal: AbortSignal.timeout(6000) });
       gt.stats.lastStatus = r.status; gt.stats.lastAt = Date.now();
-      if (r.status === 429) { gt.stats.limited += 1; gt.streak = 0; gt.gap = Math.min(GT_GAP_MAX, gt.gap * 1.5); gt.backoffUntil = Date.now() + GT_BACKOFF; return "later"; }
+      if (r.status === 429) { gt.stats.limited += 1; gt.streak = 0; gt.gap = Math.min(GT_GAP_MAX, Math.max(minGap, gt.gap) * 1.5); gt.backoffUntil = Date.now() + (proKey ? CG_PRO_BACKOFF : GT_BACKOFF); return "later"; }
       if (!r.ok) { gt.stats.failed += 1; return null; }
       gt.stats.ok += 1;
-      if (++gt.streak % 8 === 0) gt.gap = Math.max(GT_GAP_MIN, gt.gap * 0.9);
+      if (++gt.streak % 8 === 0) gt.gap = Math.max(minGap, gt.gap * 0.9);
       return await r.json();
     } catch { gt.stats.failed += 1; return null; } finally { gt.queued -= 1; }
   };
@@ -761,35 +793,43 @@ async function outsideBars(mint: string, interval: number, needFrom: number, hin
 export async function tokenCandles(mint: string, interval: number, pools: string[] = [], born: number | null = null) {
   const t = openTape(mint, pools);
   const started = Date.now();
-  const BUDGET = 1100;
+  const BUDGET = 450;
   const age = born ? started - born : Infinity;
   const young = age < 30 * 60_000;
   const whole = () => t.complete && age < RETAIN_MS;
   const from = () => (whole() ? 0 : t.coverFrom || t.prints[0]?.time || t.opened);
   const hint = pools[0] || null;   // the graduation pool when there is one, else the launch pool
-  // older tokens: start the outside history now, beside our own load, instead of after it
+
+  // Rust OHLC has already lost the prints needed to undo mispriced route legs. Never use it as
+  // fallback history or mix its unadjusted prints with the pool-priced, scaled Node tape.
   let hist: Promise<{ bars: Bar[]; later: boolean }> | null = !young && !whole() ? outsideBars(mint, interval, t.loaded ? from() : Date.now(), hint) : null;
-  // whichever comes first: our own ticks, or an outside series worth drawing while they load
-  const early = hist ? hist.then((r) => (r.bars.length ? r : new Promise<never>(() => undefined))) : new Promise<never>(() => undefined);
-  await Promise.race([wait(t.ready, BUDGET), early]);
+  const earlyHist = hist ? hist.then((r) => (r.bars.length ? r : new Promise<never>(() => undefined))) : new Promise<never>(() => undefined);
+  await Promise.race([wait(t.ready, BUDGET), earlyHist]);
   if (!hist && t.loaded && !whole()) hist = outsideBars(mint, interval, from(), hint);
+
   let old: Bar[] = [], histPending = false;
   if (hist && !whole()) {
-    const r = await wait(hist, Math.max(50, BUDGET - (Date.now() - started)));
+    const r = await wait(hist, Math.max(40, BUDGET - (Date.now() - started)));
     if (r.done) { old = r.value.bars; histPending = r.value.later; } else histPending = true;
   }
-  // see features/charts/model/joinbars.ts for how the two series meet
+
   const cover = from();
-  const wholeFrom = !cover ? 0 : Math.ceil(cover / 1000 / interval) * interval;
-  const bars = joinBars(foldPrints(t.prints, interval, 0), old, wholeFrom, interval);
-  return { bars: bars.slice(-5000), prints: t.prints.slice(-120), coverFrom: cover, complete: whole(), live: geo.connected, loading: !t.loaded || histPending };
+  const bars = tapeBars(t.prints, interval, old, cover);
+  return {
+    bars: bars.slice(-5000),
+    prints: t.prints.slice(-120),
+    coverFrom: cover,
+    complete: whole(),
+    live: geo.connected,
+    loading: !t.loaded || (histPending && !bars.length),
+  };
 }
 
 /** An exclusive, mint-specific history page. Recent node trades override an index only within our own coverage. */
 export async function tokenCandlesBefore(mint: string, interval: number, before: number, born: number | null) {
   if (born && Math.floor(born / 1000 / interval) * interval >= before) return { bars: [], more: false };
   const tape = tapes.get(mint);
-  const own = tape ? foldPrints(tape.prints, interval).filter(b => b.time < before) : [];
+  const own = tape ? tapeBars(tape.prints, interval).filter(b => b.time < before) : [];
   const complete = !!(tape?.complete && born && Date.now() - born < RETAIN_MS);
   const coverage = tape?.coverFrom ? Math.ceil(tape.coverFrom / 1000 / interval) * interval : Infinity;
   if (complete) return { bars: own.slice(-1000), more: own.length > 1000 };

@@ -1,5 +1,5 @@
 import { attachImages, headlines, matchNews, symbolFeed } from "@/features/asset/server/news";
-import { live } from "@/features/perps/server/live";
+import { ensureLiveMarkets } from "../../perps/server/marketlist";
 import { aboutSubject } from "@/features/asset/model/newsfilter";
 import { shared } from "@/lib/server/shared";
 
@@ -29,7 +29,7 @@ export async function symbolNews(symbol: string, hint: NewsHint = {}): Promise<{
 
 async function build(symbol: string, hint: NewsHint): Promise<{ symbol: string; items: unknown[] }> {
   try {
-    const market = live().list().find((m) => m.symbol.toLowerCase() === symbol.toLowerCase());
+    const market = (await ensureLiveMarkets()).find((m) => m.symbol.toLowerCase() === symbol.toLowerCase());
     const name = market?.name || symbol;
     // a crypto market of ours, or a token the asker vouched for: its name may be an everyday word (features/asset/model/newsfilter.ts)
     const token = market ? market.category === "Crypto" : !!hint.token;

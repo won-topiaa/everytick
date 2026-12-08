@@ -57,8 +57,13 @@ const nextConfig = {
   async rewrites() {
     const docs = [{ type: "host", value: "docs.everytick.xyz" }];
     return { beforeFiles: [
-      { source: "/api/agent/:path*", destination: "/api/archived" },
-      { source: "/api/tx/v1/scout", destination: "/api/archived" },
+      // Conversational Scout chat and personal agents stay archived (zero external LLM credits).
+      // Deterministic CPU engines (/api/agent/decision, /api/agent/outlook, /api/tx/v1/scout) remain live on worker.
+      { source: "/api/agent", destination: "/api/archived" },
+      { source: "/api/agent/me", destination: "/api/archived" },
+      { source: "/api/agent/read", destination: "/api/archived" },
+      { source: "/api/agent/record", destination: "/api/archived" },
+      { source: "/api/agent/review", destination: "/api/archived" },
       { source: "/api/tokens/:mint/take", destination: "/api/archived" },
       { source: "/", has: docs, destination: "/docs" },
       { source: "/:page((?!docs|_next|api|logos|fonts|favicon|os$)[a-z0-9-]+)", has: docs, destination: "/docs/:page" },

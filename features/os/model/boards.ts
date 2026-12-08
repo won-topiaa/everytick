@@ -74,11 +74,76 @@ export function tokenBoardIn(boards: { id: string; template?: string | null }[],
  * other board, and theirs to change from then on. One board a place is kept and reused (`placeBoardIn`).
  */
 export type Place = "home" | "spot" | "stocks" | "portfolio" | "earn" | "predict" | "points" | "news" | "agent";
+export type CoreDesk = "home" | "perps" | "predict" | "portfolio";
+export const CORE_DESKS: readonly CoreDesk[] = ["home", "perps", "predict", "portfolio"] as const;
+
+export function isCoreDesk(v: unknown): v is CoreDesk {
+  return v === "home" || v === "perps" || v === "predict" || v === "portfolio";
+}
+
+export function coreDeskOfTemplate(template?: string | null): CoreDesk | null {
+  if (template === "os-trade") return "perps";
+  if (template === "os-home") return "home";
+  if (template === "os-predict") return "predict";
+  if (template === "os-portfolio") return "portfolio";
+  return null;
+}
+
+export function buildCoreDesk(desk: CoreDesk): Workspace {
+  return desk === "perps" ? tradeBoard() : placeBoard(desk);
+}
+
+const DEFAULT_AUTO_NAMES = new Set(["Trade", "Home", "Predict", "Portfolio", "Spot", "Stocks", "Earn", "News", "Points", "Token", "Agent"]);
+
+/**
+ * Splits legacy `os-boards` into the 4 persistent core desks (`Home`, `Perps`, `Predict`, `Portfolio`) and genuinely
+ * user-created custom browser tabs. Auto-spawned duplicate place tabs from older sessions are pruned so the custom
+ * tab bar to the right of `Home · Perps · Predict · Portfolio` starts clean unless the trader added/renamed boards.
+ */
+export function migrateLegacyBoards(saved: Workspace[], lastShownId?: string | null): {
+  desks: Partial<Record<CoreDesk, Workspace>>;
+  userTabs: Workspace[];
+} {
+  const desks: Partial<Record<CoreDesk, Workspace>> = {};
+  const adoptedIds = new Set<string>();
+  for (const d of CORE_DESKS) {
+    const candidates = saved.filter((w) => coreDeskOfTemplate(w.template) === d);
+    if (!candidates.length) continue;
+    const preferred =
+      (lastShownId ? candidates.find((w) => w.id === lastShownId) : undefined) ||
+      candidates.reduce((best, cur) => ((cur.updatedAt || 0) >= (best.updatedAt || 0) ? cur : best));
+    desks[d] = preferred;
+    adoptedIds.add(preferred.id);
+  }
+  const seen = new Set<string>();
+  const userTabs: Workspace[] = [];
+  for (const w of saved) {
+    if (adoptedIds.has(w.id) || seen.has(w.id) || w.template === "os-agent") continue;
+    seen.add(w.id);
+    const tpl = w.template || "";
+    const isCustomTemplate = !tpl || tpl === "os-intent" || !tpl.startsWith("os-");
+    const isRenamed = !DEFAULT_AUTO_NAMES.has(w.name.trim());
+    if (isCustomTemplate || isRenamed) userTabs.push(w);
+  }
+  return { desks, userTabs };
+}
+
+/** Ensures a newly opened browser tab gets a distinct name ("Trade" -> "Trade 2" -> "Trade 3") when needed. */
+export function uniqueTabName(name: string, taken: string[]): string {
+  const base = name.trim() || "Untitled";
+  const has = (n: string) => taken.some((t) => t.toLowerCase() === n.toLowerCase());
+  if (!has(base)) return base;
+  const stem = base.replace(/ \d+$/, "");
+  for (let i = 2; ; i++) {
+    const candidate = `${stem} ${i}`;
+    if (!has(candidate)) return candidate;
+  }
+}
 export const PLACES: Record<Place, { name: string; hint: string }> = {
-  home: { name: "Home", hint: "What is moving, new tokens, whales, what is due today." },
-  spot: { name: "Spot", hint: "What trades most, new and migrated tokens; a swap beside them." },
+  home: { name: "Home", hint: "Live perpetuals, 24h movers, market breadth, funding rates, and macro calendar." },
+  spot: { name: "Spot", hint: "Explore all Solana tokens and memecoins in one view, with instant swap beside it." },
   stocks: { name: "Stocks", hint: "Buy tokenized shares and hold them in your wallet, around the clock." },
-  portfolio: { name: "Portfolio", hint: "Your account in figures, positions, your own record, alerts." },
+  portfolio: { name: "Portfolio", hint: "Unified exchange account: balances, open perpetuals, margin health, earn, and history." },
   agent: { name: "Agent", hint: "Study a chart with Scout, revisit research, and open your wallet agent." },
   earn: { name: "Earn", hint: "Lend what is idle or borrow against it." },
   news: { name: "News", hint: "The day's stories from every publisher, by subject; a market in a headline opens it." },
@@ -91,13 +156,9 @@ export function placeBoard(place: Place): Workspace {
   const from = (id: string) => TEMPLATES.find((t) => t.id === id)!.build();
   const base = place === "stocks" ? from("stocks") : blank(PLACES[place].name);
   const widgets: Workspace["widgets"] = place === "home" ? [
-    { id: uid(), kind: "movers", x: 0, y: 0, w: 7, h: 13, link: null },
-    { id: uid(), kind: "tokens", x: 7, y: 0, w: 7, h: 13, link: null, props: { column: "fresh" } },
-    { id: uid(), kind: "chart", x: 14, y: 0, w: 10, h: 13, link: "a" },
-    { id: uid(), kind: "signals", x: 0, y: 13, w: 7, h: 11, link: "a" },
-    { id: uid(), kind: "whales", x: 7, y: 13, w: 7, h: 11, link: "a" },
-    { id: uid(), kind: "releases", x: 14, y: 13, w: 6, h: 11, link: null },
-    { id: uid(), kind: "news", x: 20, y: 13, w: 4, h: 11, link: "a" },
+    { id: uid(), kind: "markets", x: 0, y: 0, w: 24, h: 24, link: null },
+    { id: uid(), kind: "funding", x: 0, y: 24, w: 12, h: 10, link: null },
+    { id: uid(), kind: "releases", x: 12, y: 24, w: 12, h: 10, link: null },
   ] : place === "stocks" ? [
     // bought like a share: the company's chart, the share's ticket beside it, the list of companies with a share;
     // its news and earnings under the chart. No perp block (owner, 16 Nov).
@@ -107,12 +168,9 @@ export function placeBoard(place: Place): Workspace {
     { id: uid(), kind: "news", x: 0, y: 14, w: 9, h: 10, link: "a" },
     { id: uid(), kind: "company", x: 9, y: 14, w: 9, h: 10, link: "a" },
   ] : place === "portfolio" ? [
-    { id: uid(), kind: "summary", x: 0, y: 0, w: 11, h: 14, link: null },
-    { id: uid(), kind: "positions", x: 11, y: 0, w: 13, h: 14, link: null },
-    { id: uid(), kind: "record", x: 0, y: 14, w: 10, h: 12, link: null },
-    { id: uid(), kind: "alerts", x: 10, y: 14, w: 6, h: 12, link: "a" },
-    { id: uid(), kind: "funding", x: 16, y: 14, w: 8, h: 12, link: null },
-    { id: uid(), kind: "swap", x: 0, y: 26, w: 8, h: 12, link: null },
+    { id: uid(), kind: "summary", x: 0, y: 0, w: 24, h: 24, link: null },
+    { id: uid(), kind: "positions", x: 0, y: 24, w: 16, h: 10, link: null },
+    { id: uid(), kind: "alerts", x: 16, y: 24, w: 8, h: 10, link: "a" },
   ] : place === "earn" ? [
     { id: uid(), kind: "earn", x: 0, y: 0, w: 16, h: 22, link: null },
     { id: uid(), kind: "summary", x: 16, y: 0, w: 8, h: 22, link: null },
@@ -136,11 +194,9 @@ export function placeBoard(place: Place): Workspace {
     { id: uid(), kind: "order", x: 18, y: 0, w: 6, h: 26, link: "a" },
     { id: uid(), kind: "positions", x: 7, y: 14, w: 11, h: 12, link: null },
   ] : place === "spot" ? [
-    { id: uid(), kind: "tokens", x: 0, y: 0, w: 6, h: 22, link: null, props: { column: "traded" } },
-    { id: uid(), kind: "tokens", x: 6, y: 0, w: 6, h: 22, link: null, props: { column: "fresh" } },
-    { id: uid(), kind: "tokens", x: 12, y: 0, w: 6, h: 22, link: null, props: { column: "migrated" } },
-    { id: uid(), kind: "swap", x: 18, y: 0, w: 6, h: 12, link: null },
-    { id: uid(), kind: "movers", x: 18, y: 12, w: 6, h: 10, link: null },
+    { id: uid(), kind: "tokens", x: 0, y: 0, w: 18, h: 24, link: null, props: { column: "all" } },
+    { id: uid(), kind: "swap", x: 18, y: 0, w: 6, h: 14, link: null },
+    { id: uid(), kind: "movers", x: 18, y: 14, w: 6, h: 10, link: null },
   ] : base.widgets;
   return { ...base, name: PLACES[place].name, template: "os-" + place, widgets };
 }

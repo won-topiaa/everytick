@@ -4,6 +4,8 @@ import { ROLE, WEB_URL, WORKER_URL } from "@/lib/server/role";
 import { cap } from "@/lib/bounded";
 import { FRAMES, type Input, type Candle, type Series } from "./model";
 import { search, type Report } from "./search";
+import { deepen } from "./history";
+import { decodeCandles } from "@/features/charts/model/columns";
 const local=()=>"http://127.0.0.1:"+(process.env.PORT||3000);
 const web=()=>ROLE==="all"?local():WEB_URL;
 const worker=()=>ROLE==="all"?local():WORKER_URL;
@@ -44,7 +46,12 @@ function candles(q:Input,symbol:string):Promise<Series>{
     }
     const j=await read<{symbol:string;candles:Candle[];feed:string;note:string}>(web()+"/api/live/candles?rows=1&symbol="+encodeURIComponent(symbol)+"&interval="+sec);
     if(j.symbol!==symbol || !Array.isArray(j.candles))throw new SearchError(503,"The requested candle series is unavailable.");
-    return {symbol,source:[j.feed,j.note].filter(Boolean).join(" · "),candles:j.candles};
+    // the older bars too, as the chart reads them when scrolled back (history.ts)
+    const all=await deepen(j.candles,async before=>{
+      const page=await read<{cols?:unknown;more?:boolean;pending?:boolean}>(web()+"/api/live/candles?defer=1&symbol="+encodeURIComponent(symbol)+"&interval="+sec+"&before="+before);
+      return {bars:decodeCandles(page),more:page.more===true,pending:page.pending===true};
+    });
+    return {symbol,source:[j.feed,j.note].filter(Boolean).join(" · "),candles:all};
   },32);
 }
 export async function similarity(q:Input,expected?:string):Promise<Answer>{

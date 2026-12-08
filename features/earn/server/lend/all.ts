@@ -25,7 +25,8 @@ export function earnBook(): Promise<LendBook> {
   const fresh = Date.now() - kept.at < 20_000;
   if (fresh && hasRows(kept.book)) return Promise.resolve(kept.book);
   kept.inflight ??= readBook().then((b) => { if (hasRows(b)) { kept.book = b; kept.at = Date.now(); void warmIcons(b); } return b; }).finally(() => { kept.inflight = null; });
-  return hasRows(kept.book) ? Promise.resolve(kept.book) : kept.inflight;
+  if (hasRows(kept.book)) { void kept.inflight.catch(() => undefined); return Promise.resolve(kept.book); }
+  return kept.inflight;
 }
 // kept warm where the Earn board is served from: the worker (nginx sends /api/worker/ there), not the web process
 if (process.env.ET_ROLE !== "web" && !(globalThis as { __etEarnWarm?: boolean }).__etEarnWarm) {
@@ -162,8 +163,13 @@ export async function earnAccount(owner: string): Promise<EarnAccountSnapshot> {
     if (n) { const amount = n * p.tokensPerShare; more.push({ kind: "vault", id: p.id, symbol: p.symbol, side: "vault", amount, usd: amount * p.price, apy: p.apy }); }
   }
   for (const p of book.jup) { const n = have.get(p.shareMint); if (n) { const amount = n * p.assetsPerShare; more.push({ kind: "jup", id: p.id, symbol: p.symbol, side: "vault", amount, usd: amount * p.price, apy: p.apy }); } }
-  // a curated vault's shares are worth the share price in the vault's token (these take dollars today: priced at 1)
-  for (const v of book.jvaults) { const n = have.get(v.shareMint); if (n) { const amount = n * v.sharePrice; more.push({ kind: "jvault", id: v.id, symbol: v.symbol, side: "vault", amount, usd: /USD/.test(v.symbol) ? amount : 0, apy: v.apy }); } }
+  const mintPrice = new Map<string, number>();
+  for (const r of book.reserves) if (r.unitPriceUsd && r.unitPriceUsd > 0) mintPrice.set(r.mint, r.unitPriceUsd);
+  for (const r of book.vaults) if (r.price > 0 && !mintPrice.has(r.mint)) mintPrice.set(r.mint, r.price);
+  for (const r of book.jup) if (r.price > 0 && !mintPrice.has(r.mint)) mintPrice.set(r.mint, r.price);
+  for (const r of book.stake) if (r.price > 0 && !mintPrice.has(r.mint)) mintPrice.set(r.mint, r.price);
+  // a curated vault's shares are worth the share price in the vault's underlying token; price USD tokens at 1 and others from reserve/vault quotes
+  for (const v of book.jvaults) { const n = have.get(v.shareMint); if (n) { const amount = n * v.sharePrice; const unitUsd = /USD/.test(v.symbol) ? 1 : (mintPrice.get(v.mint) ?? 0); more.push({ kind: "jvault", id: v.id, symbol: v.symbol, side: "vault", amount, usd: amount * unitUsd, apy: v.apy }); } }
   for (const p of book.stake) { const n = have.get(p.mint); if (n) more.push({ kind: "stake", id: p.id, symbol: p.symbol, side: "vault", amount: n, usd: n * p.price, apy: p.apy }); }
   // Hylo's tokens in the wallet at the protocol's own price (an earn pool share is shown in dollars)
   for (const t of book.hylo) { const n = have.get(t.mint); if (n) more.push({ kind: "hylo", id: t.id, symbol: t.symbol, side: "vault", amount: t.role === "earn" ? n * t.price : n, usd: n * t.price, apy: t.apy }); }

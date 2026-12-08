@@ -1,5 +1,5 @@
 import { LAUNCHLAB, poolFromInit } from "./launchlab.ts";
-import { STONK_PLATFORM } from "./tokenpads.ts";
+import { BONK_PLATFORMS, MOONSHOT_PARTNER, STONK_PLATFORMS, suffixOrigin } from "./tokenpads.ts";
 
 const DBC = "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN";
 export const LAUNCHPADS: Record<string, string> = {
@@ -22,11 +22,23 @@ export function originOfMint(keys: string[], instructions: Instruction[], mintIn
     if (!Object.hasOwn(LAUNCHPADS, program) || !ix.accounts.includes(mintIndex)) continue;
     if (program === LAUNCHLAB || program === DBC) {
       const tag = Buffer.from(ix.data.subarray(0, 8)).toString("hex");
-      if (program === DBC && dbcInit.has(tag) && ix.accounts[3] === mintIndex) return { launchpad: "met-dbc" };
+      if (program === DBC && dbcInit.has(tag) && ix.accounts[3] === mintIndex) {
+        const config = keys[ix.accounts[0]];
+        const pad = config === MOONSHOT_PARTNER ? "moonshot" : suffixOrigin(mint, "met-dbc") || "met-dbc";
+        return { launchpad: pad };
+      }
       if (program === LAUNCHLAB && rayInit.has(tag)) {
         const acc = Array.from(ix.accounts, index => keys[index]);
         const hit = poolFromInit(acc, mint);
-        if (hit) return { launchpad: acc[3] === STONK_PLATFORM ? "stonkfun" : "raydium-launchlab", pool: hit.pool };
+        if (hit) {
+          const platform = acc[3];
+          const pad = STONK_PLATFORMS.has(platform)
+            ? "stonkfun"
+            : BONK_PLATFORMS.has(platform)
+              ? "letsbonk.fun"
+              : suffixOrigin(mint, "raydium-launchlab") || "raydium-launchlab";
+          return { launchpad: pad, pool: hit.pool };
+        }
       }
     } else fallback.add(LAUNCHPADS[program]);
   }

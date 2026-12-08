@@ -4,7 +4,9 @@
  * (app/api/agent/route.ts) and the personal agent's gateway (features/agent/server/gateway.ts), so both read
  * the same numbers the same way. Moved out of the route on 2026-11-17, unchanged.
  */
-import { live } from "@/features/perps/server/live";
+import { live } from "../../perps/server/live";
+import { ROLE, WEB_URL } from "../../../lib/server/role";
+import { egressFetch } from "../../../lib/server/egress";
 import { matchNews, headlines } from "@/features/asset/server/news";
 import { planOrder } from "@/features/scout/model/pulse";
 import { describe, snapshot } from "@/features/asset/server/options";
@@ -93,11 +95,11 @@ export async function runTool(name: string, args: Record<string, string | number
     });
   }
   if (name === "get_whales") {
-    const { whales } = await import("@/features/perps/server/whales");
-    content = whales().describe(market?.symbol || null, market?.dp ?? 2);
+    const { whalesDescribe } = await import("@/features/perps/server/whales");
+    content = await whalesDescribe(market?.symbol || null, market?.dp ?? 2);
   }
   if (name === "get_liquidations") {
-    const { liqMaps } = await import("@/features/perps/server/liqmap");
+    const { liqDescribe } = await import("@/features/perps/server/liqmap");
     const sym = market?.symbol || symbol, ago = Number(args.hours_ago) || 0;
     if (ago > 0) {
       const { mapAt } = await import("@/features/perps/server/liqstore");
@@ -107,7 +109,7 @@ export async function runTool(name: string, args: Record<string, string | number
       try { old = mapAt(sym, at); } catch { old = null; }
       content = !old || at - old.time > Math.max(1800, ago * 1800) ? "No liquidation map is held for " + sym + " " + ago + " hours ago (history starts when the map was first kept)."
         : JSON.stringify({ symbol: sym, asOf: new Date(old.time * 1000).toISOString(), mark: old.mark, markNow: market?.mark ?? null, venues: old.venues, within2pct: within(old, 0.02), within5pct: within(old, 0.05), within10pct: within(old, 0.1), note: "longs: USD liquidated by a fall of that size; shorts: by a rise" });
-    } else content = liqMaps().describe(sym);
+    } else content = await liqDescribe(sym);
   }
   if (name === "get_history") {
     const { historySpan, tickAt, ticksBetween, venueTicksBetween } = await import("@/features/perps/server/markethistory");
@@ -129,7 +131,7 @@ export async function runTool(name: string, args: Record<string, string | number
     if (!ctx.authority) return { content: "No wallet connected. Ask the trader to connect their wallet first." };
     try {
       const base = process.env.DATA_API_URL?.replace(/\/$/, "") || "";
-      const state = await fetch(base + "/v1/trader/state/" + ctx.authority + "?traderPdaIndex=0", { cache: "no-store", signal: AbortSignal.timeout(6000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null) as { snapshot?: { subaccounts?: { subaccountIndex: number; collateral: string | number; positions?: { marketIndex?: number; market?: string; baseLots?: string | number; size?: string | number; entryPrice?: string | number; side?: string }[]; orders?: unknown[] }[] } } | null;
+      const state = await egressFetch(base + "/v1/trader/state/" + ctx.authority + "?traderPdaIndex=0", { lane: "trade", timeoutMs: 6000 }).then((r) => (r.ok ? r.json() : null)).catch(() => null) as { snapshot?: { subaccounts?: { subaccountIndex: number; collateral: string | number; positions?: { marketIndex?: number; market?: string; baseLots?: string | number; size?: string | number; entryPrice?: string | number; side?: string }[]; orders?: unknown[] }[] } } | null;
       const subs = state?.snapshot?.subaccounts || [];
       const collateral = subs.reduce((s, x) => s + (Number(x.collateral) || 0), 0) / 1e6;
       const positions = subs.flatMap((x) => (x.positions || []).map((p) => ({ sub: x.subaccountIndex, ...p })));
@@ -178,7 +180,7 @@ export async function runTool(name: string, args: Record<string, string | number
     } catch { content = "The token audit is not reachable right now."; }
   }
   if (name === "get_book") {
-    const book = hubBookFull(market?.symbol || symbol);
+    const book = await hubBookFull(market?.symbol || symbol);
     content = book ? JSON.stringify(book) : "No book for " + symbol + ".";
   }
   if (name === "get_news") {
@@ -188,8 +190,16 @@ export async function runTool(name: string, args: Record<string, string | number
   return { content };
 }
 
-function hubBookFull(symbol: string) {
-  const book = (live() as unknown as { books: Map<string, { bids: [number, number][]; asks: [number, number][] }> }).books.get(symbol);
+async function hubBookFull(symbol: string) {
+  let book: { bids: [number, number][]; asks: [number, number][] } | undefined;
+  if (ROLE === "worker") {
+    const j = await fetch(WEB_URL + "/api/live/book?symbol=" + encodeURIComponent(symbol), { cache: "no-store", signal: AbortSignal.timeout(1500) })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null) as { book?: { bids: [number, number][]; asks: [number, number][] } | null } | null;
+    book = j?.book ?? undefined;
+  } else {
+    book = (live() as unknown as { books: Map<string, { bids: [number, number][]; asks: [number, number][] }> }).books.get(symbol);
+  }
   if (!book) return null;
   const bid = book.bids[0]?.[0] ?? null, ask = book.asks[0]?.[0] ?? null;
   const sum = (rows: [number, number][]) => +rows.slice(0, 10).reduce((s, r) => s + r[1], 0).toFixed(2);

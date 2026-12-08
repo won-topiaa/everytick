@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BOOK_ROWS, REACH, defaultStep, depthPct, depthThrough, formatStep, ladder, stepOptions } from "./book.ts";
+import { BOOK_ROWS, REACH, defaultStep, depthPct, depthThrough, formatStep, ladder, overlayPoolLiquidity, stepOptions, unifiedDepthThrough, type PoolCurve } from "./book.ts";
 
 test("default grouping is the finest tick multiple that shows a full book", () => {
   const tick = 0.0001;
@@ -79,4 +79,41 @@ test("notional and average retain each original price even inside one bucket", (
   assert.equal(depthThrough([], "ask", 0.25, 100).average, null);
   assert.equal(formatStep(stepOptions(0.25)[0]), "0.25");
   assert.equal(ladder(levels, 0.25, 1, "ask")[0][0], 99.25);
+});
+
+
+test("overlayPoolLiquidity passes through CLOB unchanged when no curves or mid", () => {
+  const clob: [number, number, number][] = [[100.01, 5, 5], [100.05, 10, 15]];
+  assert.deepEqual(overlayPoolLiquidity(clob, "ask", 100, []), [
+    [100.01, 5, 5, 5, 0, 5],
+    [100.05, 10, 15, 10, 0, 15],
+  ]);
+  assert.deepEqual(overlayPoolLiquidity(clob, "ask", null, [{ longAvailableUsd: 1e6, shortAvailableUsd: 1e6, impactScaleBps: 60, minOffsetBps: 1.5 }]), [
+    [100.01, 5, 5, 5, 0, 5],
+    [100.05, 10, 15, 10, 0, 15],
+  ]);
+});
+
+test("overlayPoolLiquidity preserves spread purity and conserves executable pool USD across steps", () => {
+  const curve: PoolCurve = { longAvailableUsd: 1_000_000, shortAvailableUsd: 1_000_000, impactScaleBps: 100, minOffsetBps: 2 };
+  const fine: [number, number, number][] = [
+    [100.01, 2, 2],   // 1 bps -> below minOffsetBps=2 => poolSize === 0
+    [100.05, 3, 5],   // 5 bps
+    [100.10, 4, 9],   // 10 bps
+    [100.20, 5, 14],  // 20 bps
+  ];
+  const coarse: [number, number, number][] = [
+    [100.20, 14, 14], // 20 bps direct
+  ];
+  const fineOut = overlayPoolLiquidity(fine, "ask", 100, [curve]);
+  const coarseOut = overlayPoolLiquidity(coarse, "ask", 100, [curve]);
+  assert.equal(fineOut[0][4], 0, "tight spread level inside minOffsetBps stays pure CLOB");
+  assert.ok(fineOut[3][4] > 0, "outer levels layer routed pool liquidity");
+  const finePoolUsd = fineOut.reduce((s, r) => s + r[0] * r[4], 0);
+  const coarsePoolUsd = coarseOut.reduce((s, r) => s + r[0] * r[4], 0);
+  assert.ok(Math.abs(finePoolUsd - coarsePoolUsd) < 1e-6, "total pool USD through 20 bps conserved regardless of step");
+  const sweep = unifiedDepthThrough(fineOut, "ask", 100.10);
+  assert.equal(sweep.clobQuantity, 9);
+  assert.ok(sweep.poolQuantity > 0);
+  assert.ok(sweep.average != null && sweep.average > 100 && sweep.average <= 100.10);
 });

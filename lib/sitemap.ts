@@ -55,14 +55,11 @@ export function landingOf(href: string | null | undefined): Landing | null {
 /** a perp market, opened in the terminal */
 export const marketHref = (symbol: string) => TERMINAL + "?market=" + encodeURIComponent(symbol);
 
-export type MenuKey = "perps" | "spot" | "stocks" | "earn" | "predict" | "portfolio";
+export type MenuKey = "perps" | "predict" | "portfolio";
 export interface MenuItem { key: MenuKey; label: string; href: string; pages: readonly string[] }
 
 export const MENU: readonly MenuItem[] = [
   { key: "perps", label: "Perps", href: TERMINAL, pages: ["trade", "markets", "positions", "liquidations"] },
-  { key: "spot", label: "Spot", href: placeHref("spot"), pages: ["tokens", "token"] },
-  { key: "stocks", label: "Stocks", href: placeHref("stocks"), pages: ["stocks"] },
-  { key: "earn", label: "Earn", href: placeHref("earn"), pages: ["earn"] },
   { key: "predict", label: "Predict", href: placeHref("predict"), pages: ["predict"] },
   { key: "portfolio", label: "Portfolio", href: placeHref("portfolio"), pages: ["portfolio", "account"] },
 ];

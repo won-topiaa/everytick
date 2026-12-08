@@ -110,8 +110,91 @@ function tickIndex(price: number, step: number, side: "bid" | "ask"): number {
   return side === "bid" ? Math.floor(n + 1e-8) : Math.ceil(n - 1e-8);
 }
 
+export function stepDecimals(step: number): number {
+  if (!(step > 0) || !Number.isFinite(step)) return 0;
+  return decimals(step);
+}
+
 function decimals(step: number): number {
   const [mantissa, exponent] = step.toExponential().split("e");
   return Math.min(10, Math.max(0, (mantissa.split(".")[1]?.length || 0) - Number(exponent)));
 }
 
+
+
+export interface PoolCurve {
+  longAvailableUsd: number;
+  shortAvailableUsd: number;
+  impactScaleBps: number;
+  minOffsetBps: number;
+}
+
+/** [price, totalSize, totalCum, clobSize, poolSize, clobCum] */
+export type UnifiedRow = [number, number, number, number, number, number];
+
+/**
+ * Overlay routed pool liquidity curves (Jupiter Perps, GMX-Solana, 1-TX Spot Prop-AMM/Lending)
+ * directly onto live CLOB price buckets at 0ms latency.
+ *
+ * Uses cumulative curve deltas between displayed price levels so total executable USD through
+ * any price P is conserved regardless of the selected tick grouping step, while keeping the
+ * tightest top-of-book spread (<= minOffsetBps) purely CLOB.
+ */
+export function overlayPoolLiquidity(
+  clobRows: [number, number, number][],
+  side: "bid" | "ask",
+  mid: number | null | undefined,
+  curves: PoolCurve[] | null | undefined,
+): UnifiedRow[] {
+  if (!clobRows.length) return [];
+  if (!curves?.length || !(mid != null && mid > 0)) {
+    return clobRows.map(([p, s, c]) => [p, s, c, s, 0, c]);
+  }
+  const active = curves.filter((c) => (side === "ask" ? c.longAvailableUsd : c.shortAvailableUsd) > 0);
+  if (!active.length) {
+    return clobRows.map(([p, s, c]) => [p, s, c, s, 0, c]);
+  }
+  const prevCurveUsd = new Array<number>(active.length).fill(0);
+  let totalCum = 0;
+  let clobCum = 0;
+  const out: UnifiedRow[] = [];
+  for (const [price, clobSize] of clobRows) {
+    const distBps = Math.max(0, ((side === "ask" ? price - mid : mid - price) / mid) * 10_000);
+    let poolUsdDelta = 0;
+    for (let i = 0; i < active.length; i++) {
+      const c = active[i];
+      const cap = side === "ask" ? c.longAvailableUsd : c.shortAvailableUsd;
+      const effBps = Math.max(0, distBps - c.minOffsetBps);
+      const scale = Math.max(10, c.impactScaleBps);
+      const cumUsd = effBps > 0 ? cap * Math.min(1, Math.sqrt(effBps / scale)) : 0;
+      const delta = Math.max(0, cumUsd - prevCurveUsd[i]);
+      if (cumUsd > prevCurveUsd[i]) prevCurveUsd[i] = cumUsd;
+      poolUsdDelta += delta;
+    }
+    const poolSize = price > 0 ? poolUsdDelta / price : 0;
+    const totalSize = clobSize + poolSize;
+    totalCum += totalSize;
+    clobCum += clobSize;
+    out.push([price, totalSize, totalCum, clobSize, poolSize, clobCum]);
+  }
+  return out;
+}
+
+/** Sweep summary across displayed unified rows through `through` price (preserves CLOB vs Pool mix). */
+export function unifiedDepthThrough(rows: UnifiedRow[], side: "bid" | "ask", through: number) {
+  let quantity = 0, notional = 0, clobQuantity = 0, poolQuantity = 0;
+  for (const [price, totalSize, , clobSize, poolSize] of rows) {
+    if (side === "bid" ? price < through - 1e-12 : price > through + 1e-12) continue;
+    quantity += totalSize;
+    notional += price * totalSize;
+    clobQuantity += clobSize;
+    poolQuantity += poolSize;
+  }
+  return {
+    quantity,
+    notional,
+    average: quantity > 0 ? notional / quantity : null,
+    clobQuantity,
+    poolQuantity,
+  };
+}

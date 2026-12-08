@@ -13,7 +13,7 @@ function open(): DatabaseSync {
   if (db) return db;
   const path = process.env.AGENT_DB || join(dirname(process.env.POINTS_DB || "/opt/everytick-terminal/data/points.sqlite"), "agent.sqlite");
   db = new DatabaseSync(path);
-  db.exec(`PRAGMA journal_mode=WAL;
+  db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=400;
     CREATE TABLE IF NOT EXISTS notes (wallet TEXT PRIMARY KEY, iv BLOB NOT NULL, tag BLOB NOT NULL, data BLOB NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS spent (wallet TEXT PRIMARY KEY, day TEXT NOT NULL, turns INTEGER NOT NULL, tokens INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS watch (wallet TEXT PRIMARY KEY, since INTEGER NOT NULL, snap TEXT);

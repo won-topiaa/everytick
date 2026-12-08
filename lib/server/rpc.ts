@@ -3,7 +3,8 @@
 import "server-only";
 import { Buffer } from "buffer";
 import https from "node:https";
-import { Horizons, Pacer, isOurs, historyIsApart, historyLanes, isArchive, listAcross, sourceAddresses, txAcross, type Ask, type Asked } from "@/lib/rpclanes";
+import { boundLocalIpv4Set } from "./egress";
+import { Horizons, Pacer, isOurs, historyIsApart, historyLanes, isArchive, listAcross, pickRpcPrimary, sourceAddresses, txAcross, type Ask, type Asked } from "@/lib/rpclanes";
 /** the `maxSupportedTransactionVersion` to send with every getTransaction: see features/spot/model/tapeparse.ts for why not 0 */
 export { ANY_TX_VERSION } from "@/features/spot/model/tapeparse";
 
@@ -53,6 +54,7 @@ const g = globalThis as unknown as { __etRpcProbe?: NodeJS.Timeout };
 export function startRpcProbe() {
   if (g.__etRpcProbe) return;
   g.__etRpcProbe = setInterval(() => { for (const u of rpcUrls()) void probe(u); }, 2000);
+  g.__etRpcProbe.unref?.();
   for (const u of rpcUrls()) void probe(u);
 }
 export function rpcHealth() { return rpcUrls().map((u, i) => ({ i, local: /127\.0\.0\.1|localhost/.test(u), ...(health.get(u) || { ok: null, at: 0, behind: null, ms: null }) })); }
@@ -86,7 +88,8 @@ async function post(body: string, timeoutMs: number, method?: string, skip?: Set
   if (method && !urls.some((u) => u === PUBLIC_RPC || u === "https://api.mainnet-beta.solana.com") && !skip?.has(PUBLIC_RPC) && urls.length < all.length) urls.push(PUBLIC_RPC);
   if (!urls.length) throw new Error("rpc unavailable: no endpoint serves " + method);
   let last: unknown = null;
-  // stick with the last endpoint that answered while it stays healthy
+  // reclaim primary local ~1ms RPC once probed healthy; otherwise stick with the last healthy endpoint
+  preferred = pickRpcPrimary(configured, preferred, (u) => health.get(u)?.ok);
   const start = Math.max(0, urls.indexOf(all[Math.min(preferred, all.length - 1)]));
   const order = health.get(urls[start])?.ok === false ? urls : [urls[start], ...urls.filter((_, i) => i !== start)];
   for (const url of order) {
@@ -141,8 +144,11 @@ const PUBLIC_GAP_MS = 300;
  * own allowance at the endpoint), or the machine's default address when none is set.
  */
 function archivePacer(): Pacer {
-  const key = process.env.RPC_SOURCE_IPS || "";
-  if (!hist.pacer || hist.pacerKey !== key) { hist.pacer = new Pacer(sourceAddresses(key), PUBLIC_GAP_MS); hist.pacerKey = key; }
+  const local = boundLocalIpv4Set();
+  const valid = sourceAddresses(process.env.RPC_SOURCE_IPS || "").filter((ip) => ip === "" || local.has(ip));
+  const addrs = valid.length ? valid : [""];
+  const key = addrs.join(",");
+  if (!hist.pacer || hist.pacerKey !== key) { hist.pacer = new Pacer(addrs, PUBLIC_GAP_MS); hist.pacerKey = key; }
   return hist.pacer;
 }
 /** A POST from one of this machine's addresses ("" = the default one). */
@@ -259,5 +265,11 @@ export async function getMultiple(keys: string[], commitment = "confirmed"): Pro
 }
 export async function getProgramAccounts(program: string, filters: unknown[], dataSlice?: { offset: number; length: number }) {
   const r = await rpc<any[]>("getProgramAccounts", [program, { encoding: "base64", commitment: "confirmed", filters, ...(dataSlice ? { dataSlice } : {}) }], 30_000);
-  return r.map((x) => ({ pubkey: x.pubkey as string, data: Buffer.from(x.account.data[0], "base64") }));
+  const out = new Array<{ pubkey: string; data: Buffer }>(r.length);
+  for (let i = 0; i < r.length; i++) {
+    if ((i & 2047) === 2047) await new Promise<void>((resolve) => setImmediate(resolve));
+    const x = r[i];
+    out[i] = { pubkey: x.pubkey as string, data: Buffer.from(x.account.data[0], "base64") };
+  }
+  return out;
 }

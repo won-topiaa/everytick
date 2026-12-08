@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cents, chance, errorText, estimate, refuseOrder, regionBlocked, shapeEvent, shapePosition, usd } from "./predict.ts";
+import { cents, chance, countdown, errorText, estimate, multiplier, refuseOrder, regionBlocked, roiPct, shapeEvent, shapePosition, spreadCents, usd } from "./predict.ts";
 
 // trimmed from GET /events?filter=trending&includeMarkets=true, 17 Nov 2026
 const EVENT = {
@@ -110,4 +110,30 @@ test("a game's side reads its own token's history, and the line ends at the pric
   assert.deepEqual(e.markets.map((m) => (m.history as { token: string }).token), ["7779455473980000", "7941820464320000"]);
   assert.deepEqual(withNow([{ t: 100, p: 0.305 }], 0.675, 200), [{ t: 100, p: 0.305 }, { t: 200, p: 0.675 }]);
   assert.deepEqual(withNow([{ t: 100, p: 0.305 }], 0, 200), [{ t: 100, p: 0.305 }]);
+});
+
+test("odds multiplier, ROI, spread and countdown format clearly for traders", () => {
+  assert.equal(multiplier(0.4), "2.50×");
+  assert.equal(multiplier(0.05), "20.0×");
+  assert.equal(multiplier(0.005), "200×");
+  assert.equal(multiplier(0), "—");
+  assert.equal(roiPct(0.4), "+150%");
+  assert.equal(roiPct(0.8), "+25%");
+  assert.equal(spreadCents(0.62, 0.60), "2¢");
+  assert.equal(spreadCents(0.605, 0.60), "0.5¢");
+  assert.equal(countdown(1_000_000 + 90 * 60_000, 1_000_000), "1h 30m");
+  assert.equal(countdown(1_000_000 + 5 * 86_400_000, 1_000_000), "5d 0h");
+  assert.equal(countdown(900_000, 1_000_000), "Ended");
+});
+
+test("multi-outcome events cap nested markets to top 24 by probability", () => {
+  const many = Array.from({ length: 40 }, (_, i) => ({
+    marketId: "POLY-M" + i,
+    title: "Candidate " + i,
+    status: "open",
+    pricing: { buyYesPriceUsd: (i + 1) * 10_000, sellYesPriceUsd: i * 10_000, buyNoPriceUsd: 900_000, sellNoPriceUsd: 890_000, volume: 10 },
+  }));
+  const shaped = shapeEvent({ ...EVENT, markets: many })!;
+  assert.equal(shaped.markets.length, 24);
+  assert.equal(shaped.markets[0].id, "POLY-M39");
 });

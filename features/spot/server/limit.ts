@@ -5,7 +5,7 @@
  * passed on with each call and kept nowhere here, and nothing here can move funds: every deposit and withdrawal
  * is a transaction the wallet signs.
  */
-import { JUP_HOST, jupHeaders, jupSaw429, jupTake } from "@/features/spot/server/jupbudget";
+import { JUP_HOST, jupTradeFetch } from "@/features/spot/server/jupbudget";
 import { orderFrom, sessionFrom, type CraftRequest, type CreateRequest, type JupSession, type LimitOrder } from "@/features/spot/model/limit";
 
 const BASE = JUP_HOST + "/trigger/v2";
@@ -14,12 +14,15 @@ export class LimitError extends Error { constructor(message: string, public stat
 
 /** `silence`: what to say when Jupiter does not answer in time. For most calls nothing has happened then; for the two that send a signed transaction it may have. */
 async function jup<T>(method: "GET" | "POST", path: string, body: unknown, token: string | null, timeoutMs = 12_000, silence = "Jupiter did not answer. Nothing was changed; try again."): Promise<T> {
-  if (!jupTake("trade")) throw new LimitError("Jupiter is busy. Try again in a few seconds.", 429);
   let res: Response;
   try {
-    res = await fetch(BASE + path, { method, headers: { "content-type": "application/json", ...jupHeaders(BASE), ...(token ? { authorization: "Bearer " + token } : {}) }, body: body == null ? undefined : JSON.stringify(body), cache: "no-store", signal: AbortSignal.timeout(timeoutMs) });
+    res = await jupTradeFetch(
+      BASE + path,
+      { method, headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) }, body: body == null ? undefined : JSON.stringify(body) },
+      timeoutMs,
+    );
   } catch { throw new LimitError(silence, 504); }
-  if (res.status === 429) { jupSaw429(); throw new LimitError("Jupiter is busy. Try again in a few seconds.", 429); }
+  if (res.status === 429) throw new LimitError("Jupiter is busy. Try again in a few seconds.", 429);
   const j = (await res.json().catch(() => null)) as (T & { error?: unknown; details?: unknown }) | null;
   if (res.status === 401) throw new LimitError("Sign in with your wallet again.", 401);
   if (!res.ok || !j) throw new LimitError(typeof j?.error === "string" ? j.error.slice(0, 240) : "Jupiter refused the request (" + res.status + ").", res.status === 404 ? 404 : 400);

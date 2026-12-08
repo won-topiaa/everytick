@@ -19,6 +19,8 @@ export function tgdb(): DatabaseSync {
   const d = new DatabaseSync(path);
   d.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
+    PRAGMA temp_store = MEMORY;
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS links (chat INTEGER PRIMARY KEY, wallet TEXT NOT NULL, username TEXT, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS link_tokens (token TEXT PRIMARY KEY, chat INTEGER NOT NULL, username TEXT, expires INTEGER NOT NULL);

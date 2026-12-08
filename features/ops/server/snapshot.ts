@@ -11,9 +11,10 @@ import tls from "node:tls";
 import type { Snapshot } from "@/features/ops/model/checks";
 import { merge, readLine, TOUCHES, type Change, type ChangeKind } from "@/features/ops/model/changes";
 import { alphaMailState } from "@/features/points/server/alpha";
+import { opsKeyHeader } from "@/lib/server/internal";
 
-const get = async <T>(url: string, ms: number): Promise<T | null> => {
-  try { const r = await fetch(url, { signal: AbortSignal.timeout(ms), cache: "no-store" }); return (await r.json()) as T; } catch { return null; }
+const get = async <T>(url: string, ms: number, headers?: Record<string, string>): Promise<T | null> => {
+  try { const r = await fetch(url, { signal: AbortSignal.timeout(ms), cache: "no-store", headers }); return (await r.json()) as T; } catch { return null; }
 };
 
 function memAvailGb(): number | null {
@@ -108,7 +109,7 @@ export async function snapshot(): Promise<Snapshot & { changes: Change[]; canRol
   const [opt, rel, wh, news] = await Promise.all([
     get<{ asof?: number; stale?: boolean }>(`http://127.0.0.1:${port}/api/options?symbol=BTC`, 8000),
     get<{ updated?: number; indicators?: { tier: number; next: number | null }[] }>(`http://127.0.0.1:${wport}/api/worker/releases`, 8000),
-    get<{ updated?: number; tracked?: number }>(`http://127.0.0.1:${port}/api/whales`, 5000),
+    get<{ updated?: number; tracked?: number }>(`http://127.0.0.1:${wport}/api/whales`, 5000),
     get<{ items?: { time?: number }[] }>(`http://127.0.0.1:${port}/api/live/news?symbol=BTC`, 5000),
   ]);
   const info: Snapshot["info"] = {
@@ -124,7 +125,7 @@ export async function snapshot(): Promise<Snapshot & { changes: Change[]; canRol
   const peerUrl = (process.env.PEER_URL ?? (primary ? site + "/__b" : "")).replace(/\/$/, "");
   const [maker, peer] = await Promise.all([
     primary || fs.existsSync("/etc/systemd/system/everytick-maker.service") ? get<{ ok?: boolean; live?: boolean }>("http://127.0.0.1:8793/health", 2000).then((m) => (m ? { ok: !!m.ok, live: !!m.live } : null)) : Promise.resolve(undefined),
-    peerUrl ? get<{ ok?: boolean; markets?: number; checks?: Record<string, { ok: boolean; note?: string }> }>(`${peerUrl}/api/health?ops=${Date.now()}`, 8000).then((p) => (p ? { ok: !!p.ok, markets: p.markets, relay: p.checks?.relay?.ok, note: Object.entries(p.checks || {}).filter(([, v]) => !v.ok).map(([k, v]) => k + (v.note ? " (" + v.note + ")" : "")).join(", ") || undefined } : null)) : Promise.resolve(undefined),
+    peerUrl ? get<{ ok?: boolean; markets?: number; checks?: Record<string, { ok: boolean; note?: string }> }>(`${peerUrl}/api/health?ops=${Date.now()}`, 8000, opsKeyHeader()).then((p) => (p ? { ok: !!p.ok, markets: p.markets, relay: p.checks?.relay?.ok, note: Object.entries(p.checks || {}).filter(([, v]) => !v.ok).map(([k, v]) => k + (v.note ? " (" + v.note + ")" : "")).join(", ") || undefined } : null)) : Promise.resolve(undefined),
   ]);
   const tlsLeft = await tlsDays();
   let alpha: Snapshot["alpha"] = null;

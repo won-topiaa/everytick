@@ -10,7 +10,7 @@
 # Releases: each run builds into /opt/everytick/releases/<utc time>, load-tests that build on spare ports
 # (scripts/loadtest.mjs: 100k tokens, hundreds of users) and only then points /opt/everytick/current at it and
 # restarts worker → web. If the new web process is not healthy within 90 s the previous release is restored.
-# The last three releases are kept. Data and env files are never touched.
+# Releases are retained for explicit, separately reviewed cleanup. Data and env files are never touched.
 #
 # Second origin (standby): the primary packs the release it just verified (SHIP=<presigned PUT url>) and the
 # standby installs that exact build (RELEASE=<s3:// or https url> STANDBY=1): no build and no load test on the
@@ -24,7 +24,8 @@ DOMAIN="${DOMAIN:-everytick.xyz}"
 TLS="${TLS:-1}"
 BASE=/opt/everytick
 APP=$BASE/current                      # symlink to the live release
-REL=$BASE/releases/$(date -u +%Y%m%d%H%M%S)
+ID=$(date -u +%Y%m%d%H%M%S)
+[[ "$ID" =~ ^[0-9]{14}$ ]] || { echo "Invalid generated release ID" >&2; exit 1; }
 DATA=$BASE/data
 GATE="${GATE:-1}"                      # load-test the build before it goes live (GATE=0 to skip in an emergency)
 STANDBY="${STANDBY:-0}"                # 1 = second origin: no maker, never the place points are written first
@@ -32,6 +33,23 @@ ENVDIR=/etc/everytick
 NODE_MAJOR=22
 
 log() { printf '\n== %s\n' "$*"; }
+
+# New installers cooperate on this host; legacy installers do not use this lock.
+[ ! -L "$BASE" ] || { echo "Deployment root is a symlink" >&2; exit 1; }
+mkdir -p "$BASE/releases"
+[ ! -L "$BASE/releases" ] && [ ! -L "$BASE/.install.lock" ] || { echo "Unsafe release directory or lock" >&2; exit 1; }
+command -v flock >/dev/null || { echo "flock is required" >&2; exit 1; }
+exec 9>"$BASE/.install.lock"
+flock -n 9 || { echo "Another install holds the deployment lock" >&2; exit 1; }
+
+check_space() {
+  local available
+  available=$(df -Pk "$1" | awk 'NR==2 {print $4}')
+  [[ "$available" =~ ^[0-9]+$ ]] && [ "$available" -ge 5242880 ] || {
+    echo "Insufficient or unreadable free space at $1: at least 5 GiB is required" >&2; return 1;
+  }
+}
+check_space "$BASE/releases"
 
 # Debian/Ubuntu (apt, sites-enabled) or Amazon Linux / RHEL (dnf, conf.d)
 if command -v dnf >/dev/null; then PKG="dnf install -y"; NGINX_SITE=/etc/nginx/conf.d/everytick-xyz.conf; NODESETUP=rpm
@@ -53,7 +71,13 @@ fi
 mkdir -p "$DATA" "$ENVDIR" "$BASE/static/_next/static" "$BASE/bin" "$BASE/releases"
 PREV=$(readlink -f "$APP" 2>/dev/null || true)
 [ -d "${PREV:-/nonexistent}" ] || PREV=$( [ -d "$BASE/web/.next" ] && echo "$BASE/web" || true )
-tmp=$(mktemp -d)
+case "$PREV" in
+  "$BASE"/releases/.pending.*) echo "Current release is an unfinished staging deployment; inspect before retrying" >&2; exit 1 ;;
+esac
+# On the release filesystem, outside releases/: /tmp can be a small tmpfs (as on the Tokyo standby).
+tmp=$(mktemp -d "$BASE/.install-tmp.XXXXXXXX")
+echo "Temporary install files will be retained at $tmp for explicit cleanup" >&2
+check_space "$tmp"
 
 if [ -n "$RELEASE" ]; then
 log "prebuilt release"
@@ -62,37 +86,73 @@ case "$RELEASE" in
   http*) curl -fsS -m 900 -o "$tmp/release.tgz" "$RELEASE" ;;
   *) cp "$RELEASE" "$tmp/release.tgz" ;;
 esac
-INC="$BASE/releases/.incoming"; rm -rf "$INC"; mkdir -p "$INC"
-tar xzf "$tmp/release.tgz" -C "$INC"; rm -rf "$tmp"
-ID=$(cat "$INC/.release-id"); case "$ID" in ''|*[!0-9]*) echo "release has no id"; exit 1 ;; esac
-REL="$BASE/releases/$ID"
-if [ "$PREV" = "$REL" ]; then echo "release $ID is already live"; rm -rf "$INC"; exit 0; fi
-rm -rf "$REL"; mv "$INC" "$REL"; cd "$REL"
+# The wrapper passes the hash and id the primary shipped, so the standby installs exactly that artifact.
+if [ -n "${EXPECT_SHA256:-}" ]; then
+  [[ "$EXPECT_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid expected release hash" >&2; exit 1; }
+  actual_sha=$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$tmp/release.tgz")
+  [ "$actual_sha" = "$EXPECT_SHA256" ] || { echo "ARTIFACT MISMATCH: sha256 $actual_sha, expected $EXPECT_SHA256"; exit 1; }
+  echo "artifact sha256 verified $actual_sha"
+fi
+REL=$(mktemp -d "$BASE/releases/.pending.XXXXXXXX")
+echo "Prebuilt staging will be retained at $REL for explicit cleanup" >&2
+tar xzf "$tmp/release.tgz" -C "$REL"
+rm -f -- "$tmp/release.tgz"
+ID=$(cat "$REL/.release-id"); [[ "$ID" =~ ^[0-9]{14}$ ]] || { echo "release has an invalid id"; exit 1; }
+if [ -n "${EXPECT_RELEASE_ID:-}" ] && [ "$ID" != "$EXPECT_RELEASE_ID" ]; then
+  echo "ARTIFACT MISMATCH: release id $ID, expected $EXPECT_RELEASE_ID; staging retained at $REL"; exit 1
+fi
+FINAL="$BASE/releases/$ID"
+if [ "$PREV" = "$FINAL" ]; then echo "release $ID is already live; staging retained at $REL"; exit 0; fi
+[ ! -e "$FINAL" ] && [ ! -L "$FINAL" ] || { echo "release $ID already exists; staging retained at $REL"; exit 1; }
+chmod 755 "$REL"
+cd "$REL"
 [ -f .next/standalone/server.js ] || { echo "release has no build"; exit 1; }
 # runtime packages for the order relay (the web server carries its own inside the build)
-if [ -n "$PREV" ] && [ -d "$PREV/node_modules" ] && cmp -s package-lock.json "$PREV/package-lock.json"; then cp -al "$PREV/node_modules" node_modules
+REAL_PREV_NM=$([ -n "$PREV" ] && readlink -f "$PREV/node_modules" 2>/dev/null || true)
+if [ -n "$REAL_PREV_NM" ] && [ -d "$REAL_PREV_NM" ] && cmp -s package-lock.json "$PREV/package-lock.json"; then cp -al "$REAL_PREV_NM" node_modules
 else npm ci --omit=dev --no-audit --no-fund --legacy-peer-deps; fi
 GATE=0
 else
 
+FINAL="$BASE/releases/$ID"
+[ ! -e "$FINAL" ] && [ ! -L "$FINAL" ] || { echo "Release path already exists: $FINAL"; exit 1; }
+REL=$(mktemp -d "$BASE/releases/.pending.XXXXXXXX")
+chmod 755 "$REL"
 log "source → $REL"
-mkdir -p "$REL"
 case "$SRC" in
   s3://*) aws s3 cp "$SRC" "$tmp/src.tgz" ;;
   *) cp "$SRC" "$tmp/src.tgz" ;;
 esac
 tar xzf "$tmp/src.tgz" -C "$REL"
-rm -rf "$tmp"
+rm -f -- "$tmp/src.tgz"
+chmod 755 "$REL"
 cd "$REL"
-basename "$REL" > .release-id
+echo "$ID" > .release-id
 [ -n "${GIT_COMMIT:-}" ] && echo "$GIT_COMMIT" > .git-commit || true
 
 log "build"
 # same lockfile as the live release: reuse its node_modules (hard links, instant) instead of a fresh install
-if [ -n "$PREV" ] && [ -d "$PREV/node_modules" ] && cmp -s package-lock.json "$PREV/package-lock.json"; then cp -al "$PREV/node_modules" node_modules
+REAL_PREV_NM=$([ -n "$PREV" ] && readlink -f "$PREV/node_modules" 2>/dev/null || true)
+if [ -n "$REAL_PREV_NM" ] && [ -d "$REAL_PREV_NM" ] && cmp -s package-lock.json "$PREV/package-lock.json"; then cp -al "$REAL_PREV_NM" node_modules
 else npm ci --no-audit --no-fund --legacy-peer-deps; fi
 # NEXT_PUBLIC_* settings (Privy app id…) are baked into the client bundle at build time
-if [ -s "$ENVDIR/terminal.env" ]; then set -a; eval "$(grep -E '^NEXT_PUBLIC_[A-Z0-9_]+=' "$ENVDIR/terminal.env")"; set +a; fi
+if [ -s "$ENVDIR/terminal.env" ]; then
+  public_line=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    public_line=$((public_line + 1))
+    case "$line" in NEXT_PUBLIC_*=*)
+      key="${line%%=*}"; value="${line#*=}"
+      if [[ ! "$key" =~ ^NEXT_PUBLIC_[A-Z0-9_]+$ ]]; then
+        echo "Invalid NEXT_PUBLIC setting on line $public_line" >&2; exit 1
+      fi
+      case "$value" in \"*\"|\'*\') value="${value:1:${#value}-2}" ;; esac
+      if [[ "$value" == *\"* || "$value" == *\'* || "$value" == *\\* || "$value" == *$'\r'* || "$value" == *" #"* ]]; then
+        echo "Unsupported NEXT_PUBLIC quoting, escape or comment on line $public_line" >&2; exit 1
+      fi
+      export "$key=$value"
+    ;; esac
+  done < "$ENVDIR/terminal.env"
+fi
 if [ "${SKIP_TESTS:-0}" != "1" ]; then
   log "unit tests"
   npm test
@@ -108,10 +168,17 @@ if [ "$GATE" = "1" ]; then
   GENV=$(grep -E '^(SOLANA_RPC|GEYSER_URL|DATA_API_URL|DATA_WS_URL)=' "$ENVDIR/terminal.env" 2>/dev/null | xargs || true)
   if ! env $GENV node scripts/loadtest.mjs --tokens "$TOKENS" --users "$USERS" --streams "$STREAMS" --seconds 40; then
     echo "GATE FAILED: this build is not going live. The running release is untouched."
-    cd /; rm -rf "$REL"
+    echo "Failed release retained at $REL for explicit cleanup."
     exit 1
   fi
 fi
+
+log "atomic promotion compatibility"
+probe=$(mktemp -d "$BASE/releases/.promotion-check.XXXXXXXX")
+echo "Promotion check retained at $probe for explicit cleanup" >&2
+mkdir "$probe/.pending.check"
+ln -s 00000000000000 "$probe/00000000000000"
+python3 "$REL/deploy/promote-release.py" "$probe/.pending.check" "$probe/00000000000000"
 
 log "env files"
 # shared secret between the web app and the maker service
@@ -200,13 +267,60 @@ systemctl daemon-reload
 
 log "static assets (kept across releases)"
 cp -r .next/static/. "$BASE/static/_next/static/"
-find "$BASE/static/_next/static" -type f -mtime +14 -delete 2>/dev/null || true
 chmod 755 "$BASE" "$BASE/static"; chmod -R a+rX "$BASE/static"
 
+check_space "$BASE/releases"
+check_space "$tmp"
 log "switch → $REL"
 ping_ok() { curl -fsS -m 2 "http://127.0.0.1:$1/api/ping" 2>/dev/null | grep -q '"ok":true'; }
 web_ready() { curl -fsS -m 2 "http://127.0.0.1:3110/api/ping" 2>/dev/null | grep -Eq '"markets":[1-9]'; }
 activate() { ln -sfn "$1" "$BASE/current.new" && mv -T "$BASE/current.new" "$APP"; }
+# From here until the release is verified, promoted and recorded, any failure, error exit or INT/TERM/HUP puts
+# the previous release back, but only while current still points at this install's release. SIGKILL cannot be
+# trapped: then current may be left on hidden staging, the next install refuses, and an operator runs
+# everytick-rollback <previous id>.
+recover() {
+  local rc=$? cur failed=0 i ready
+  trap - EXIT; trap '' INT TERM HUP
+  set +e
+  [ "${armed:-0}" = 1 ] || exit "$rc"
+  [ "$rc" != 0 ] || rc=1
+  echo "RECOVERY: install failed with status $rc during the switch"
+  cur=$(readlink -f "$APP" 2>/dev/null)
+  if [ -n "$PREV" ] && [ "$cur" = "$PREV" ]; then
+    echo "RECOVERY: current still points to the previous release $(basename "$PREV")"
+  elif [ -n "$cur" ] && { [ "$cur" = "$STAGE" ] || [ "$cur" = "$FINAL" ]; }; then
+    if [ -n "$PREV" ] && [ -d "$PREV/.next" ]; then
+      echo "rolling back to $PREV"
+      systemctl stop everytick-watch 2>/dev/null              # no watchdog rollback racing this one
+      activate "$PREV" && [ "$(readlink -f "$APP")" = "$PREV" ] || { failed=1; echo "RECOVERY: could not point current back to $PREV"; }
+      systemctl restart everytick-worker || failed=1
+      ready=0; for i in $(seq 1 60); do ping_ok 3111 && { ready=1; break; }; sleep 1; done
+      [ "$ready" = 1 ] || { failed=1; echo "RECOVERY: previous worker did not answer within 60 s"; }
+      systemctl restart everytick || failed=1
+      ready=0; for i in $(seq 1 90); do web_ready && { ready=1; break; }; sleep 1; done
+      [ "$ready" = 1 ] || { failed=1; echo "RECOVERY: previous web did not become ready within 90 s"; }
+      if [ "$maker_touched" = 1 ] && [ "$STANDBY" != "1" ]; then systemctl restart everytick-maker || failed=1; fi
+      if [ "$site_backup" = 1 ] && [ -s "$NGINX_SITE.prev" ]; then
+        { cp "$NGINX_SITE.prev" "$NGINX_SITE" && nginx -t && systemctl reload nginx; } || { failed=1; echo "RECOVERY: previous nginx site could not be restored"; }
+      fi
+      "$BASE/bin/et-change" repair "release $ID failed after the switch (status $rc); back to $(basename "$PREV")" || true
+    else
+      failed=1; echo "RECOVERY: previous release is unavailable; current left on $cur"
+    fi
+  else
+    failed=1; echo "RECOVERY SKIPPED: current is ${cur:-unreadable}, not this install's release; left unchanged"
+  fi
+  if [ "$watch_was_active" = 1 ]; then systemctl start everytick-watch || failed=1
+  else systemctl stop everytick-watch 2>/dev/null; fi
+  if [ "$failed" = 0 ]; then echo "RECOVERY OK: current=$(basename "$(readlink -f "$APP")"); watchdog restored"
+  else echo "RECOVERY FAILED: inspect before retrying; current=$(readlink -f "$APP" 2>/dev/null || echo unreadable)"; fi
+  exit "$rc"
+}
+STAGE="$REL"; maker_touched=0; site_backup=0; watch_was_active=0
+systemctl is-active -q everytick-watch 2>/dev/null && watch_was_active=1
+trap recover EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
+armed=1
 activate "$REL"
 # the daemon runs the live release's own program: started once the new release is the live one
 systemctl stop everytick-watch 2>/dev/null || true          # no watchdog restarts in the middle of a deploy
@@ -219,38 +333,31 @@ if [ "$ok" != 1 ] && [ "$NONROOT" = "1" ]; then
   echo "not healthy as user everytick: trying the same release as root before rolling back"
   nonroot_off; systemctl restart everytick-worker; for i in $(seq 1 60); do ping_ok 3111 && break; sleep 1; done
   systemctl restart everytick; for i in $(seq 1 90); do web_ready && { ok=1; break; }; sleep 1; done
-  [ "$ok" = 1 ] && "$BASE/bin/et-change" repair "release $(basename "$REL") ran as root: it did not come up as user everytick" || true
+  [ "$ok" = 1 ] && "$BASE/bin/et-change" repair "release $ID ran as root: it did not come up as user everytick" || true
 fi
 if [ "$ok" != 1 ]; then
   echo "NEW RELEASE NOT HEALTHY after 90 s"
-  if [ -n "$PREV" ] && [ -d "$PREV/.next" ]; then
-    echo "rolling back to $PREV"
-    activate "$PREV"; systemctl restart everytick-worker everytick
-    "$BASE/bin/et-change" repair "release $(basename "$REL") failed to start; back to $(basename "$PREV")" || true
-  fi
-  systemctl start everytick-watch || true
   exit 1
 fi
+maker_touched=1
 if [ "$STANDBY" = "1" ]; then systemctl disable --now everytick-maker 2>/dev/null || true
 else systemctl enable everytick-maker >/dev/null 2>&1; systemctl restart everytick-maker; fi
-systemctl start everytick-watch
-"$BASE/bin/et-change" release "release $(basename "$REL") went live (was $(basename "${PREV:-none}"))" "$BASE/bin/everytick-rollback $(basename "${PREV:-none}")" || true
-# keep the three newest releases
-ls -1dt "$BASE"/releases/* 2>/dev/null | tail -n +4 | xargs -r rm -rf
 
 log "nginx for $DOMAIN"
 command -v nginx >/dev/null || $PKG nginx >/dev/null
 mkdir -p /var/www/acme
 # The canonical config needs the certificate; without one, keep whatever site file is there (certbot adds TLS below).
 if [ -s "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ] || [ ! -s "$NGINX_SITE" ]; then
-  [ -s "$NGINX_SITE" ] && cp "$NGINX_SITE" "$NGINX_SITE.prev"
+  if [ -s "$NGINX_SITE" ]; then cp "$NGINX_SITE" "$NGINX_SITE.prev"; site_backup=1; fi
   sed "s/everytick.xyz www.everytick.xyz/$DOMAIN www.$DOMAIN/; s#/live/everytick.xyz/#/live/$DOMAIN/#g" deploy/nginx-everytick-xyz.conf > "$NGINX_SITE"
   # the failover drill path answers 503 on the primary and 200 on the standby
   if [ "$STANDBY" = "1" ]; then sed -i 's#return 503 "primary\\n";#return 200 "standby\\n";#' "$NGINX_SITE"; fi
 fi
 [ "$NODESETUP" = deb ] && ln -sf "$NGINX_SITE" /etc/nginx/sites-enabled/everytick-xyz
-if nginx -t 2>/dev/null; then systemctl enable --now nginx && systemctl reload nginx
-else echo "nginx config rejected; restoring the previous site file"; [ -s "$NGINX_SITE.prev" ] && cp "$NGINX_SITE.prev" "$NGINX_SITE" && nginx -t && systemctl reload nginx; fi
+nginx_ok=0
+if nginx -t 2>/dev/null; then systemctl enable --now nginx && systemctl reload nginx && nginx_ok=1
+else echo "nginx config rejected; restoring the previous site file"; [ -s "$NGINX_SITE.prev" ] && cp "$NGINX_SITE.prev" "$NGINX_SITE" && nginx -t && systemctl reload nginx && nginx_ok=1; fi
+[ "$nginx_ok" = 1 ] || { echo "NGINX RELOAD FAILED: release $ID is not kept"; exit 1; }
 
 if [ "$TLS" = "1" ]; then
   log "tls"
@@ -263,14 +370,34 @@ log "assets"
 if [ -s "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ]; then
   if ! DOMAIN="$DOMAIN" APP="$APP" "$BASE/bin/everytick-verify.sh" local; then
     echo "NEW RELEASE SERVES BROKEN ASSETS"
-    if [ -n "$PREV" ] && [ -d "$PREV/.next" ]; then
-      echo "rolling back to $PREV"
-      activate "$PREV"; systemctl restart everytick-worker; sleep 5; systemctl restart everytick
-      "$BASE/bin/et-change" repair "release $(basename "$REL") served broken files; back to $(basename "$PREV")" || true
-    fi
     exit 1
   fi
 fi
+
+log "promote $ID"
+if [ "$(readlink -f "$APP")" != "$REL" ]; then
+  echo "The current release changed during verification; refusing promotion" >&2
+  exit 1
+fi
+if ! python3 -c 'import os, sys; os.symlink(sys.argv[1], sys.argv[2])' "$ID" "$FINAL"; then
+  echo "Release ID already reserved: $FINAL" >&2; exit 1
+fi
+if ! python3 "$REL/deploy/promote-release.py" "$REL" "$FINAL"; then
+  echo "Atomic promotion failed" >&2; exit 1
+fi
+# Running processes may hold paths under the staging name, now a link to the release: the link is retained.
+activate "$FINAL"
+REL="$FINAL"
+if [ "$(readlink -f "$APP")" != "$REL" ]; then
+  echo "The current release changed during promotion" >&2
+  exit 1
+fi
+systemctl start everytick-watch
+"$BASE/bin/et-change" release "release $ID went live (was $(basename "${PREV:-none}"))" "$BASE/bin/everytick-rollback $(basename "${PREV:-none}")" || echo "WARNING: could not record release $ID" >&2
+armed=0; trap - EXIT INT TERM HUP
+echo "RELEASE_ID=$ID"
+echo "Releases retained; deploy/release-cleanup.py reports candidates for review only."
+df -h "$BASE/releases" || echo "WARNING: could not report release disk usage" >&2
 
 log "health"
 curl -fsS http://127.0.0.1:3110/api/health | head -c 400 || true
@@ -282,14 +409,19 @@ systemctl is-active everytick everytick-worker everytick-watch $([ "$STANDBY" = 
 echo "runs as: web $(ps -o user= -p "$(systemctl show -p MainPID --value everytick)" 2>/dev/null), worker $(ps -o user= -p "$(systemctl show -p MainPID --value everytick-worker)" 2>/dev/null); agentd $(systemctl is-active et-agentd 2>/dev/null)"
 if [ -n "$SHIP" ]; then
   log "ship release to the standby store"
-  if tar czf /tmp/et-release.tgz --anchored --exclude=./node_modules --exclude=./.next/cache --exclude=./shots -C "$REL" .; then
-    case "$SHIP" in
-      s3://*) aws s3 cp /tmp/et-release.tgz "$SHIP" --region ap-northeast-1 --only-show-errors && echo "shipped $(du -h /tmp/et-release.tgz | cut -f1)" || echo "SHIP FAILED (the release itself is live)" ;;
-      *) curl -fsS -m 900 -T /tmp/et-release.tgz "$SHIP" -o /dev/null && echo "shipped $(du -h /tmp/et-release.tgz | cut -f1)" || echo "SHIP FAILED (the release itself is live)" ;;
-    esac
-  else
-    echo "SHIP FAILED (the release itself is live)"
+  ship_file="$tmp/et-release.tgz"; shipped=0; ship_sha=
+  if tar czf "$ship_file" --anchored --exclude=./node_modules --exclude=./.next/cache --exclude=./shots -C "$REL" .; then
+    ship_sha=$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$ship_file") || ship_sha=
+    if [[ "$ship_sha" =~ ^[0-9a-f]{64}$ ]]; then
+      case "$SHIP" in
+        s3://*) aws s3 cp "$ship_file" "$SHIP" --region ap-northeast-1 --only-show-errors && shipped=1 ;;
+        *) curl -fsS -m 900 -T "$ship_file" "$SHIP" -o /dev/null && shipped=1 ;;
+      esac
+    fi
   fi
-  rm -f /tmp/et-release.tgz
+  [ "$shipped" = 1 ] && echo "shipped $(du -h "$ship_file" | cut -f1)" && echo "RELEASE_SHA256=$ship_sha"
+  rm -f "$ship_file"
+  # The release is verified and live here, but the standby must not install anything from this run.
+  [ "$shipped" = 1 ] || { echo "SHIP FAILED (release $ID is live here; the standby was not updated)"; exit 1; }
 fi
-echo "done: https://$DOMAIN  release $(basename "$REL")"
+echo "done: https://$DOMAIN  release $ID"

@@ -1,15 +1,9 @@
 import { live, matchSymbol } from "@/features/perps/server/live";
 import { INTERVALS } from "@/features/perps/server/livemarket";
-import type { Bar } from "@/features/charts/server/bars";
+import { basketBySymbol, composeBasketCandles } from "@/features/perps/model/baskets";
+import { encodeCandles as columns } from "@/features/charts/model/columns";
 import { cachedJson } from "@/lib/server/memo";
 export const dynamic = "force-dynamic";
-
-/** Columnar: one array per field, about a third of the row form before gzip. `?rows=1` keeps the old shape. */
-function columns(bars: Bar[]) {
-  const t: number[] = [], o: number[] = [], h: number[] = [], l: number[] = [], c: number[] = [], v: number[] = [], n: number[] = [];
-  for (const b of bars) { t.push(b.time); o.push(b.open); h.push(b.high); l.push(b.low); c.push(b.close); v.push(+b.volume.toFixed(2)); n.push(b.count); }
-  return { t, o, h, l, c, v, n };
-}
 
 export async function GET(req: Request) {
   const u = new URL(req.url);
@@ -22,6 +16,24 @@ export async function GET(req: Request) {
   if (!INTERVALS.some(i => i.sec === sec) || (u.searchParams.has("before") &&
       (!Number.isSafeInteger(before) || before <= 0 || before > Math.ceil(Date.now() / 1000)))) {
     return Response.json({ error: "Invalid chart interval or history cursor" }, { status: 400 });
+  }
+  const bDef = basketBySymbol(symbol);
+  if (bDef) {
+    if (before > 0) {
+      return Response.json({ symbol, interval: sec, cols: columns([]), more: false, nextBefore: null });
+    }
+    try {
+      const opening = !rows && sec >= 60 && sec < 86400 && u.searchParams.get("view") === "opening";
+      return await cachedJson("basket-candles:" + symbol + ":" + sec + ":" + rows + ":" + opening, 1500, async () => {
+        const legSeries = await Promise.all(bDef.legs.map(async (leg) => [leg.symbol, await hub.candles(leg.symbol, sec).catch(() => [])] as const));
+        const candles = composeBasketCandles(bDef, new Map(legSeries));
+        return rows
+          ? { symbol, interval: sec, candles, feed: "reference", note: bDef.blurb }
+          : { symbol, interval: sec, cols: columns(opening ? candles.slice(-480) : candles), feed: "reference", note: bDef.blurb };
+      });
+    } catch {
+      return Response.json({ symbol, interval: sec, candles: [] }, { status: 503 });
+    }
   }
   if (before > 0) {
     try {

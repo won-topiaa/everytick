@@ -157,6 +157,7 @@ async function detail(scope:string,asset:string,wallet:string|null) {
 }
 export async function decision(scope:string,asset:string,wallet:string|null=null):Promise<{model:string;scope:string;asset:string;data:unknown;retrievedAt:number}>{
   if(!SCOPES.includes(scope) || asset.length>150 || /[\x00-\x1f]/.test(asset) || (scope==="migration" && asset && !ADDRESS.test(asset)))throw new RangeError("Invalid scope or instrument");
-  const make=async()=>({model:VERSION,scope,asset,data:await detail(scope,asset,wallet),retrievedAt:Date.now()});
-  return (scope==="portfolio" || scope==="swap")?make():cached("view:"+scope+":"+asset,scope==="migration"?3000:8000,make);
+  const norm = asset && !ADDRESS.test(asset) && ["perps","outlook","options","venues"].includes(scope) ? asset.toUpperCase() : asset;
+  const make=async()=>({model:VERSION,scope,asset:norm,data:await detail(scope,norm,wallet),retrievedAt:Date.now()});
+  return (scope==="portfolio" || scope==="swap")?make():cached("view:"+scope+":"+norm,scope==="migration"?3000:8000,make);
 }

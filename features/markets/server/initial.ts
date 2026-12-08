@@ -79,10 +79,26 @@ function slimPulse(p: PulseData) {
   return { ...p, fresh: byVol(p.fresh), stretch: byVol(p.stretch), migrated };
 }
 
+const whalesMirror = shared("whalesMirror", () => ({ at: 0, v: null as unknown, timer: null as NodeJS.Timeout | null }));
+export function startWhalesMirror() {
+  if (whalesMirror.timer || ROLE !== "web") return;
+  const load = () => fetch(WORKER_URL + "/api/whales", { cache: "no-store", signal: AbortSignal.timeout(3000) })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => { if (j && Array.isArray(j.positions)) { whalesMirror.v = j; whalesMirror.at = Date.now(); } })
+    .catch(() => undefined);
+  void load();
+  whalesMirror.timer = setInterval(load, 15_000);
+  whalesMirror.timer.unref?.();
+}
+
 export function homeInitial() {
   const m = marketsInitial(), t0 = tokensInitial();
   const t = t0.pulse ? { pulse: slimPulse(t0.pulse) } : {};
   let w: unknown = null;
-  try { const ww = peek<WhaleWatch>("whaleWatch"); w = ww ? strip(ww.view(null)) : null; } catch { w = null; }
+  if (ROLE === "web") {
+    w = whalesMirror.v && Date.now() - whalesMirror.at < 120_000 ? strip(whalesMirror.v) : null;
+  } else {
+    try { const ww = peek<WhaleWatch>("whaleWatch"); w = ww ? strip(ww.view(null)) : null; } catch { w = null; }
+  }
   return { ...m, ...t, whales: w };
 }

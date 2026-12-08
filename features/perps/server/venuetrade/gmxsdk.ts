@@ -11,7 +11,7 @@ import path from "path";
 import { pathToFileURL } from "url";
 
 export type GmxSdk = typeof import("@gmsol-labs/gmsol-sdk");
-let loading: Promise<GmxSdk> | null = null;
+const gSdk = globalThis as unknown as { __etGmxSdk?: Promise<GmxSdk> };
 // the real Node require: the bundler would otherwise swap in its own, which cannot load from disk
 declare const __non_webpack_require__: NodeJS.Require | undefined;
 const nodeRequire: NodeJS.Require = typeof __non_webpack_require__ !== "undefined" ? __non_webpack_require__ : require;
@@ -32,9 +32,10 @@ async function load(): Promise<GmxSdk> {
   (instance.exports as unknown as { __wbindgen_start: () => void }).__wbindgen_start();
   return glue as GmxSdk;
 }
+/** Single process-wide WASM instance shared across all Next.js route chunks so index_bg.js is never re-bound. */
 export function gmxSdk(): Promise<GmxSdk> {
-  loading ??= load().catch((e) => { loading = null; throw e; });
-  return loading;
+  gSdk.__etGmxSdk ??= load().catch((e) => { delete gSdk.__etGmxSdk; throw e; });
+  return gSdk.__etGmxSdk;
 }
 /** Runs a synchronous SDK call with `module.require` available to the glue. */
 export function withNode<T>(fn: () => T): T {

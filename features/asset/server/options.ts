@@ -1,6 +1,8 @@
 import "server-only";
 import { analyse, newYorkToUtc, parseDeribit, parseOcc, scaleLevels, usOptionsOpen, type Contract, type Levels } from "@/features/asset/model/options/math";
 import { live } from "../../perps/server/live";
+import { ensureLiveMarkets, liveMarkets } from "../../perps/server/marketlist";
+import { ROLE, WEB_URL } from "../../../lib/server/role";
 import { shared } from "../../../lib/server/shared";
 
 /**
@@ -52,7 +54,7 @@ export function routeFor(symbol: string): Route | null {
   const s = symbol.toUpperCase();
   if (DERIBIT[s]) return DERIBIT[s];
   if (PROXY[s]) return { venue: "Cboe", ticker: PROXY[s], proxy: true };
-  const row = live().markets.get(s);
+  const row = liveMarkets().find((r) => r.symbol === s);
   if (row && row.category === "Stocks" && /^[A-Z]{1,5}$/.test(s)) return { venue: "Cboe", ticker: s };
   // a company we list no perp for (a tokenized share's: KO, MCD, JPM…): its own listed chain, by its ticker. A ticker
   // with no chain is remembered as a miss for six hours; the number of tickers ever asked about is bounded.
@@ -140,6 +142,10 @@ function aged(chain: Chain): Chain {
 }
 
 async function ready() {
+  if (ROLE === "worker") {
+    await ensureLiveMarkets().catch(() => undefined);
+    return null;
+  }
   const hub = live();
   if (!hub.ready) await hub.refreshMarkets().catch(() => undefined);
   return hub;
@@ -196,11 +202,15 @@ const memo = shared("optionMemo", () => new Map<string, { at: number; snap: Opti
 
 /** price of the perp when the venue last traded, so an ETF chain maps onto the perp without the weekend move */
 async function ratioFor(symbol: string, chain: Chain): Promise<number> {
-  const hub = live();
-  const mark = hub.markets.get(symbol)?.mark ?? null;
+  const rows = await ensureLiveMarkets();
+  const mark = rows.find((r) => r.symbol === symbol)?.mark ?? null;
   let ref = mark;
   try {
-    const bars = await hub.candles(symbol, 3600, true, false);
+    const bars: { time: number; close: number }[] = ROLE === "worker"
+      ? await fetch(WEB_URL + "/api/live/candles?rows=1&symbol=" + encodeURIComponent(symbol) + "&interval=3600", { cache: "no-store", signal: AbortSignal.timeout(3000) })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((j: { candles?: { time: number; close: number }[] } | null) => (Array.isArray(j?.candles) ? j.candles : []))
+      : await live().candles(symbol, 3600, true, false);
     const at = Math.floor(chain.asof / 1000);
     let pick: number | null = null;
     for (const b of bars) if (b.time <= at) pick = b.close;
@@ -221,8 +231,7 @@ export async function snapshot(symbol: string, scope: string | null = null): Pro
   if (scope && !chain.contracts.some((c) => c.exp === scope)) scope = null;
   const key = s + ":" + (scope || "") + ":" + chain.fetched;
   const hit = memo.get(key);
-  const hub = live();
-  const perp = hub.markets.get(s)?.mark ?? null;
+  const perp = (await ensureLiveMarkets()).find((r) => r.symbol === s)?.mark ?? null;
   const session: OptionsSnapshot["session"] = chain.venue === "Deribit" ? "24/7" : usOptionsOpen(Date.now()) ? "open" : "closed";
   const next = chain.venue === "Deribit" ? 30_000 : session === "open" ? 60_000 : 300_000;
   if (hit) return { ...hit.snap, perp, stale, next };
@@ -243,11 +252,11 @@ export async function snapshot(symbol: string, scope: string | null = null): Pro
 
 /** Symbols the board shows: every crypto with Deribit options, commodity proxies, and the busiest stocks. */
 export function boardSymbols(): string[] {
-  const hub = live();
-  const rows = hub.list();
+  const rows = liveMarkets();
+  const bySym = new Map(rows.map((r) => [r.symbol, r]));
   const listed = new Set(rows.map((r) => r.symbol));
   const crypto = Object.keys(DERIBIT).filter((s) => listed.has(s));
-  const commodities = Object.keys(PROXY).filter((s) => listed.has(s) && hub.markets.get(s)?.category === "Commodities");
+  const commodities = Object.keys(PROXY).filter((s) => listed.has(s) && bySym.get(s)?.category === "Commodities");
   const stocks = rows.filter((r) => r.category === "Stocks" && /^[A-Z]{1,5}$/.test(r.symbol)).slice(0, 10).map((r) => r.symbol);
   if (listed.has("SPY") && !stocks.includes("SPY")) stocks.push("SPY");
   if (listed.has("QQQ") && !stocks.includes("QQQ")) stocks.push("QQQ");
@@ -262,8 +271,8 @@ export interface BoardRow {
 
 /** Board rows from what is ready; anything missing starts loading (three at a time) for the next poll. */
 export async function board(): Promise<{ rows: BoardRow[]; loading: string[] }> {
-  const hub = live();
-  await hub.ensureStats().catch(() => undefined);
+  const marketRows = await ensureLiveMarkets();
+  const bySym = new Map(marketRows.map((r) => [r.symbol, r]));
   const symbols = boardSymbols();
   const rows: BoardRow[] = [];
   const loading: string[] = [];
@@ -284,7 +293,7 @@ export async function board(): Promise<{ rows: BoardRow[]; loading: string[] }> 
     const s = ready[i];
     const snap = snaps[i];
     if (!snap || "error" in snap) continue;
-    const m = hub.markets.get(s);
+    const m = bySym.get(s);
     const l = snap.levels;
     rows.push({
       symbol: s, name: m?.name || s, category: m?.category || "", venue: snap.venue, ticker: snap.ticker, proxy: snap.proxy, perp: snap.perp,
@@ -335,7 +344,7 @@ export function describe(snap: OptionsSnapshot, dp: number): string {
 // BTC, ETH and SOL options are read most and change fastest: kept fresh in the background, so the first trader to
 // open them after a quiet spell does not get a minutes-old snapshot (found by the information audit, 2026-11-16).
 const warmKeeper = shared("optionsWarmKeeper", () => ({ timer: null as NodeJS.Timeout | null }));
-if (!warmKeeper.timer && process.env.NEXT_PHASE !== "phase-production-build") {
+if (ROLE !== "worker" && !warmKeeper.timer && process.env.NEXT_PHASE !== "phase-production-build") {
   warmKeeper.timer = setInterval(() => { for (const s of ["BTC", "ETH", "SOL"]) void chainFor(s, false).catch(() => undefined); }, 45_000);
   warmKeeper.timer.unref?.();
 }

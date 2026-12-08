@@ -1,3 +1,4 @@
+import { DEFAULT_SHAPE } from "./weight.ts";
 export const FRAMES = { "1s": 1, "15s": 15, "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400 } as const;
 export type Frame = keyof typeof FRAMES;
 export interface Candle { time: number; open: number; high: number; low: number; close: number; volume: number; count: number }
@@ -22,7 +23,8 @@ export function parseInput(value: unknown, now = Math.floor(Date.now() / 1000)):
   if (typeof w !== "number" || ![30,60,120].includes(w)) throw Error("Choose 30, 60 or 120 bars.");
   if (typeof k !== "number" || !Number.isInteger(k) || k<1 || k>5) throw Error("Choose 1–5 matches.");
   if (typeof asOf !== "number" || !Number.isSafeInteger(asOf) || asOf<1 || asOf>now) throw Error("Invalid observation time.");
-  const mode = v.mode ?? "hybrid", weights = v.weights ?? { fractal: .5, state: .5 };
+  // led by the shape (owner, 3 Dec 2026): at half and half the indicator state outweighed it (search.ts SHAPE_FLOOR)
+  const mode = v.mode ?? "hybrid", weights = v.weights ?? { fractal: DEFAULT_SHAPE / 100, state: 1 - DEFAULT_SHAPE / 100 };
   if (!["hybrid","fractal","state"].includes(String(mode)) || !weights || typeof weights!=="object") throw Error("Invalid similarity mode.");
   const {fractal,state} = weights as Record<string, unknown>;
   if (typeof fractal!=="number" || typeof state!=="number" || !Number.isFinite(fractal+state) || Math.min(fractal,state)<0 || Math.abs(fractal+state-1)>1e-6) throw Error("Weights must add to one.");

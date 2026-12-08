@@ -1,27 +1,49 @@
-import { subscriptionStream } from "@/lib/server/subscription-stream";
+import { sseStream } from "@/lib/server/subscription-stream";
 import { openTape, subscribeTape, validMint, tapeStatus } from "@/features/spot/server/tokentape";
 import { knownPools } from "@/features/spot/server/tokens";
+import { allow, clientIp } from "@/lib/server/ratelimit";
+import { acquireSseSlot } from "@/lib/server/sse-guard";
 export const dynamic = "force-dynamic";
-/**
- * Live ticks for one mint. Prints are coalesced for 25 ms so a burst of swaps in one slot is one frame,
- * and each frame carries the server clock so the client can show how far behind the chain it is.
- */
+
+/** The same pool-priced, outlier-guarded, scale-adjusted tape supplies history and live ticks. */
 export async function GET(req: Request, ctx: { params: Promise<{ mint: string }> }) {
+  const ip = clientIp(req);
+  if (!allow("tstream:" + ip, 1, 4, 16)) return new Response("rate limited", { status: 429 });
   const { mint } = await ctx.params;
   if (!validMint(mint)) return new Response("bad mint", { status: 400 });
+  const release = acquireSseSlot("token", ip, 10);
+  if (!release) return new Response("too many streams", { status: 429 });
   const tape = openTape(mint, knownPools(mint));
-  const stream = subscriptionStream(req.signal, controller => {
-    const enc = new TextEncoder();
-    const send = (obj: unknown) => { try { controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`)); } catch { /* closed */ } };
-    send({ type: "hello", now: Date.now(), status: tapeStatus(), prints: tape.prints.slice(-60) });
+
+  const stream = sseStream(req.signal, (sender) => {
+    sender.sendJson(
+      { type: "hello", now: Date.now(), status: tapeStatus(), prints: tape.prints.slice(-80) },
+      { droppable: false },
+    );
     let buf: unknown[] = [];
     let timer: NodeJS.Timeout | null = null;
     const off = subscribeTape(tape, (prints) => {
+      if (sender.closed || !prints.length) return;
       buf.push(...prints);
-      if (!timer) timer = setTimeout(() => { timer = null; const out = buf; buf = []; send({ type: "trades", now: Date.now(), prints: out }); }, 25);
+      if (buf.length > 200) buf = buf.slice(-200);
+      if (!timer) {
+        timer = setTimeout(() => {
+          timer = null;
+          const out = buf;
+          buf = [];
+          sender.sendJson({ type: "trades", now: Date.now(), prints: out }, { droppable: true });
+        }, 25);
+      }
     });
-    const ping = setInterval(() => send({ type: "ping", now: Date.now() }), 10_000);
-    return () => { clearInterval(ping); if (timer) clearTimeout(timer); off(); };
+    const ping = setInterval(() => sender.sendJson(
+      { type: "ping", now: Date.now() }, { droppable: true, conflateKey: "ping" },
+    ), 10_000);
+    return () => {
+      clearInterval(ping);
+      if (timer) clearTimeout(timer);
+      off();
+      release();
+    };
   });
   return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache, no-transform", "x-accel-buffering": "no", connection: "keep-alive" } });
 }

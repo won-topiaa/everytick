@@ -50,3 +50,77 @@ export function atomsText(atoms: string, decimals: number): string {
   const frac = (a % d).toString().padStart(decimals, "0").replace(/0+$/, "");
   return (a / d).toString() + (frac ? "." + frac : "");
 }
+
+export interface MeshHoldingLite {
+  instrument: string;
+  symbol: string;
+  issuer: string;
+  mint: string;
+  rawDecimals: number;
+  atoms: string;
+}
+
+export interface MeshPortfolioLite {
+  holdings: MeshHoldingLite[];
+  usdc: number | null;
+  sol: number | null;
+  at: number;
+}
+
+/**
+ * Optimistically update a wallet's StockMesh cash & stock share balances on submission (<16ms UI update),
+ * reconciled against exact on-chain balances once the transaction lands (~350ms).
+ */
+export function applyOptimisticStockFill(
+  snap: MeshPortfolioLite,
+  fill: {
+    side: "BUY" | "SELL";
+    instrument: string;
+    pay: "USDC" | "SOL";
+    spend: number;
+    estShares: number | null;
+    estProceedsUsd: number | null;
+    mint?: string | null;
+    symbol?: string | null;
+    issuer?: string | null;
+    now?: number;
+  },
+): MeshPortfolioLite {
+  const now = fill.now ?? Date.now();
+  let usdc = snap.usdc;
+  let sol = snap.sol;
+  const holdings = snap.holdings.map((h) => ({ ...h }));
+
+  if (fill.side === "BUY") {
+    if (fill.pay === "USDC" && usdc != null) usdc = Math.max(0, usdc - fill.spend);
+    if (fill.pay === "SOL" && sol != null) sol = Math.max(0, sol - fill.spend);
+    if (fill.estShares && fill.estShares > 0) {
+      const target = holdings.find((h) => h.instrument === fill.instrument && (!fill.mint || h.mint === fill.mint));
+      if (target) {
+        const addAtoms = BigInt(Math.max(0, Math.floor(fill.estShares * 10 ** target.rawDecimals)));
+        target.atoms = (BigInt(target.atoms || "0") + addAtoms).toString();
+      } else {
+        const decimals = 8;
+        const atoms = BigInt(Math.max(1, Math.floor(fill.estShares * 10 ** decimals))).toString();
+        holdings.unshift({
+          instrument: fill.instrument,
+          symbol: fill.symbol || fill.instrument,
+          issuer: fill.issuer || "StockMesh",
+          mint: fill.mint || `opt:${fill.instrument}`,
+          rawDecimals: decimals,
+          atoms,
+        });
+      }
+    }
+  } else {
+    if (fill.estProceedsUsd && fill.estProceedsUsd > 0 && usdc != null) usdc = usdc + fill.estProceedsUsd;
+    const target = holdings.find((h) => (fill.mint ? h.mint === fill.mint : h.instrument === fill.instrument));
+    if (target && fill.spend > 0) {
+      const subAtoms = BigInt(Math.max(0, Math.floor(fill.spend * 10 ** target.rawDecimals)));
+      const cur = BigInt(target.atoms || "0");
+      target.atoms = cur > subAtoms ? (cur - subAtoms).toString() : "0";
+    }
+  }
+
+  return { holdings, usdc, sol, at: now };
+}

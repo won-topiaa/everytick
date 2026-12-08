@@ -244,7 +244,7 @@ export async function intelReport(mint: string, mayStart: () => boolean = () => 
   if (process.env.ET_SCOUT_ENABLED !== "1") return { mint, status: "failed", progress: 0, at: null, intel: null, verdict: null, site: null, repo: null };
   const hit = S.cache.get(mint) || (await load(mint));
   if (hit?.status === "ready") {
-    if (Date.now() - (hit.at || 0) > ttl(hit)) enqueue(mint, false);
+    if (ROLE !== "web" && Date.now() - (hit.at || 0) > ttl(hit)) enqueue(mint, false);
     return hit;
   }
   // the trading process never does bulk work: when it is standing in for the worker it only serves what is saved

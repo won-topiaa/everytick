@@ -20,7 +20,9 @@ import { prefetch as prefetchIcon } from "./icons";
 
 const JUP = process.env.JUP_TOKENS_URL || JUP_HOST + "/tokens/v2";
 import { parseMintMeta } from "@/features/spot/model/mintmeta";
-import { canonicalPad, launchOrigin, padSplit, OTHER, STONK_PLATFORM } from "../model/tokenpads.ts";
+import { BONK_PLATFORMS, canonicalPad, launchOrigin, padSplit, OTHER, STONK_PLATFORMS } from "../model/tokenpads.ts";
+import { filterAndSortTokens, isBlueChip, isDefi, isLstOrStable, isMeme, type ExplorerTab, type SortDir, type SortKey } from "../model/explorer.ts";
+import { isPhantomValuation } from "../model/tokenmetrics.ts";
 import { addToStages, readStages, sortStages, stageLists, type StageLists } from "../model/pulselist.ts";
 import { passesRisk, type RiskPass } from "../../workspace/tokencols.ts";
 import { LAUNCHLAB, decodePool, onLaunchLab, poolOf, progress as launchProgress } from "../model/launchlab.ts";
@@ -134,25 +136,38 @@ export function shape(t: RawToken, curve: number | null, now = Date.now()): Toke
   const launchpad = launchOrigin(t);
   let stage: Token["stage"] = "live";
   if (graduatedAt && now - graduatedAt < TRACK_HOURS * 3600_000) stage = "migrated";
-  else if (!graduatedAt && launchpad && curve != null && curve >= 0.55) stage = "stretch";
+  else if (!graduatedAt && launchpad && curve != null && curve >= 0.55 && curve < 0.999) stage = "stretch";
   else if (!graduatedAt && launchpad && curve == null && (t.mcap || 0) > 30_000 && ageMin != null && ageMin < TRACK_HOURS * 60) stage = "stretch";
+  else if (!graduatedAt && curve != null && curve >= 0.999 && ageMin != null && ageMin < TRACK_HOURS * 60) stage = "migrated";
   else if (!graduatedAt && ageMin != null && ageMin < 180) stage = "new";
   else if (!graduatedAt && ageMin == null) stage = "new";
   const s5 = t.stats5m || {}, s1 = t.stats1h || {}, s24 = t.stats24h || {};
+  const vol5m = (s5.buyVolume || 0) + (s5.sellVolume || 0);
+  const vol1h = (s1.buyVolume || 0) + (s1.sellVolume || 0);
+  const vol24h = (s24.buyVolume || 0) + (s24.sellVolume || 0);
+  const rawPrice = num(t.usdPrice);
+  const rawMcap = num(t.mcap) ?? num(t.fdv);
+  const rawFdv = num(t.fdv);
+  const liq = num(t.liquidity);
+  const phantom = isPhantomValuation({ name: t.name, price: rawPrice, mcap: rawMcap, liquidity: liq, vol24h, curve });
+  const finalRisk = phantom ? Math.max(75, risk) : risk;
+  const finalFlags = phantom
+    ? [{ key: "phantom", level: "bad" as const, text: "No active pool liquidity — dust trade valuation ignored" }, ...flags]
+    : flags;
   return {
     mint: t.id, name: t.name || t.symbol || t.id.slice(0, 6), symbol: t.symbol || "?", icon: (rememberIcon(t.id, t.icon), t.icon ? "/api/tokens/icon/" + t.id : null), decimals: t.decimals ?? 6, dev: t.dev || null,
     launchpad, program: t.tokenProgram === "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb" ? "token-2022" : "spl",
     createdAt: created, graduatedAt, graduatedPool: t.graduatedPool || null,
-    price: num(t.usdPrice), mcap: num(t.mcap) ?? num(t.fdv), fdv: num(t.fdv), liquidity: num(t.liquidity), holders: num(t.holderCount),
-    change5m: num(s5.priceChange), change1h: num(s1.priceChange), change24h: num(s24.priceChange),
-    vol5m: (s5.buyVolume || 0) + (s5.sellVolume || 0), vol1h: (s1.buyVolume || 0) + (s1.sellVolume || 0), vol24h: (s24.buyVolume || 0) + (s24.sellVolume || 0),
+    price: phantom ? null : rawPrice, mcap: phantom ? null : rawMcap, fdv: phantom ? null : rawFdv, liquidity: liq, holders: num(t.holderCount),
+    change5m: phantom ? null : num(s5.priceChange), change1h: phantom ? null : num(s1.priceChange), change24h: phantom ? null : num(s24.priceChange),
+    vol5m, vol1h, vol24h,
     buyUsd1h: num(s1.buyVolume), sellUsd1h: num(s1.sellVolume),
     buys1h: s1.numBuys || 0, sells1h: s1.numSells || 0, traders1h: s1.numTraders || 0, netBuyers5m: s5.numNetBuyers || 0,
     organic: num(t.organicScore), organicLabel: t.organicScoreLabel || null, verified: !!t.isVerified,
     dev_pct: num(t.audit?.devBalancePercentage), top10_pct: num(t.audit?.topHoldersPercentage), devMints: num(t.audit?.devMints), devMigrations: num(t.audit?.devMigrations),
     mintRenounced: t.audit?.mintAuthorityDisabled ?? null, freezeRenounced: t.audit?.freezeAuthorityDisabled ?? null,
     socials: { twitter: t.twitter, website: t.website, telegram: t.telegram, instagram: t.instagram },
-    curve, risk, flags, stage,
+    curve, risk: finalRisk, flags: finalFlags, stage,
   };
 }
 
@@ -358,7 +373,7 @@ const llQuotes = new Map<string, number>([["So1111111111111111111111111111111111
 export function rememberLaunchPool(mint: string, pool: string) { llPool.set(mint, pool); cap(llPool, 50_000); const entry = reg.get(mint); if (entry) entry.launchPool = pool; }
 async function findLaunchPools(mints: string[]) {
   const now = Date.now();
-  const want = mints.filter((m) => !llPool.has(m) && !(now - (llMissed.get(m) || 0) < 600_000)).slice(0, 40);
+  const want = mints.filter((m) => !llPool.has(m) && !(now - (llMissed.get(m) || 0) < 600_000)).slice(0, 120);
   if (!want.length) return;
   const quotes = [...new Set([...[...llQuotes.entries()].sort((a, b) => b[1] - a[1]).map(([q]) => q), ...xMint.values(), ...xRaw.keys()])].slice(0, 90);
   for (const mint of want) {
@@ -386,9 +401,16 @@ async function launchLabProgress(mints: string[]): Promise<Map<string, number>> 
       const pool = acc?.owner === LAUNCHLAB ? decodePool(Buffer.from(acc.data[0], "base64")) : null;
       if (!pool || pool.base !== batch[k]) return;
       const entry = reg.get(batch[k]);
-      if (entry && pool.platform === STONK_PLATFORM && entry.raw.launchpad !== "stonkfun") {
-        entry.raw.launchpad = "stonkfun";
-        entry._s = undefined;
+      if (entry) {
+        const nextPad = STONK_PLATFORMS.has(pool.platform)
+          ? "stonkfun"
+          : BONK_PLATFORMS.has(pool.platform)
+            ? "letsbonk.fun"
+            : null;
+        if (nextPad && entry.raw.launchpad !== nextPad) {
+          entry.raw.launchpad = nextPad;
+          entry._s = undefined;
+        }
       }
       out.set(batch[k], launchProgress(pool));
       // every pool read teaches which quotes launches use, so the ones first seen through Jupiter are found sooner
@@ -422,8 +444,8 @@ async function onLaunch(d: Discovered) {
   const cur = reg.get(d.mint);
   if (d.pool) rememberLaunchPool(d.mint, d.pool);
   if (cur) {
-    if (d.launchpad && (!cur.raw.launchpad || cur.raw.launchpad === "raydium-launchlab")) {
-      cur.raw.launchpad = launchOrigin({ launchpad: d.launchpad }, cur.raw.launchpad) ?? undefined;
+    if (d.launchpad && (!cur.raw.launchpad || cur.raw.launchpad === "raydium-launchlab" || cur.raw.launchpad === "met-dbc")) {
+      cur.raw.launchpad = launchOrigin({ id: d.mint, launchpad: d.launchpad }, cur.raw.launchpad) ?? undefined;
       cur._s = undefined;
     }
     if (!cur.raw.dev && d.dev) cur.raw.dev = d.dev;
@@ -666,16 +688,17 @@ function collectPulse() {
 
 let pulseSnapshot: ReturnType<typeof collectPulse> | undefined;
 let refreshingPulse = false;
-export function pulse(pad: string | null = null, risk: RiskPass = "all") {
+export function pulse(pad: string | null = null, risk: RiskPass = "all", limit = 40) {
   if (!pulseSnapshot) pulseSnapshot = collectPulse();
-  else if (Date.now() - pulseSnapshot.info.time > 1000 && !refreshingPulse) {
+  else if (Date.now() - pulseSnapshot.info.time > 450 && !refreshingPulse) {
     refreshingPulse = true;
     setImmediate(() => { try { pulseSnapshot = collectPulse(); } finally { refreshingPulse = false; } });
   }
   const { info, groups, all, sorted, boards } = pulseSnapshot;
   const filter = canonicalPad(pad);
   const originKey = filter ?? "";
-  const key = JSON.stringify([filter, risk]);
+  const lim = Math.max(1, Math.min(120, Math.round(limit) || 40));
+  const key = JSON.stringify([filter, risk, lim]);
   let rows = boards.get(key);
   if (!rows) {
     let candidates = filter ? groups.get(filter) : all;
@@ -692,7 +715,7 @@ export function pulse(pad: string | null = null, risk: RiskPass = "all") {
         sortStages(candidates);
         sorted.add(originKey);
       }
-      rows = readStages(candidates, risk);
+      rows = readStages(candidates, risk, lim);
       boards.set(key, rows);
       for (const t of [...rows.fresh, ...rows.stretch, ...rows.migrated]) prefetchIcon(reg.get(t.mint)?.raw.icon);
     } else rows = stageLists<Token>();
@@ -714,6 +737,176 @@ export function trendingTokens(risk: RiskPass = "all") {
   };
   return { time: now, ready: Boolean(trending.length || traded.length), riskFilter: risk, trending: page(trending, 40), traded: page(traded, 40), verified: page(verified, 120), verifiedTotal: verified.length };
 }
+
+// ---- Full paginated Solana catalog across ALL 100k+ indexed tokens + verified/trending/traded ----
+interface CatalogSnap {
+  at: number;
+  all: Token[];
+  byCat: Record<ExplorerTab, Token[]>;
+  counts: Record<ExplorerTab, number>;
+  byLaunchpad: Record<string, number>;
+  namedPads: string[];
+  launched1h: number;
+  graduated1h: number;
+  clean: number;
+  sortedCache: Map<string, Token[]>;
+}
+let catalogSnap: CatalogSnap | null = null;
+let refreshingCatalog = false;
+
+function buildCatalogSnap(): CatalogSnap {
+  const now = Date.now();
+  const map = new Map<string, Token>();
+  const trendingList: Token[] = [];
+  const tradedList: Token[] = [];
+  const verifiedList: Token[] = [];
+
+  const put = (t: Token) => {
+    const prev = map.get(t.mint);
+    if (!prev) { map.set(t.mint, t); return t; }
+    const merged: Token = {
+      ...prev,
+      price: prev.price ?? t.price,
+      mcap: prev.mcap ?? t.mcap,
+      liquidity: prev.liquidity ?? t.liquidity,
+      holders: prev.holders ?? t.holders,
+      vol24h: prev.vol24h || t.vol24h,
+      vol1h: prev.vol1h || t.vol1h,
+      vol5m: prev.vol5m || t.vol5m,
+      change5m: prev.change5m ?? t.change5m,
+      change1h: prev.change1h ?? t.change1h,
+      change24h: prev.change24h ?? t.change24h,
+      buyUsd1h: prev.buyUsd1h ?? t.buyUsd1h,
+      sellUsd1h: prev.sellUsd1h ?? t.sellUsd1h,
+      createdAt: prev.createdAt ?? t.createdAt,
+      graduatedAt: prev.graduatedAt ?? t.graduatedAt,
+      curve: prev.curve ?? t.curve,
+      launchpad: prev.launchpad ?? t.launchpad,
+      dev_pct: prev.dev_pct ?? t.dev_pct,
+      top10_pct: prev.top10_pct ?? t.top10_pct,
+      verified: prev.verified || t.verified,
+    };
+    map.set(t.mint, merged);
+    return merged;
+  };
+
+  for (const r of trending) trendingList.push(put(shape(r, reg.get(r.id)?.curve ?? null, now)));
+  for (const r of traded) tradedList.push(put(shape(r, reg.get(r.id)?.curve ?? null, now)));
+  for (const r of verified) {
+    const v24 = (r.stats24h?.buyVolume || 0) + (r.stats24h?.sellVolume || 0);
+    if ((r.liquidity ?? 0) < 100 && v24 < 25) continue;
+    verifiedList.push(put(shape(r, reg.get(r.id)?.curve ?? null, now)));
+  }
+
+  let launched1h = 0, graduated1h = 0, clean = 0;
+  const pads = new Map<string, number>();
+  for (const r of reg.values()) {
+    if (r.pending) continue;
+    const t = shaped(r, now);
+    if (t.createdAt && now - t.createdAt < 3600_000) launched1h++;
+    if (t.graduatedAt && now - t.graduatedAt < 3600_000) graduated1h++;
+    if (t.risk < 30 && t.symbol !== "NEW") clean++;
+    const origin = t.launchpad || "dex";
+    pads.set(origin, (pads.get(origin) || 0) + 1);
+    put(t);
+  }
+
+  const all = Array.from(map.values());
+  const byCat: Record<ExplorerTab, Token[]> = {
+    all,
+    bluechip: [],
+    trending: trendingList,
+    traded: tradedList,
+    defi: [],
+    lst: [],
+    memes: [],
+    verified: verifiedList,
+    migrated: [],
+    stretch: [],
+    fresh: [],
+  };
+  for (const t of all) {
+    if (isBlueChip(t)) byCat.bluechip.push(t);
+    if (isDefi(t)) byCat.defi.push(t);
+    if (isLstOrStable(t)) byCat.lst.push(t);
+    if (isMeme(t)) byCat.memes.push(t);
+    if (t.stage === "migrated" || t.graduatedAt) byCat.migrated.push(t);
+    if (t.stage === "stretch") byCat.stretch.push(t);
+    if (t.stage === "new") byCat.fresh.push(t);
+  }
+  const byLaunchpad = Object.fromEntries(pads);
+  const namedPads = padSplit(byLaunchpad).filter((p) => p.key !== OTHER).map((p) => p.key);
+  const counts = {
+    all: all.length,
+    bluechip: byCat.bluechip.length,
+    trending: byCat.trending.length,
+    traded: byCat.traded.length,
+    defi: byCat.defi.length,
+    lst: byCat.lst.length,
+    memes: byCat.memes.length,
+    verified: byCat.verified.length,
+    migrated: byCat.migrated.length,
+    stretch: byCat.stretch.length,
+    fresh: byCat.fresh.length,
+  };
+  return { at: now, all, byCat, counts, byLaunchpad, namedPads, launched1h, graduated1h, clean, sortedCache: new Map() };
+}
+
+export function catalogTokens(opts: {
+  cat?: ExplorerTab;
+  sort?: SortKey;
+  dir?: SortDir;
+  risk?: RiskPass;
+  pad?: string | null;
+  q?: string;
+  offset?: number;
+  limit?: number;
+} = {}) {
+  startTokens();
+  if (!catalogSnap) catalogSnap = buildCatalogSnap();
+  else if (Date.now() - catalogSnap.at > 10_000 && !refreshingCatalog) {
+    refreshingCatalog = true;
+    setImmediate(() => { try { catalogSnap = buildCatalogSnap(); } finally { refreshingCatalog = false; } });
+  }
+  const snap = catalogSnap;
+  const cat: ExplorerTab = opts.cat && Object.hasOwn(snap.byCat, opts.cat) ? opts.cat : "all";
+  const sortKey: SortKey = opts.sort || (cat === "trending" ? "default" : cat === "traded" ? "vol24h" : cat === "fresh" ? "age" : "mcap");
+  const sortDir: SortDir = opts.dir === "asc" ? "asc" : "desc";
+  const risk: RiskPass = opts.risk || "all";
+  const pad = canonicalPad(opts.pad);
+  const q = (opts.q || "").trim();
+  const limit = Math.max(20, Math.min(120, Math.floor(opts.limit || 80)));
+  const offset = Math.max(0, Math.floor(opts.offset || 0));
+
+  let filtered: Token[];
+  if (!q) {
+    const cacheKey = `${cat}|${sortKey}|${sortDir}|${risk}|${pad ?? ""}`;
+    const hit = snap.sortedCache.get(cacheKey);
+    if (hit) {
+      filtered = hit;
+    } else {
+      filtered = filterAndSortTokens(snap.byCat[cat], { query: "", risk, pad, namedPads: snap.namedPads, sortKey, sortDir });
+      if (snap.sortedCache.size >= 32) snap.sortedCache.clear();
+      snap.sortedCache.set(cacheKey, filtered);
+    }
+  } else {
+    filtered = filterAndSortTokens(snap.all, { query: q, risk, pad, namedPads: snap.namedPads, sortKey, sortDir });
+  }
+  const items = filtered.slice(offset, offset + limit);
+  for (const t of items.slice(0, 40)) prefetchIcon(reg.get(t.mint)?.raw.icon);
+  return {
+    time: snap.at,
+    ready: snap.all.length > 0,
+    totalIndexed: snap.all.length,
+    totalMatched: filtered.length,
+    counts: snap.counts,
+    pulse: { launched1h: snap.launched1h, graduated1h: snap.graduated1h, clean: snap.clean, byLaunchpad: snap.byLaunchpad },
+    offset,
+    limit,
+    hasMore: offset + items.length < filtered.length,
+    items,
+  };
+}
 // ---- search ----
 // What we already hold answers first (the lists and the launch registry, no network); Jupiter adds every other
 // token on Solana when it can be asked, and its answers are kept for a minute so typing does not spend the budget.
@@ -734,14 +927,30 @@ function localSearch(q: string): RawToken[] {
   }
   return [...out.values()];
 }
-/** Best first: the exact symbol, then verified, then where the money is. */
+/** Best first: exact mint/symbol, substring match, verified, then market cap / liquidity / volume. */
 export function rankTokens(rows: RawToken[], q: string): RawToken[] {
   const s = q.toLowerCase();
   const score = (t: RawToken) => {
     const sym = (t.symbol || "").toLowerCase();
-    return (t.id === q ? 8 : 0) + (sym === s ? 4 : sym.startsWith(s) ? 2 : 0) + (t.isVerified ? 3 : 0);
+    const nm = (t.name || "").toLowerCase();
+    const matchTier =
+      t.id === q ? 16
+      : sym === s ? 10
+      : sym.startsWith(s) ? 7
+      : nm === s ? 6
+      : nm.startsWith(s) ? 5
+      : sym.includes(s) ? 4
+      : nm.includes(s) ? 3
+      : 0;
+    return matchTier + (t.isVerified ? 3 : 0);
   };
-  return rows.slice().sort((a, b) => score(b) - score(a) || (b.liquidity || 0) - (a.liquidity || 0) || vol24(b) - vol24(a));
+  return rows.slice().sort(
+    (a, b) =>
+      score(b) - score(a) ||
+      (b.mcap || b.fdv || 0) - (a.mcap || a.fdv || 0) ||
+      (b.liquidity || 0) - (a.liquidity || 0) ||
+      vol24(b) - vol24(a),
+  );
 }
 export async function searchTokens(q: string): Promise<{ items: Token[]; partial: boolean }> {
   startTokens();
@@ -750,12 +959,13 @@ export async function searchTokens(q: string): Promise<{ items: Token[]; partial
   const local = localSearch(query);
   let remote: RawToken[] = [], partial = false;
   const hit = searched.get(key);
-  const known = local.some(t => t.symbol?.toLowerCase() === query.toLowerCase() && (t.isVerified || (t.liquidity || 0) >= 2000));
-  if (query.length === 1 || (mint && local.length) || known) remote = [];
+  // Only skip remote Jupiter search for verified major tickers (SOL, USDC, JUP, etc.) — never for unverified memecoins!
+  const knownVerified = local.some((t) => t.symbol?.toLowerCase() === query.toLowerCase() && t.isVerified);
+  if (query.length === 1 || (mint && local.length) || knownVerified) remote = [];
   else if (hit && Date.now() - hit.at < 60_000) remote = hit.rows;
   else {
     try {
-      remote = await jup<RawToken[]>("/search?query=" + encodeURIComponent(query), 6000, "ask", local.length ? 600 : ASK_WAIT);
+      remote = await jup<RawToken[]>("/search?query=" + encodeURIComponent(query), 6000, "ask", local.length ? 900 : ASK_WAIT);
       if (searched.size > 600) for (const k of [...searched.keys()].slice(0, 200)) searched.delete(k);
       searched.set(key, { at: Date.now(), rows: remote });
     } catch { remote = hit?.rows || []; partial = true; }
@@ -764,15 +974,16 @@ export async function searchTokens(q: string): Promise<{ items: Token[]; partial
   for (const t of local) by.set(t.id, t);
   for (const t of remote) by.set(t.id, t);   // Jupiter's row is the fresher one
   const now = Date.now();
-  // Every popular ticker has hundreds of dead copies. They stay findable by address, but a name search shows the
-  // ones somebody could actually trade, unless that would leave almost nothing.
   let rows = rankTokens([...by.values()], query);
-  if (mint) rows = rows.filter((t) => t.id === query);
-  else {
-    const real = rows.filter((t) => t.isVerified || (t.mcap || 0) >= 5000 || (t.liquidity || 0) >= 2000);
-    if (real.length >= 3) rows = real;
+  if (mint) {
+    rows = rows.filter((t) => t.id === query);
+  } else {
+    // Keep ALL real substring matches (including bonding-curve & low-MC tokens!) and drop unrelated fuzzy noise when direct matches exist.
+    const ql = query.toLowerCase();
+    const direct = rows.filter((t) => (t.symbol || "").toLowerCase().includes(ql) || (t.name || "").toLowerCase().includes(ql));
+    if (direct.length > 0) rows = direct;
   }
-  return { items: rows.slice(0, 30).map((t) => shape(t, reg.get(t.id)?.curve ?? null, now)), partial };
+  return { items: rows.slice(0, 40).map((t) => shape(t, reg.get(t.id)?.curve ?? null, now)), partial };
 }
 // ---- one token, for whoever is looking at it ----
 // Every open token page asks again every few seconds, so the answer is shared: one Jupiter lookup per token per

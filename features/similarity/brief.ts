@@ -3,6 +3,7 @@ import { FRAMES, mintPattern } from "./model.ts";
 export function describeMatches(r:Report,ko:boolean,rank=0){
   const date=(t:number)=>new Date(t*1000).toISOString().slice(0,16).replace("T"," ");
   const number=(x:number)=>(x>0?"+":"")+x.toFixed(2)+"%";
+  if(!r.matches.length&&r.status==="no_close_shape")return ko?`${r.symbol} ${r.timeframe}에서 모양이 충분히 닮은 과거 구간이 없습니다(모양 점수 ${r.shape_floor?.toFixed(2)} 이상). 봉 ${r.coverage[0]?.bars??0}개를 살폈습니다.`:`No past window of ${r.symbol} ${r.timeframe} is close enough in shape (shape fit ${r.shape_floor?.toFixed(2)} or more) among ${r.coverage[0]?.bars??0} bars.`;
   if(!r.matches.length)return ko?`${r.symbol} ${r.timeframe}에서 비교할 수 있는 마감 봉 이력이 부족합니다. 확보한 봉은 ${r.coverage[0]?.bars??0}개입니다.`:`There is insufficient closed candle history for ${r.symbol} ${r.timeframe} (${r.coverage[0]?.bars??0} bars available).`;
   const index=Number.isInteger(rank) && rank>=0 && rank<r.matches.length ? rank : 0;
   const m=r.matches[index],stats=Object.entries(r.summary_stats).map(([h,v])=>ko?
