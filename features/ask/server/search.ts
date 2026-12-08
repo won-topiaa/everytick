@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { isKorean, type Subject } from "../model/facts.ts";
 import type { Source } from "./cache.ts";
 import { affordable, cost, MAX_TOKENS, safeUrl, tokensOf, type Usage } from "./cost.ts";
-import { AnswerText } from "../model/answerText.ts";
+import { AnswerText, type Evidence } from "../model/answerText.ts";
 
 export interface SearchQuestion {
   question: string;
@@ -73,8 +73,8 @@ const WEB_SEARCH: Anthropic.WebSearchTool20250305 = {
 };
 
 const SEARCH_HINT = `Call web_search before writing any answer for company, business, partnership, related project, news, event or filing questions, even if DATA already has headlines or you know a possible answer. Search for the subject actually asked about, using the company on screen only when relevant. If the question asks about news during a period, include that period. For a chart-only or price-only question do not search.
-Write the whole search query in English even for Korean or other non-English questions. Translate topic words and use canonical English entity names (e.g. SpaceX and Terafab), not transliterations in Hangul. Resolve phonetic misspellings in context: "테라펩" on a SpaceX chart refers to Terafab; do not treat the spelling difference as a separate, unrelated company. Use the canonical name consistently in the answer. Include official/SEC disclosure or company announcement terms in the query, rather than a broad entity-only search. The tool permits official filings (SEC EDGAR), known company websites including IR and press releases, exchange notices, and major global media only. Base the answer on official disclosures first, then Reuters, Bloomberg, WSJ, FT, CNBC or AP; do not cite other sources from DATA as substitutes for these search results.
-Never put private information, the user's wallet, trades, balance or drawings into a search. Do not announce the search or ask permission. Answer the factual question directly in the user's language, in two to four short sentences (about 350 characters in Korean). Include only what was asked, not extra costs, timelines or background. Never add a sentence about DATA, chart-data relevance, where the answer did not come from, or when/why you searched.`;
+Write the whole search query in English even for Korean or other non-English questions. Translate topic words and use canonical English entity names (e.g. SpaceX and Terafab), not transliterations in Hangul. Resolve phonetic misspellings in context: "테라펩" on a SpaceX chart refers to Terafab; do not treat the spelling difference as a separate, unrelated company. Use the canonical name consistently in the answer. Include official/SEC disclosure or company announcement terms in the query, rather than a broad entity-only search. The tool permits official filings (SEC EDGAR), known company websites including IR and press releases, exchange notices, and major global media only. Base the answer on official disclosures first, then Reuters, Bloomberg, WSJ, FT, CNBC or AP; do not cite other sources from DATA as substitutes for these search results. Attribute a fact only to the search result that shows it. Name a filing's form type (10-Q, 8-K, S-1, FWP...) or a filing or publication date only when that result's title, page date or text shows it; never carry a form type or date over from DATA headlines or guess it from a URL. Otherwise just say "an SEC filing" or name the outlet.
+Never put private information, the user's wallet, trades, balance or drawings into a search. Do not announce the search or ask permission. Answer the factual question directly in the user's language, in two to four short sentences (about 350 characters in Korean). Include only what was asked, not extra costs, timelines or background. Never add a sentence about DATA, chart-data relevance, where the answer did not come from, or when/why you searched. Do not close with a generic caveat such as that past filings or news do not guarantee future results; mention risks or uncertainty only when the user asks about them or a source states a specific one.`;
 
 const SEARCH_UNAVAILABLE = "No further search is available for this reply. Answer only what the evidence supports using DATA and any sources already found. If a claim remains unverified, state that briefly without discussing the tool or sending the user elsewhere.";
 const uncheckedNote = (ko: boolean) => ko ? "웹 검색으로 확인하지 못했습니다." : "Web search could not verify this.";
@@ -83,7 +83,22 @@ const uncheckedNote = (ko: boolean) => ko ? "웹 검색으로 확인하지 못�
 let searchOffUntil = 0;
 const searchOn = () => process.env.EVERYTICK_ASK_SEARCH !== "off" && Date.now() >= searchOffUntil;
 
-function addSource(m: Pick<Meter, "sources">, url: unknown, title: unknown, officialDomains: string[], allowedDomains: string[]) {
+const ASKS_RISK = /리스크|위험|불확실|보장|전망|risk|uncertain|guarantee|outlook/i;
+const isSec = (url: string) => { const host = domainOf(new URL(url).hostname); return host === "sec.gov" || host.endsWith(".sec.gov"); };
+/** A page date the provider gave, only when it is an absolute date ("June 4, 2026"), never a relative age. */
+const pageDate = (value: unknown) => typeof value === "string" && /\b\d{4}\b/.test(value) && !/\bago\b/i.test(value) ? value.trim().slice(0, 40) : "";
+
+/** Readable label for a source: its title (or the site when the title is just a file name) and the page date the provider gave. */
+export function sourceLabel(url: string, title: unknown, age: unknown): string {
+  const file = decodeURIComponent(new URL(url).pathname.split("/").pop() || "").replace(/\.[a-z0-9]+$/i, "");
+  let label = String(title || "").replace(/\s+/g, " ").trim();
+  if (!label || label === url || (/^[\w.-]+$/.test(label) && (label.replace(/\.[a-z0-9]+$/i, "") === file || /\d/.test(label))))
+    label = isSec(url) ? "SEC EDGAR filing" : domainOf(new URL(url).hostname);
+  const date = pageDate(age);
+  return (date && !label.includes(date) ? `${label} (${date})` : label).slice(0, 200);
+}
+
+function addSource(m: Pick<Meter, "sources">, url: unknown, title: unknown, officialDomains: string[], allowedDomains: string[], age?: unknown) {
   if (!safeUrl(url) || m.sources.some((x) => x.url === url)) return;
   const host = domainOf(new URL(url).hostname);
   if (!allowedDomains.some((domain) => host === domain || host.endsWith("." + domain))) return;
@@ -91,7 +106,7 @@ function addSource(m: Pick<Meter, "sources">, url: unknown, title: unknown, offi
     const host = domainOf(new URL(source.url).hostname);
     return [...OFFICIAL_DOMAINS, ...officialDomains].some((domain) => host === domain || host.endsWith("." + domain)) ? 0 : 1;
   };
-  m.sources = [...m.sources, { url, title: String(title || url).replace(/\s+/g, " ").slice(0, 200) }]
+  m.sources = [...m.sources, { url, title: sourceLabel(url, title, age) }]
     .sort((a, b) => rank(a) - rank(b)).slice(0, 5);
 }
 
@@ -112,7 +127,9 @@ export async function* streamAnswer(client: Anthropic, q: SearchQuestion, system
     ...WEB_SEARCH, allowed_domains: [...new Set([...OFFICIAL_DOMAINS, ...officialDomains, ...SEARCHABLE_MAJOR_DOMAINS])],
   };
   const references: Pick<Meter, "sources"> = { sources: [] };
-  const output = new AnswerText(!chartContext);
+  const output = new AnswerText(!chartContext, ASKS_RISK.test(q.question));
+  const evidence: Evidence = { text: "", sec: false }, pageAges = new Map<string, unknown>();
+  const see = (...parts: unknown[]) => { evidence.text += "\n" + parts.filter((p) => typeof p === "string").join(" "); };
   let prompt = tokensOf(system, messages), continuing = false, found = false, retryDomains = false, maxTurns = 2, wrote = false;
   for (let turn = 1; turn <= maxTurns; turn++) {
     const search = (turn === 1 || retryDomains) && intent !== "data" && searchOn() && affordable(model, meter.usd, prompt + tokensOf(webSearch, SEARCH_HINT), true);
@@ -142,7 +159,14 @@ export async function* streamAnswer(client: Anthropic, q: SearchQuestion, system
             usage.web_search_requests = Math.max(usage.web_search_requests || 0, 1);
             if (Array.isArray(b.content) && b.content.length) {
               found = true; held = false;
-              for (const result of b.content) addSource(references, result.url, result.title, officialDomains, webSearch.allowed_domains || []);
+              for (const result of b.content) {
+                addSource(references, result.url, result.title, officialDomains, webSearch.allowed_domains || [], result.page_age);
+                if (!safeUrl(result.url)) continue;
+                pageAges.set(result.url, result.page_age);
+                see(result.title, result.url, pageDate(result.page_age));
+                evidence.sec ||= isSec(result.url);
+              }
+              output.evidence = evidence;
             }
             else meter.searchFailed = true;
           }
@@ -154,7 +178,9 @@ export async function* streamAnswer(client: Anthropic, q: SearchQuestion, system
               if (text) { wrote = true; yield { text }; }
             }
           } else if (!held && ev.delta.type === "citations_delta" && ev.delta.citation.type === "web_search_result_location") {
-            addSource(meter, ev.delta.citation.url, ev.delta.citation.title, officialDomains, webSearch.allowed_domains || []);
+            const c = ev.delta.citation;
+            addSource(meter, c.url, c.title, officialDomains, webSearch.allowed_domains || [], pageAges.get(c.url));
+            see(c.title, c.url, c.cited_text);
           }
         }
       }

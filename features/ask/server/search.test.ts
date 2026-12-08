@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import Anthropic from "@anthropic-ai/sdk";
-import { newMeter, streamAnswer } from "./search.ts";
+import { newMeter, sourceLabel, streamAnswer } from "./search.ts";
 
 const MODEL = "claude-haiku-5-5";
 const usage = { input_tokens: 500, output_tokens: 8 };
@@ -9,7 +9,7 @@ const message = { type: "message", id: "msg_test", role: "assistant", model: MOD
 const text = (value: string) => ({ type: "text", text: value, citations: null } as const);
 const source = { title: "SpaceX files a Terafab plan", url: "https://www.bloomberg.com/example" };
 const search = { type: "server_tool_use", id: "srvtoolu_test", name: "web_search", input: { query: "SpaceX Terafab official filings Tesla Reuters" } };
-const results = { type: "web_search_tool_result", tool_use_id: search.id, content: [{ type: "web_search_result", ...source, encrypted_content: "fixture", page_age: null }] };
+const results = { type: "web_search_tool_result", tool_use_id: search.id, content: [{ type: "web_search_result", ...source, encrypted_content: "fixture", page_age: null as string | null }] };
 
 function streamed(blocks: (typeof search | typeof results | ReturnType<typeof text>)[], cited = false, stopReason = "end_turn", citationSource = source) {
   const events = [
@@ -71,7 +71,7 @@ test("the exact live-model disclaimer cannot be streamed even if the answer mode
   const { parts } = await run("테라펩은 관련이 없어?", "RESEARCH", streamed([
     search, results, text("관련 있습니다. SpaceX SEC 10-Q에 언급됩니다(DATA 기준 2026-10-22). 이 내용은 차트 데이터가 아닌 뉴스와 공시에 근거한 것입니다."),
   ]));
-  assert.equal(parts.map((part) => part.text || "").join("").trim(), "관련 있습니다. SpaceX SEC 10-Q에 언급됩니다(2026-10-22).");
+  assert.equal(parts.map((part) => part.text || "").join("").trim(), "관련 있습니다. SpaceX 공시에 언급됩니다.");
 });
 
 test("web evidence remains visible when the provider names its sources without sending citation deltas", async () => {
@@ -145,4 +145,23 @@ test("an empty search falls back within the same reply and is not cacheable", as
   assert.equal(requests[2].tools, undefined);
   assert.deepEqual(parts, [{ text: "I couldn't verify a filing about Terafab." }, { note: "Web search could not verify this." }]);
   assert.equal(meter.searchFailed, true);
+});
+
+test("a DATA headline's 10-Q and date are not attached to a June FWP search result, and the source gets a readable label", async () => {
+  const fwp = { type: "web_search_result", url: "https://www.sec.gov/Archives/edgar/data/1181412/000162828026041013/japanfwp_06042026.htm",
+    title: "japanfwp_06042026", encrypted_content: "fixture", page_age: "June 4, 2026" };
+  const { parts, meter } = await run("테라펩은 관련이 없어?", "RESEARCH", streamed([
+    search, { ...results, content: [fwp] },
+    text("네, 관련이 있습니다. 2026-10-22에 제출된 10-Q에서도 Terafab이 성장 전략으로 언급되었습니다. 이는 과거 서류의 내용이며 프로젝트의 향후 성과를 보장하지 않습니다."),
+  ]));
+  const answer = parts.map((part) => part.text || "").join("").trim();
+  assert.equal(answer, "네, 관련이 있습니다. SEC 공시에서도 Terafab이 성장 전략으로 언급되었습니다.");
+  assert.deepEqual(meter.sources, [{ url: fwp.url, title: "SEC EDGAR filing (June 4, 2026)" }]);
+});
+
+test("source labels keep real titles, add only an absolute page date and never invent a form type", () => {
+  assert.equal(sourceLabel("https://www.sec.gov/a/filename1.htm", "Space Exploration Technologies - DRS", "June 4, 2026"), "Space Exploration Technologies - DRS (June 4, 2026)");
+  assert.equal(sourceLabel("https://www.bloomberg.com/news/x", "SpaceX plans Terafab", "3 days ago"), "SpaceX plans Terafab");
+  assert.equal(sourceLabel("https://www.sec.gov/a/spcx-20260930.htm", "spcx-20260930.htm", null), "SEC EDGAR filing");
+  assert.equal(sourceLabel("https://www.cnbc.com/a", "", null), "cnbc.com");
 });
