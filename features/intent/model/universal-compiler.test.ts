@@ -97,6 +97,15 @@ test("price triggers compile into 1ms zero-escrow limit/stop intents", () => {
   assert.equal(px.execution.route, "perp_price_trigger");
   assert.equal(px.execution.triggerPrice, 68);
   assert.equal(px.execution.orderKind, "limit");
+  assert.equal(px.execution.amount, 300);
+
+  const en = compileUniversalIntent("at $68 long SOL 5x $300", CTX);
+  assert.equal(en.execution.route, "perp_price_trigger");
+  assert.equal(en.execution.triggerPrice, 68);
+  assert.equal(en.execution.amount, 300);
+  assert.equal(en.execution.leverage, 5);
+  assert.ok(en.tokens.some(t => t.type === "amount" && t.value === 300));
+  assert.equal(compileUniversalIntent("below $70 long SOL", CTX).execution.amount, 200, "a trigger price is never the size");
 
   const dip = compileUniversalIntent("SOL 5% 빠지면 $200 줍줍", CTX);
   assert.equal(dip.kind, "price_trigger_perp");

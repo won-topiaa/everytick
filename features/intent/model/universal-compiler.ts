@@ -505,14 +505,15 @@ function compileSingleClause(
     };
   };
 
-  const amt = parseSizingAlgebra(text) || (inherited?.amount ? { amount: inherited.amount, unit: inherited.unit || "USDC" as const } : null);
+  const priceTrigger = extractPriceTrigger(text);
+  const sizingText = priceTrigger?.phrase ? text.replace(priceTrigger.phrase, " ") : text;
+  const amt = parseSizingAlgebra(sizingText) || (inherited?.amount ? { amount: inherited.amount, unit: inherited.unit || "USDC" as const } : null);
   const rawLev = extractLeverage(text);
   const lev = contrast.forbidLeverage ? null : rawLev;
   const rawRisk = extractTpSl(text);
   const tpPct = contrast.forbidTp ? null : rawRisk.tpPct;
   const slPct = contrast.forbidSl ? null : rawRisk.slPct;
   const probCond = extractProbThreshold(text);
-  const priceTrigger = extractPriceTrigger(text);
   const asset = extractAsset(text, ctx.markets);
   const spotTok = asset && (ctx.resolvedSpots?.[asset.symbol] ??
     (ctx.resolvedSpot?.symbol.replace(/^\$/, "").toUpperCase() === asset.symbol ? ctx.resolvedSpot : null));

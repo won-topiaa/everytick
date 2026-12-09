@@ -385,6 +385,8 @@ export interface PriceTriggerSpec {
   operator: "lte" | "gte";
   targetPrice?: number | null;
   pctMove?: number | null;
+  /** The trigger phrase as written, so its price is not also read as the order size. */
+  phrase?: string;
 }
 
 export function extractPriceTrigger(text: string): PriceTriggerSpec | null {
@@ -397,26 +399,26 @@ export function extractPriceTrigger(text: string): PriceTriggerSpec | null {
     || /(?:below|under|at|drops?\s+to)\s*\$\s*(\d+(?:\.\d+)?)/i.exec(text);
   if (pxDown) {
     const p = Number(pxDown[1] || pxDown[2]);
-    if (p > 0) return { operator: "lte", targetPrice: p };
+    if (p > 0) return { operator: "lte", targetPrice: p, phrase: pxDown[0] };
   }
   const pxUp = /(?:\$\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:불|달러))\s*(?:돌파|넘으면|올라오면|이상)/i.exec(text)
     || /(?:above|breaks?|over)\s*\$\s*(\d+(?:\.\d+)?)/i.exec(text);
   if (pxUp) {
     const p = Number(pxUp[1] || pxUp[2]);
-    if (p > 0) return { operator: "gte", targetPrice: p };
+    if (p > 0) return { operator: "gte", targetPrice: p, phrase: pxUp[0] };
   }
   // Percentage dip/rally trigger: "5% 빠지면", "3% 떨어지면", "drops 5%"
   const pctDown = /(\d+(?:\.\d+)?)\s*%\s*(?:빠지면|떨어지면|내리면|조정|하락하면)/i.exec(text)
     || /(?:drops?|dips?|falls?)\s*(\d+(?:\.\d+)?)\s*%/i.exec(text);
   if (pctDown) {
     const pct = Number(pctDown[1]);
-    if (pct > 0 && pct < 80) return { operator: "lte", pctMove: pct };
+    if (pct > 0 && pct < 80) return { operator: "lte", pctMove: pct, phrase: pctDown[0] };
   }
   const pctUp = /(\d+(?:\.\d+)?)\s*%\s*(?:오르면|상승하면|돌파하면)(?!\s*팔|\s*익절)/i.exec(text)
     || /(?:rises?|pumps?|rallies?)\s*(\d+(?:\.\d+)?)\s*%/i.exec(text);
   if (pctUp) {
     const pct = Number(pctUp[1]);
-    if (pct > 0 && pct < 200) return { operator: "gte", pctMove: pct };
+    if (pct > 0 && pct < 200) return { operator: "gte", pctMove: pct, phrase: pctUp[0] };
   }
   return null;
 }
