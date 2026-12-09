@@ -4,7 +4,7 @@
 
 ## Add funds
 
-The [account sheet](../../features/os/AccountSheet.tsx) offers three distinct paths:
+The account sheet offers three distinct paths:
 
 | Tab | What happens |
 | --- | --- |
@@ -13,7 +13,7 @@ The [account sheet](../../features/os/AccountSheet.tsx) offers three distinct pa
 | **Solana QR** | Shows the connected Solana address for an on-chain transfer. Check the network and address before sending. |
 
 The fiat on-ramp is a handoff, not a fiat account at Everytick. The
-[Privy integration](../../features/wallet/privy.tsx) is optional; a local build
+Privy integration is optional; a local build
 does not recreate provider onboarding or determine regional eligibility.
 
 ## Who signs?

@@ -2,7 +2,7 @@
 
 [Repository guide](../../README.md#repository-guide) · [Wallet and trading](TRADING.md)
 
-**Start without a wallet.** In `/os`, the [discovery boards](../../features/trench/TrenchBoards.tsx)
+**Start without a wallet.** In `/os`, the discovery boards
 separate **Newly created**, **About to graduate** and **Graduated** tokens.
 Use **Explore** to compare assets or **Stocks & Pre-IPO** to find company-linked
 tokens. A token linked to a company is not necessarily a share: check its issuer,
@@ -15,10 +15,10 @@ the Stocks & Pre-IPO tab.
 
 ## Read a token before trading it
 
-Select an asset to open the [trade view](../../features/trench/TrenchTradeView.tsx).
+Select an asset to open the trade view.
 Read its candles alongside trades, holders and pools. The
-[risk panel](../../features/asset/panels/RiskPanel.tsx) helps flag issues worth
-investigating. The [Bubble Map](../../features/asset/BubbleMap.tsx) shows holder
+risk panel helps flag issues worth
+investigating. The Bubble Map shows holder
 relationships such as a shared funding wallet or transfers. A connection is not
 proof of common ownership, and an absence of warnings does not establish safety.
 

@@ -5,23 +5,29 @@
   /tmp/s.json  standby (et-web, ap-northeast-1): install the build the primary shipped
 
 Usage (credentials come from AWS_SHARED_CREDENTIALS_FILE; nothing secret is printed):
-  aws s3 cp everytick-src-<hash>.tgz s3://everytick-deploy-230167091759-apne1/transfer/terminal/src-<hash>.tgz --region ap-northeast-1
+  export ET_S3_BUCKET="<deployment-bucket>"
+  export ET_S3_REGION="<bucket-region>"
+  aws s3 cp everytick-src-<hash>.tgz "s3://${ET_S3_BUCKET}/transfer/terminal/src-<hash>.tgz" --region "$ET_S3_REGION"
   python3 deploy/mkdeploy.py <hash>
-  aws ssm send-command --region eu-central-1   --instance-ids i-09f0f04863ca19423 --document-name AWS-RunShellScript --parameters file:///tmp/d.json
+  aws ssm send-command --region <primary-region> --instance-ids <primary-instance-id> --document-name AWS-RunShellScript --parameters file:///tmp/d.json
   # when that has succeeded:
-  aws ssm send-command --region ap-northeast-1 --instance-ids i-0016f08d50866db2d --document-name AWS-RunShellScript --parameters file:///tmp/s.json
-  aws cloudfront create-invalidation --distribution-id E3KOS3KC2FYLML --paths "/*"
+  aws ssm send-command --region <standby-region> --instance-ids <standby-instance-id> --document-name AWS-RunShellScript --parameters file:///tmp/s.json
+  aws cloudfront create-invalidation --distribution-id <distribution-id> --paths "/*"
 
 The instance role cannot write to the bucket, so the upload of the finished build uses a presigned PUT (1 h).
 Both scripts refuse to start while another install is running: two at once once took the service down.
 """
-import json, sys
-import boto3
-from botocore.config import Config
+import json, os, sys
 
 h = sys.argv[1]
 assert h.isalnum() and 6 <= len(h) <= 12, "short git hash expected"
-B, R = "everytick-deploy-230167091759-apne1", "ap-northeast-1"
+B = os.environ.get("ET_S3_BUCKET")
+if not B:
+    sys.exit("Set ET_S3_BUCKET to the deployment bucket")
+R = os.environ.get("ET_S3_REGION") or "ap-northeast-1"
+import boto3
+from botocore.config import Config
+
 s3 = boto3.client("s3", region_name=R, config=Config(signature_version="s3v4"))
 ship = s3.generate_presigned_url("put_object", Params={"Bucket": B, "Key": f"transfer/terminal/release-{h}.tgz"}, ExpiresIn=3600)
 # what a release prints back: its milestones and, when it is refused, why (the gate's summary line, a build error).

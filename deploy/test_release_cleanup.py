@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
 import shutil
 import subprocess
@@ -705,6 +706,56 @@ class TransitionTest(unittest.TestCase):
             promotion.promote(stage, final)
         self.assertTrue(stage.is_dir() and not stage.is_symlink())
         self.assertEqual(Path(os.path.realpath(final)), self.host.prev)
+
+
+class DeploymentConfigTest(unittest.TestCase):
+    def test_wrapper_requires_explicit_bucket_before_aws(self):
+        for bucket in (None, ""):
+            with self.subTest(bucket=bucket):
+                env = {"PATH": SYSTEM_PATH}
+                if bucket is not None:
+                    env["ET_S3_BUCKET"] = bucket
+                result = subprocess.run(["bash", str(HERE / "et-git.sh"), "status"],
+                                        env=env, text=True, capture_output=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Set ET_S3_BUCKET", result.stderr)
+
+    def test_parameter_generator_requires_explicit_bucket_before_aws(self):
+        for bucket in (None, ""):
+            with self.subTest(bucket=bucket):
+                env = {} if bucket is None else {"ET_S3_BUCKET": bucket}
+                boto = mock.Mock()
+                with mock.patch.dict(os.environ, env, clear=True), \
+                     mock.patch.dict(sys.modules, {"boto3": boto, "botocore.config": mock.Mock()}), \
+                     mock.patch.object(sys, "argv", ["mkdeploy.py", "abcdef"]), \
+                     self.assertRaisesRegex(SystemExit, "Set ET_S3_BUCKET"):
+                    runpy.run_path(str(HERE / "mkdeploy.py"), run_name="__main__")
+                boto.client.assert_not_called()
+
+    def test_parameter_generator_reuses_bucket_and_region(self):
+        for region in (None, "", "eu-west-1"):
+            with self.subTest(region=region):
+                env = {"ET_S3_BUCKET": "deployment-test-bucket"}
+                if region is not None:
+                    env["ET_S3_REGION"] = region
+                boto = mock.Mock()
+                boto.client.return_value.generate_presigned_url.return_value = "https://example.invalid/upload"
+                outputs = {"/tmp/d.json": io.StringIO(), "/tmp/s.json": io.StringIO()}
+                with mock.patch.dict(os.environ, env, clear=True), \
+                     mock.patch.dict(sys.modules, {"boto3": boto, "botocore.config": mock.Mock()}), \
+                     mock.patch.object(sys, "argv", ["mkdeploy.py", "abcdef"]), \
+                     mock.patch("builtins.print"), \
+                     mock.patch("builtins.open", side_effect=lambda path, mode: outputs[path]):
+                    runpy.run_path(str(HERE / "mkdeploy.py"), run_name="__main__")
+                self.assertEqual(boto.client.call_args.kwargs["region_name"], region or "ap-northeast-1")
+                boto.client.return_value.generate_presigned_url.assert_called_once_with(
+                    "put_object", Params={"Bucket": env["ET_S3_BUCKET"],
+                                          "Key": "transfer/terminal/release-abcdef.tgz"}, ExpiresIn=3600)
+                for path, key in (("/tmp/d.json", "src"), ("/tmp/s.json", "release")):
+                    commands = json.loads(outputs[path].getvalue())["commands"]
+                    self.assertIn(
+                        f"s3://deployment-test-bucket/transfer/terminal/{key}-abcdef.tgz", commands[3])
+                    self.assertIn(f"--region {region or 'ap-northeast-1'}", commands[3])
 
 
 class WrapperFlowTest(unittest.TestCase):

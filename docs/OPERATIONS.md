@@ -9,6 +9,13 @@ a tag is not the production deployment procedure. Use the
 
 ## How a live release is promoted
 
+Both the deployment wrapper and `deploy/mkdeploy.py` require `ET_S3_BUCKET`
+to name the operator's deployment bucket; there is no built-in bucket value.
+They share `ET_S3_REGION` (default: `ap-northeast-1`). For example, set
+`ET_S3_BUCKET="<deployment-bucket>"` and `ET_S3_REGION="<bucket-region>"`
+in the operator's environment before running either tool. Missing or empty
+`ET_S3_BUCKET` stops the tool before any AWS operation.
+
 1. For a separately authorized deployment, the operator uses the
    [deployment wrapper](../deploy/et-git.sh). Its `deploy` subcommand resolves
    a ref in the **internal** Git repository, not the public GitHub repository.
