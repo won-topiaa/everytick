@@ -5,7 +5,7 @@ const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 export interface QuoteKeyOpts {
   inputMint: string;
   outputMint: string;
-  atoms: number;
+  atoms: number | string;
   slippageBps: number;
 }
 
@@ -23,6 +23,26 @@ export function quoteCacheKey(opts: QuoteKeyOpts): string {
   return `${opts.inputMint}:${opts.outputMint}:${opts.atoms}:${opts.slippageBps}`;
 }
 
+/** Both warm and network answers use the original server timestamp, not the time the UI read them. */
+export function ticketQuoteExpiry(q: Quote & { seal?: string; sealedAt?: number }, opts: QuoteKeyOpts, now = Date.now()): number {
+  const positiveAtoms = (s: unknown) => typeof s === "string" && /^[1-9]\d{0,19}$/.test(s);
+  if (typeof q.seal !== "string" || !q.seal || typeof q.sealedAt !== "number" || !Number.isFinite(q.sealedAt)
+    || !positiveAtoms(q.inAmount) || !positiveAtoms(q.outAmount) || !positiveAtoms(q.otherAmountThreshold)
+    || !Array.isArray(q.routePlan) || (!q.routePlan.length && q.aggregator !== "dflow")) {
+    throw Error("Incomplete quote. Request a new one.");
+  }
+  const expires = Math.min(now, q.sealedAt) + 30_000;
+  if (now >= expires || q.sealedAt > now + 60_000) throw Error("Quote expired. Request a new one.");
+  // requested is the gross ticket size; the router's inAmount excludes any input-side fee.
+  const fee = q.fee?.side === "buy" ? q.fee.atoms ?? q.fee.lamports : 0;
+  if (q.inputMint !== opts.inputMint || q.outputMint !== opts.outputMint || q.requested !== String(opts.atoms)
+    || q.slippageBps !== opts.slippageBps || !Number.isSafeInteger(fee) || fee < 0
+    || BigInt(q.inAmount) + BigInt(fee) !== BigInt(q.requested)) {
+    throw Error("Quote does not match this order.");
+  }
+  return expires;
+}
+
 /**
  * Pre-warms `/api/swap/quote` in RAM (4.5s TTL) on Buy-button / card hover so 1-click Instant Buy
  * and Trade screen initial quotes resolve in 0ms without a second network round-trip.
@@ -31,7 +51,7 @@ export function prefetchSwapQuote(
   opts: QuoteKeyOpts,
   fetcher: typeof fetch = fetch,
 ): Promise<Quote | null> {
-  if (!(opts.atoms > 0) || !opts.inputMint || !opts.outputMint || opts.inputMint === opts.outputMint) {
+  if (!(Number(opts.atoms) > 0) || !opts.inputMint || !opts.outputMint || opts.inputMint === opts.outputMint) {
     return Promise.resolve(null);
   }
   const key = quoteCacheKey(opts);

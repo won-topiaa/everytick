@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
 import test from "node:test";
+import { compileUniversalIntent } from "../../intent/model/universal-compiler.ts";
 import type { Pos, Resting } from "./account.ts";
 import {
   canonicalIntentPermitMessage,
@@ -72,6 +73,22 @@ test("shouldTriggerIntent fires accurately on limit, stop, stop-limit, and trail
   trailSell = { ...trailSell, peakPrice: r1.peakPrice, price: r1.triggerPrice };
   const r2 = shouldTriggerIntent(trailSell, { mark: 107.75 });
   assert.equal(r2.triggered, true);
+});
+
+test("the price watcher cannot fire a compiled event-conditioned BTC stop", () => {
+  const { execution } = compileUniversalIntent("if Fed odds go above 90% short BTC $300, take profit 5%", {
+    markets: [{ symbol: "BTC", mark: 92400, maxLeverage: 25 }], lendPools: [], multiplyPools: [],
+    predictEvents: [{ provider: "polymarket", eventId: "fed", marketId: "test",
+      title: "Fed Decision in December?", outcome: "Rate increase", yes: .2, no: .8 }],
+  });
+  assert.equal(execution.route, "perp_event_trigger");
+  assert.equal(execution.side, "short");
+  assert.equal(execution.eventCondition?.currentProb, .2);
+  assert.equal(execution.eventCondition?.thresholdProb, .9);
+  const stop = sampleIntent({ symbol: execution.symbol, side: execution.side, kind: "stop", price: 92400 });
+  const marks = [92500, 92400, 92300];
+  assert.deepEqual(marks.map(mark => shouldTriggerIntent(stop, { mark }).triggered), [false, true, true]);
+  assert.deepEqual(marks.map(mark => shouldTriggerIntent({ ...stop, eventCondition: execution.eventCondition }, { mark }).triggered), [false, false, false]);
 });
 
 test("exitExecutionPlan enforces Reduce-Only Limit for TP and Market (or explicit slLimit) for SL", () => {

@@ -144,6 +144,8 @@ export function shouldTriggerIntent(
   intent: PerpIntent,
   snap: { mark: number | null; bid?: number | null; ask?: number | null; last?: number | null },
 ): { triggered: boolean; refPrice: number | null; updatedPeak?: number; updatedPrice?: number } {
+  // Only the server's event watcher has a live probability; the stored price is a sizing reference.
+  if (intent.eventCondition) return { triggered: false, refPrice: null };
   if (!(Number.isFinite(intent.price) && intent.price > 0) || !(Number.isFinite(intent.size) && intent.size > 0)) {
     return { triggered: false, refPrice: null };
   }
