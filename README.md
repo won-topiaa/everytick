@@ -11,21 +11,30 @@ price move without copying the mint address between a scanner, a chart and a swa
 
 ![NVDAx candlestick chart above recent swaps, with the swap ticket on the right and no wallet connected](docs/images/nvdax-terminal.png)
 
-*The live terminal on December 9, 2026. NVDAx is an example; the market figures change.*
+*NVDAx in the live terminal. Compare a candle with the swaps beneath it, then read the route, fee and price impact in the ticket on the right, all for the same token.*
 
-## What you can do
+## Inside the terminal
 
-| Task | In the terminal |
+These screenshots were taken on December 9, 2026, without connecting a wallet. Market figures are snapshots, not live quotes.
+
+| Trenches · Screen a launch | Stocks & Pre-IPO · Compare markets |
 | --- | --- |
-| Discover markets | Follow launches through graduation in **Trenches**, filter tokens in **Explore**, or browse **Stocks & Pre-IPO**. |
-| Research a token | Compare candles, trades and pool liquidity. Inspect holder connections in **Bubble Map** or ask about a selected chart period with **Chart Ask**. |
-| Follow activity | **Wallet Tracker** shows recent activity for addresses you follow. **X Callouts** pairs X links from token profiles with market headlines. |
-| Plan a trade | Use the **Intent Engine** to turn a sentence into a plan for review, or go straight to a token's swap ticket to inspect its quote, fees and slippage. |
+| ![Trenches with three launch stages, per-column search fields and holder and mint badges](docs/images/trenches-filtered-live.png) | ![Pre-IPO token cards above sector filters and a stock table with volume and liquidity columns](docs/images/stocks-preipo-live.png) |
+| Each stage has its own search: `cat` narrows *Newly created* and `TIME` narrows *Graduated*. With Anti-Bot selected, you can still check the top ten holders' share, the developer's share and mint permissions on individual cards when those data are available. | Pre-IPO cards sit above a sector filter and tokenized-stock table. Compare volume with liquidity, then open a card or row in the same chart and ticket used for new launches. |
+
+| Bubble Map · Inspect concentration | Intent Engine · Review the plan |
+| --- | --- |
+| ![NVDAx Bubble Map with a selected 5.1% holder and two other wallets highlighted](docs/images/bubble-map-selected-live.png) | ![Intent Engine shows a sample SOL-to-USDC sale, a failed live compile and disabled execution](docs/images/intent-live.png) |
+| Open the map from the chart to see relationships a ranked holder list misses. Here the selected NVDAx holder had 5.1% of supply; with two wallets linked by a common funder, the group held 6.3%. | The preview interprets the sentence as **$50 worth of SOL** to sell for USDC, so you can check the amount and direction. Live compilation was unavailable in this capture: the price is sample data, execution was disabled and no trade was sent. |
+
+For ongoing research, use **Explore** to filter tokens, **Wallet Tracker** to
+follow activity at selected addresses, or **X Callouts** to see links from token
+profiles alongside market headlines.
 
 ## Try it without placing a trade
 
 1. In **Trenches**, open a token in the **About to graduate** column.
-2. Compare the last few candles with the trades below them. Open **Bubble Map** to see which large holders are connected by transfers or a shared funding wallet.
+2. Compare the recent candles with the trades below them. Open **Bubble Map** and select a holder to inspect its share.
 3. In the [Intent Engine](https://everytick.xyz/intent), enter `sell SOL $50 spot, no leverage` and choose **Compile**. Check that the plan says **$50 worth of SOL**, not 50 SOL; compiling sends no order.
 
 ## Know what you're looking at
