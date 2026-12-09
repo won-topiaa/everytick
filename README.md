@@ -22,10 +22,11 @@ These screenshots were taken on December 9, 2026, without connecting a wallet. M
 | ![Trenches with three launch stages, per-column search fields and holder and mint badges](docs/images/trenches-filtered-live.png) | ![Pre-IPO token cards above sector filters and a stock table with volume and liquidity columns](docs/images/stocks-preipo-live.png) |
 | Each stage has its own search: `cat` narrows *Newly created* and `TIME` narrows *Graduated*. With Anti-Bot selected, you can still check the top ten holders' share, the developer's share and mint permissions on individual cards when those data are available. | Pre-IPO cards sit above a sector filter and tokenized-stock table. Compare volume with liquidity, then open a card or row in the same chart and ticket used for new launches. |
 
-| Bubble Map · Inspect concentration | Intent Engine · Review the plan |
-| --- | --- |
-| ![NVDAx Bubble Map with a selected 5.1% holder and two other wallets highlighted](docs/images/bubble-map-selected-live.png) | ![Intent Engine shows a sample SOL-to-USDC sale, a failed live compile and disabled execution](docs/images/intent-live.png) |
-| Open the map from the chart to see relationships a ranked holder list misses. Here the selected NVDAx holder had 5.1% of supply; with two wallets linked by a common funder, the group held 6.3%. | The preview interprets the sentence as **$50 worth of SOL** to sell for USDC, so you can check the amount and direction. Live compilation was unavailable in this capture: the price is sample data, execution was disabled and no trade was sent. |
+### Bubble Map · Inspect concentration
+
+![NVDAx Bubble Map with a selected 5.1% holder and two other wallets highlighted](docs/images/bubble-map-selected-live.png)
+
+Open the map from the chart to see relationships a ranked holder list misses. Here the selected NVDAx holder had 5.1% of supply; with two wallets linked by a common funder, the group held 6.3%.
 
 For ongoing research, use **Explore** to filter tokens, **Wallet Tracker** to
 follow activity at selected addresses, or **X Callouts** to see links from token
