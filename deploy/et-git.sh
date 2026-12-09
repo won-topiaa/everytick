@@ -13,14 +13,14 @@
 set -euo pipefail
 
 PRIMARY_REGION="${ET_PRIMARY_REGION:-eu-central-1}"
-PRIMARY_ID="${ET_PRIMARY_ID:-i-09f0f04863ca19423}"
+PRIMARY_ID="${ET_PRIMARY_ID:?Set ET_PRIMARY_ID to the primary instance ID}"
 STANDBY_REGION="${ET_STANDBY_REGION:-ap-northeast-1}"
-STANDBY_ID="${ET_STANDBY_ID:-i-0016f08d50866db2d}"
+STANDBY_ID="${ET_STANDBY_ID:?Set ET_STANDBY_ID to the standby instance ID}"
 S3_BUCKET="${ET_S3_BUCKET:?Set ET_S3_BUCKET to the deployment bucket}"
 S3_REGION="${ET_S3_REGION:-ap-northeast-1}"
 S3_GIT="s3://${S3_BUCKET}/transfer/state/git"
 S3_REL="s3://${S3_BUCKET}/transfer/state/releases"
-CF_DIST="${ET_CF_DIST:-E3KOS3KC2FYLML}"
+CF_DIST="${ET_CF_DIST:?Set ET_CF_DIST to the CloudFront distribution ID}"
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "Missing required command: $1" >&2; exit 1; }; }
 need aws; need git; need python3

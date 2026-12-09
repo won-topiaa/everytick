@@ -11,6 +11,8 @@ a tag is not the production deployment procedure. Use the
 
 Both the deployment wrapper and `deploy/mkdeploy.py` require `ET_S3_BUCKET`
 to name the operator's deployment bucket; there is no built-in bucket value.
+The wrapper also requires `ET_PRIMARY_ID`, `ET_STANDBY_ID` and `ET_CF_DIST`
+(the primary and standby instance IDs and the CloudFront distribution ID).
 They share `ET_S3_REGION` (default: `ap-northeast-1`). For example, set
 `ET_S3_BUCKET="<deployment-bucket>"` and `ET_S3_REGION="<bucket-region>"`
 in the operator's environment before running either tool. Missing or empty

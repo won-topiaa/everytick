@@ -709,10 +709,20 @@ class TransitionTest(unittest.TestCase):
 
 
 class DeploymentConfigTest(unittest.TestCase):
+    def test_wrapper_requires_infrastructure_ids_before_aws(self):
+        base = {"PATH": SYSTEM_PATH, "ET_S3_BUCKET": "deployment-test-bucket", "ET_PRIMARY_ID": "i-primary-test", "ET_STANDBY_ID": "i-standby-test", "ET_CF_DIST": "EDISTTEST"}
+        for name in ("ET_PRIMARY_ID", "ET_STANDBY_ID", "ET_CF_DIST"):
+            with self.subTest(name=name):
+                env = {k: v for k, v in base.items() if k != name}
+                result = subprocess.run(["bash", str(HERE / "et-git.sh"), "status"],
+                                        env=env, text=True, capture_output=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"Set {name}", result.stderr)
+
     def test_wrapper_requires_explicit_bucket_before_aws(self):
         for bucket in (None, ""):
             with self.subTest(bucket=bucket):
-                env = {"PATH": SYSTEM_PATH}
+                env = {"PATH": SYSTEM_PATH, "ET_PRIMARY_ID": "i-primary-test", "ET_STANDBY_ID": "i-standby-test", "ET_CF_DIST": "EDISTTEST"}
                 if bucket is not None:
                     env["ET_S3_BUCKET"] = bucket
                 result = subprocess.run(["bash", str(HERE / "et-git.sh"), "status"],
@@ -794,7 +804,8 @@ class WrapperFlowTest(unittest.TestCase):
         (self.state / "config.json").write_text(json.dumps(config))
         env = {"PATH": f"{self.bindir}:{SYSTEM_PATH}", "HOME": str(self.root), "TMPDIR": str(self.root),
                "ET_AWS_CONFIG": str(self.state / "config.json"), "ET_AWS_STATE": str(self.state),
-               "ET_S3": str(self.s3), "ET_S3_BUCKET": "everytick-deploy-test"}
+               "ET_S3": str(self.s3), "ET_S3_BUCKET": "everytick-deploy-test",
+               "ET_PRIMARY_ID": "i-primary-test", "ET_STANDBY_ID": "i-standby-test", "ET_CF_DIST": "EDISTTEST"}
         return subprocess.run(["bash", str(HERE / "et-git.sh"), "deploy", "main"], env=env, text=True,
                               capture_output=True, timeout=300)
 
