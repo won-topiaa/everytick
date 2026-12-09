@@ -1,14 +1,31 @@
 # Everytick
 
-Everytick is a Solana trading terminal for researching a token and reviewing a
-swap without copying its mint address between apps.
+**Everytick is a live Solana trading terminal. In one screen you can find a token,
+check who holds it and whether it looks risky, and review a swap before your own
+wallet signs it.**
+
+Trading a new Solana token usually means copying its address between a launch
+site, a chart site, a holder explorer and a swap app. Everytick puts those steps
+in one place, for memecoins as well as tokenized stocks and Pre-IPO tokens.
+
+| At a glance | |
+| --- | --- |
+| Status | Live on Solana mainnet at [everytick.xyz](https://everytick.xyz/os). Browsing needs no wallet. |
+| Built for | Solana traders who screen new launches and tokenized stocks before buying |
+| Custody | Non-custodial. The server builds unsigned transactions; the user's wallet signs and sends them. |
+| Swaps | Routed through Jupiter; the ticket shows route, fee and price impact before signing. |
+| Data | Solana RPC plus a Yellowstone gRPC stream that detects new launchpad mints as they are created |
+| Stack | Next.js and TypeScript, `@solana/kit` and `@solana/web3.js`, Node.js 24 |
+| Hackathon | Superteam Korea, Solana Venture track ([submission](https://github.com/won-topiaa/everytick/releases/tag/v0.1.0-hackathon)) |
+| This repository | Server side only (API, research, Intent, relay, operations) with 1,098 tests. See [Source scope](#source-scope). |
 
 ## Why Everytick
 
-- Compare a token's chart with recent swaps, then review the quote in the ticket beside it.
-- Follow launches from creation to graduation with holder concentration and mint permissions on the cards.
-- Browse tokenized stocks and Pre-IPO tokens, then open either in the same terminal.
-- Open **Bubble Map** from the chart to see which large holders are linked and how much they hold together.
+- **Research and trade in one view.** A token's chart, recent swaps and the swap ticket sit side by side.
+- **Screen launches early.** Trenches follows new tokens from creation to graduation, with holder concentration and mint permissions on each card.
+- **Stocks and Pre-IPO in the same terminal.** Tokenized stocks and Pre-IPO tokens open with the same chart, holders and ticket as any other token.
+- **See linked holders.** Bubble Map shows which large holders were funded by the same wallet and how much they hold together.
+- **Type a trade in plain words.** The Intent Engine turns an instruction such as `at $68 long SOL 5x $300` into a plan you can review. It is a deterministic parser, not an LLM, and a preview never places an order.
 
 **[Open the terminal — no wallet needed to browse](https://everytick.xyz/os)** ·
 [Pitch deck (PDF)](https://github.com/won-topiaa/everytick/releases/download/v0.1.0-hackathon/everytick-pitch-en.pdf) ·
@@ -43,6 +60,17 @@ profiles alongside market headlines.
 2. Select the stock name, not **Buy**, to open its chart. Compare the recent trades below the candles with the swap ticket on the right.
 3. Open **Bubble Map** and select a holder to inspect its share and any linked wallets. No wallet connection or signature is needed.
 
+## Terms used here
+
+| Term | Meaning |
+| --- | --- |
+| Trenches | Board of newly launched tokens, grouped by stage: new, close to graduating, and migrated (graduated) |
+| Graduation | When a launchpad token moves from its bonding curve to a regular liquidity pool |
+| Mint permissions | Whether the creator can still mint more tokens or freeze holders' balances |
+| Tokenized stock | A Solana token that tracks a listed share, such as NVDAx for NVIDIA |
+| Pre-IPO token | A token linked to a private company's value; it does not give shares or IPO allocation |
+| Swap ticket | The order panel showing the quote, route, fee and price impact before signing |
+
 ## Know what you're looking at
 
 **Markets and research.** Tokenized stocks carry issuer-specific rights, not
@@ -67,10 +95,24 @@ here, so the terminal itself cannot be built from this repository. Use the
 [live terminal](https://everytick.xyz/os) to try the product; see the
 [development guide](docs/DEVELOPMENT.md) for running the server-side checks.
 
+## Where the code is
+
+The browser interface and chart engine are not published, but the server code behind each feature is:
+
+| Feature | Server code |
+| --- | --- |
+| Swap quotes and unsigned transactions | [`features/spot/server/swap.ts`](features/spot/server/swap.ts), [`app/api/swap/`](app/api/swap), [`relay/server.mjs`](relay/server.mjs) |
+| Launch detection for Trenches | [`features/spot/server/geyser.ts`](features/spot/server/geyser.ts), [`app/api/tokens/`](app/api/tokens) |
+| Holders and Bubble Map | [`features/asset/server/holders.ts`](features/asset/server/holders.ts), [`features/asset/server/bubbles.ts`](features/asset/server/bubbles.ts) |
+| Tokenized stocks and Pre-IPO | [`features/stocks/server/`](features/stocks/server), [`features/markets/server/preipo.ts`](features/markets/server/preipo.ts) |
+| Intent Engine | [`features/intent/model/`](features/intent/model), [`app/api/swap/txi/compile/route.ts`](app/api/swap/txi/compile/route.ts) |
+| Chart Ask (stock research answers) | [`features/ask/server/`](features/ask/server) |
+| Wallet Tracker | [`features/wallet/server/watch.ts`](features/wallet/server/watch.ts) |
+
 ## Repository guide
 
 - [Architecture](docs/ARCHITECTURE.md) and [development](docs/DEVELOPMENT.md) — request flow, setup and tests.
-- [Intent Engine](https://everytick.xyz/intent) — translates a trading instruction into a plan for review. A preview is not an order; execution requires a matching, current live plan.
+- [Intent Engine](https://everytick.xyz/intent) — try it live. Execution requires a matching, current live plan.
 - [HTTP routes](docs/API.md) — contracts for external callers, including legacy market data. For programmatic swaps, see the [versioned trading API](https://everytick.xyz/docs/trading-api).
 - [Deployment and operations](docs/OPERATIONS.md) — health checks, live releases and rollback.
 - [Contributing](CONTRIBUTING.md) and [security](SECURITY.md) — propose a change or report a vulnerability privately.
