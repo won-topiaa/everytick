@@ -31,6 +31,10 @@ market data was unavailable. A spot sale such as `sell SOL $50 spot, no leverage
 sells **$50 worth** of the token at the compiled price, rounded down to whole
 base units. The later swap quote determines the expected proceeds.
 
+In split web/worker deployments, Intent compilation reads current market marks
+from the web process, not the worker's disk-only market list. An unavailable
+feed must not extend an expired cached snapshot into an executable plan.
+
 In the Trench ticket, the dollar balance includes wallet USDG and free margin;
 it is not all spendable USDC. When funding a USDC buy requires a conversion or
 withdrawal, the app checks the resulting wallet USDC before preparing the buy.

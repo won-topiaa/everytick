@@ -44,11 +44,13 @@ export function liveMarkets(): MarketRow[] {
   return state.rows;
 }
 
-export async function ensureLiveMarkets(): Promise<MarketRow[]> {
+export async function ensureLiveMarkets({ allowStale = true }: { allowStale?: boolean } = {}): Promise<MarketRow[]> {
   if (ROLE !== "worker") return live().list();
   startWorkerPoll();
   if (state.rows.length && Date.now() - state.at <= CACHE_MS) return state.rows;
-  return refreshFromWeb();
+  const rows = await refreshFromWeb();
+  if (!allowStale && Date.now() - state.at > CACHE_MS) throw new Error("Live market data unavailable.");
+  return rows;
 }
 
 export function matchMarketSymbol(raw: string, rows?: readonly MarketRow[]): string {
