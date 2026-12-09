@@ -18,7 +18,7 @@ in one place, for memecoins as well as tokenized stocks and Pre-IPO tokens.
 | Data | Solana RPC plus a Yellowstone gRPC stream that detects new launchpad mints as they are created |
 | Stack | Next.js and TypeScript, `@solana/kit` and `@solana/web3.js`, Node.js 24 |
 | Hackathon | Superteam Korea, Solana Venture track ([submission](https://github.com/won-topiaa/everytick/releases/tag/v0.1.0-hackathon)) |
-| This repository | Server side only (API, research, Intent, relay, operations) with 1,098 tests. See [Source scope](#source-scope). |
+| Code | API, market research, Intent Engine, trading relay and operations, with 1,098 tests. See [Where the code is](#where-the-code-is). |
 
 ## Why Everytick
 
@@ -28,7 +28,7 @@ in one place, for memecoins as well as tokenized stocks and Pre-IPO tokens.
 - **See linked holders.** Bubble Map shows which large holders were funded by the same wallet and how much they hold together.
 - **Ask about the chart.** Select a period and ask what happened. Ask explains the chart data and searches market news, citing sources and dates.
 - **Fund, trade and manage in place.** Create an embedded wallet or connect your own, add funds by card, Apple Pay or bank where available, and set optional take-profit and stop-loss rules.
-- **Type a trade in plain words.** The Intent Engine turns an instruction such as `at $68 long SOL 5x $300` into a single- or multi-step plan you can review. It is a deterministic parser, not an LLM, and a preview never places an order.
+- **Type a trade in plain words.** The [Intent Engine](https://everytick.xyz/intent) turns an instruction such as `at $68 long SOL 5x $300` into a single- or multi-step plan you can review. It is a deterministic parser, not an LLM, and a preview never places an order.
 
 **[Open the terminal — no wallet needed to browse](https://everytick.xyz/os)** ·
 [Pitch deck (PDF)](https://github.com/won-topiaa/everytick/releases/download/v0.1.0-hackathon/everytick-pitch-en.pdf) ·
@@ -78,29 +78,17 @@ profiles alongside market headlines.
 
 **Markets and research.** Tokenized stocks carry issuer-specific rights, not
 direct brokerage ownership. A Pre-IPO token does not guarantee private shares
-or an IPO allocation. Chart Ask requires a signed-in wallet, a supported stock
-or Pre-IPO token and an enabled service. Check its sources: a headline does not
+or an IPO allocation. Ask requires a signed-in wallet and works on
+supported stocks and Pre-IPO tokens. Check its sources: a headline does not
 establish what caused a price move. [Markets and research](docs/features/MARKETS.md).
 
 **Orders and funding.** Everytick builds a standard swap; your wallet signs it.
 Take-profit and stop-loss rules need an open terminal tab, current prices,
 a usable quote and a signing wallet; they do not guarantee an exit.
-**Add funds → Card / Bank** offers
-provider funding and a MoonPay link for Solana USDC. Availability, verification,
-fees and limits depend on your region and the provider. [Wallet and trading details](docs/features/TRADING.md).
-
-## Source scope
-
-This public repository contains the server side of Everytick: API routes, market,
-Ask, Intent and wallet-data logic, the trading relay, deployment and operations
-scripts, and their tests. The browser interface and chart engine are not published
-here, so the terminal itself cannot be built from this repository. Use the
-[live terminal](https://everytick.xyz/os) to try the product; see the
-[development guide](docs/DEVELOPMENT.md) for running the server-side checks.
+Funding availability, verification, fees and limits depend on your region and
+the provider. [Wallet and trading details](docs/features/TRADING.md).
 
 ## Where the code is
-
-The browser interface and chart engine are not published, but the server code behind each feature is:
 
 | Feature | Server code |
 | --- | --- |
@@ -111,17 +99,15 @@ The browser interface and chart engine are not published, but the server code be
 | Holders and Bubble Map | [`features/asset/server/holders.ts`](features/asset/server/holders.ts), [`features/asset/server/bubbles.ts`](features/asset/server/bubbles.ts) |
 | Tokenized stocks and Pre-IPO | [`features/stocks/server/`](features/stocks/server), [`features/markets/server/preipo.ts`](features/markets/server/preipo.ts) |
 | Intent Engine | [`features/intent/model/`](features/intent/model), [`app/api/swap/txi/compile/route.ts`](app/api/swap/txi/compile/route.ts) |
-| Chart Ask (stock research answers) | [`features/ask/server/`](features/ask/server) |
+| Ask | [`features/ask/server/`](features/ask/server) |
 | Wallet Tracker | [`features/wallet/server/watch.ts`](features/wallet/server/watch.ts) |
 
 ## Repository guide
 
 - [Architecture](docs/ARCHITECTURE.md) and [development](docs/DEVELOPMENT.md) — request flow, setup and tests.
-- [Intent Engine](https://everytick.xyz/intent) — try it live. Execution requires a matching, current live plan.
-- [HTTP routes](docs/API.md) — contracts for external callers, including legacy market data. For programmatic swaps, see the [versioned trading API](https://everytick.xyz/docs/trading-api).
+- [HTTP routes](docs/API.md) — contracts for external callers. For programmatic swaps, see the [versioned trading API](https://everytick.xyz/docs/trading-api).
 - [Deployment and operations](docs/OPERATIONS.md) — health checks, live releases and rollback.
 - [Contributing](CONTRIBUTING.md) and [security](SECURITY.md) — propose a change or report a vulnerability privately.
 
-The [Superteam Korea hackathon submission](https://github.com/won-topiaa/everytick/releases/tag/v0.1.0-hackathon)
-is the **Solana Venture track** snapshot. It includes the submitted deck; `main`
-continues beyond that tag.
+The [hackathon submission tag](https://github.com/won-topiaa/everytick/releases/tag/v0.1.0-hackathon)
+holds the submitted snapshot and deck; `main` continues beyond it.

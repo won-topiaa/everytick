@@ -19,9 +19,7 @@ Without the relevant services, some panels will be empty or report errors.
 
 ## Run locally
 
-This repository publishes the server side only. The browser interface and chart
-engine are not included, so `npm run dev` and `npm run build` do not produce the
-terminal; use <https://everytick.xyz/os> to try it.
+To try the terminal, use <https://everytick.xyz/os>.
 
 From the repository root, install from the lockfile with the same peer-dependency
 mode as the production installer, then run the checks below:
@@ -37,8 +35,7 @@ npm test
 ```
 
 This runs the checked-in TypeScript tests under `features/` and `lib/` using Node's
-test runner. Some modules that depend on the unpublished chart engine are not
-self-contained here.
+test runner.
 
 ## Repository map
 

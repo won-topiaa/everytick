@@ -4,8 +4,7 @@
 
 The judging terminal is a Next.js App Router application. Opening `/os` renders
 the trench terminal. Selecting a token opens its chart,
-research panels and order ticket in the same terminal. The browser interface and
-chart engine are not published in this repository; the server side is. The
+research panels and order ticket in the same terminal. The
 [in-app documentation](../features/docs/content.ts) also covers the wider product,
 including board and block interfaces; it is not the route map for `/os`.
 
