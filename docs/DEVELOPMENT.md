@@ -141,7 +141,8 @@ interactive flows. Review each script and its dependencies before running it.
 | `scripts/` | Build assembly, diagnostics and browser checks |
 
 For the hosted trading API, see the [product API documentation](https://everytick.xyz/docs/trading-api).
-Do not treat every internal `/api/*` route as a stable public API.
+Do not treat every internal `/api/*` route as a stable public API. Routes that outside
+callers already use are listed in [HTTP routes for outside callers](API.md).
 
 ## Legacy devnet code
 
