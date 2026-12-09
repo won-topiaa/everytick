@@ -8,8 +8,7 @@ lightweight-charts. The build uses Next.js standalone output.
 
 ## Before you start
 
-- Use **Node.js 24 LTS** and npm. Server modules use `node:sqlite`; the old README's
-  Node.js 20 guidance is no longer sufficient.
+- Use **Node.js 24 LTS** and npm. Server modules use the built-in `node:sqlite`.
 - You need network access to the market-data and Solana RPC providers. Provider
   availability, authentication and rate limits affect what works locally.
 - Use a writable local data directory. Do not copy production data, credentials or
@@ -20,10 +19,11 @@ Without the relevant services, some panels will be empty or report errors.
 
 ## Run locally
 
-From the repository root:
+From the repository root, install from the lockfile with the same peer-dependency
+mode as the production installer:
 
 ```bash
-npm ci
+npm ci --legacy-peer-deps
 ```
 
 Create an untracked `.env.local` with this starting configuration:
@@ -36,6 +36,7 @@ WEB_URL=http://127.0.0.1:3100
 ```
 
 Leave `ET_ROLE` unset for local development (see [Configuration](#configuration)).
+Use an absolute `DATA_DIR` if you run more than one process from different directories.
 
 `DATA_API_URL` is the Phoenix market-data API used by the current perps integration;
 it is also required by the transaction-builder process. The public Solana RPC endpoint
@@ -62,28 +63,32 @@ Changing only the RPC URL does not move venue integrations to another network.
 | `HELIUS_RPC` | Optional priority endpoint for the shared RPC client; required by some legacy devnet paths. Keep credential-bearing URLs server-side. |
 | `HELIUS_WS` | For paths using the Helius WebSocket helper; otherwise derived from `HELIUS_RPC`. |
 | `DATA_DIR` | Writable persistence directory. Set it explicitly: not every module has the same fallback. |
-| `ET_ROLE` | Leave unset locally: the process then runs as `all` (web and worker). Setting any value, including `all`, makes some server modules assume a split deployment with the web process on port 3110. |
-| `WEB_URL` | Base URL some server modules use to call this app's own routes. Without it they assume port `PORT` or 3000, so set it to `http://127.0.0.1:3100` for `npm run dev`. |
+| `ET_ROLE` | Leave unset locally for the combined `all` role. Production runs the same build with `web` and `worker` roles. |
+| `WEB_URL` | Base URL used by the relay and worker-side callers to reach web routes. The role helper defaults to port 3110; point it at port 3100 for `npm run dev`. |
 | `NEXT_PUBLIC_PRIVY_APP_ID` | Optional, build-time Privy app ID. Provider-backed login/funding needs a correctly configured provider app; this is not a server secret. |
 | `PORT`, `HOSTNAME` | Standalone server binding. Set explicitly when starting a build; `npm run dev` already sets port 3100. |
 | `APP_ROOT` | Root used to locate `relay/server.mjs`. Set to the checkout root when running the standalone build below. |
+| `ALPHA_GATE` | Unset for open judging access. Only the exact value `1` enables the tester gate; a working signing configuration is then required. This is separate from wallet sign-in. |
 
 Never put private keys, provider secrets or credential-bearing RPC URLs in
 `NEXT_PUBLIC_*` variables. `.env` and `.env.*` are ignored by Git; keep them untracked.
 
 ### Limits of this snapshot
 
-- The current terminal is `/os`. Older `/trade` links redirect there.
+- `/os` loads the Trenches terminal. Older `/trade` links redirect there; the board/block components in the repository are not its entry point.
 - `instrumentation.ts` starts background services and a transaction-builder child
   process. A missing `DATA_API_URL` causes that child to exit and restart.
 - Token discovery, holder relationships, research, swap routing and other integrations
   can require additional data services or provider configuration. The configuration
   above is not a complete setup for every block.
-- The source includes Ask UI, but `next.config.mjs` rewrites `/api/agent/*` to an
-  archived endpoint returning HTTP 410. Do not expect hosted Scout/Ask behavior locally.
-- The wallet code includes optional provider funding, but this snapshot does not
-  document a standalone partner USDC fiat on-ramp. A package dependency alone does
-  not establish that an integration is usable.
+- Stock and Pre-IPO Ask uses `/api/points/ask`. It requires a signed-in wallet,
+  `EVERYTICK_ASK=on`, a server-side `ANTHROPIC_API_KEY`, and positive
+  `EVERYTICK_ASK_DAILY` and `EVERYTICK_ASK_MONTHLY_USD` budgets. Leave it off
+  for ordinary local development. Conversational Scout and personal-agent routes
+  return HTTP 410; the deterministic decision and outlook routes are separate.
+- The account sheet implements provider funding and a direct MoonPay handoff for
+  Solana USDC. The checkout does not include provider accounts or a local fiat
+  processor. See [Wallet and trading](features/TRADING.md).
 
 ## Build and run the standalone app
 
@@ -92,14 +97,17 @@ Keep the same local configuration in place, then run from the checkout root:
 ```bash
 npm run build
 ./scripts/assemble.sh
-APP_ROOT="$PWD" DATA_DIR="$PWD/data" PORT=3100 HOSTNAME=127.0.0.1 npm start
+APP_ROOT="$PWD" DATA_DIR="$PWD/data" PORT=3100 HOSTNAME=127.0.0.1 \
+  node --env-file=.env.local .next/standalone/server.js
 ```
 
 `assemble.sh` copies `public/`, `.next/static/` and selected native dependencies into
 `.next/standalone/`. It replaces the existing assembled assets and removes any data
 directory inside the standalone output; keep persistent data outside it.
 
-The command above deliberately keeps the checkout available: the startup code spawns
+`npm start` runs that same server entry point when the environment is already set.
+The example explicitly loads the root `.env.local` before the standalone server
+changes its working directory. It keeps the checkout available: the startup code spawns
 `relay/server.mjs` from `APP_ROOT`. Copying only `.next/standalone/` to another machine
 is not a complete deployment recipe. Likewise, `npm run release` creates an archive
 in the parent directory but does not by itself package every supporting service.
@@ -121,8 +129,9 @@ interactive flows. Review each script and its dependencies before running it.
 
 | Path | What to look for |
 | --- | --- |
-| `app/os/page.tsx`, `features/os/` | Terminal entry point, boards and Ask UI |
-| `features/workspace/`, `ui/` | Workspace blocks and shared interface code |
+| `app/os/page.tsx`, `features/trench/` | Terminal entry point, discovery boards and token trade view |
+| `features/os/`, `features/workspace/`, `ui/` | Account sheet, board/block components and shared interface code |
+| `features/ask/`, `features/scout/` | Stock and Pre-IPO Ask; separate deterministic Scout research |
 | `features/charts/` | Chart rendering, data feeds and history |
 | `features/markets/`, `features/spot/`, `features/asset/` | Discovery, token swaps, holders, Bubble Map and research |
 | `features/perps/`, `features/wallet/` | Perps integrations, accounts and wallet approval flows |
