@@ -1,10 +1,48 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import { ACCOUNT, MENU, OLD_PAGES, SEARCH_PAGES, TOOLS, landingOf, menuFor, toolView } from "./sitemap.ts";
 import { parseTerminalRoute } from "../features/trench/model/navhistory.ts";
 
 const route = (href: string) => existsSync(new URL("../app" + href.split("?")[0] + "/page.tsx", import.meta.url));
+
+// Resolves a redirect with Next's own matcher, in the order the router applies next.config.mjs rules.
+const nextRequire = createRequire(import.meta.url);
+const { matchHas, prepareDestination } = nextRequire("next/dist/shared/lib/router/utils/prepare-destination.js");
+const { getPathMatch } = nextRequire("next/dist/shared/lib/router/utils/path-match.js");
+type RedirectRule = { source: string; destination: string; has?: unknown[]; missing?: unknown[] };
+async function redirectOf(href: string): Promise<string | null> {
+  const { default: config } = await import(new URL("../next.config.mjs", import.meta.url).href);
+  const url = new URL(href, "https://everytick.xyz");
+  const query = Object.fromEntries(url.searchParams);
+  for (const rule of (await config.redirects()) as RedirectRule[]) {
+    const params = getPathMatch(rule.source, { removeUnnamedParams: true, strict: true })(url.pathname);
+    const has = params && matchHas({ headers: { host: url.host } }, query, rule.has, rule.missing);
+    if (!has) continue;
+    const { parsedDestination } = prepareDestination({ appendParamsToQuery: false, destination: rule.destination, params: { ...params, ...has }, query });
+    const search = new URLSearchParams(parsedDestination.query).toString();
+    return parsedDestination.pathname + (search ? "?" + search : "");
+  }
+  return null;
+}
+
+test("old /trade links keep the redirects deploy/everytick-verify.sh requires and land explicitly", async () => {
+  const mint = "So11111111111111111111111111111111111111112";
+  const cases: [string, string, ReturnType<typeof parseTerminalRoute>][] = [
+    ["/trade?tab=maker", "add=maker", { tab: "trenches", token: null, unavailable: "Tool: maker" }],
+    ["/trade?market=SOL", "market=SOL", { tab: "trenches", token: null, unavailable: "Perpetual market: SOL" }],
+    ["/trade?spot=" + mint, "token=" + mint, { tab: "trenches", token: mint }],
+    ["/trade?tab=stocks", "tab=stocks", { tab: "stocks", token: null }],
+    ["/trade", "", { tab: "trenches", token: null }],
+  ];
+  for (const [from, expected, landing] of cases) {
+    const to = await redirectOf(from);
+    assert.ok(to !== null && to.startsWith("/os"), `${from} -> ${to}`);
+    assert.ok(to.includes(expected), `${from} -> ${to} must include ${expected}`);
+    assert.deepEqual(parseTerminalRoute(to.split("?")[1] || ""), landing, from);
+  }
+});
 
 test("all advertised destinations open a supported page or Trench tab", () => {
   for (const m of [...MENU, ...TOOLS, ...ACCOUNT, ...SEARCH_PAGES]) {

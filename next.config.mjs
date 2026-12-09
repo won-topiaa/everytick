@@ -32,12 +32,25 @@ const nextConfig = {
   // Every asset name carries this salt. Bump it to force every browser onto fresh files (used once, after an
   // error page was stored under an asset URL for a year).
   webpack(config) { config.output.hashSalt = "et-2026-11-10"; return config; },
-  // Pass the original query through unchanged. The terminal reads mint links and explains retired
-  // destinations; dropping a venue or guessing a mint from a ticker would change the instrument.
+  // The old terminal's address. Its links are answered by the router itself, before any page is rendered: a kept or
+  // shared link (/trade?market=NVDA) costs the server a header, not a render. The answer depends on the query and the
+  // edge keys this path without it, so the web server marks it never to be stored (deploy/nginx-everytick-xyz.conf,
+  // location = /trade); deploy/everytick-verify.sh checks these answers before a release goes live. The terminal
+  // explains retired tools and markets (features/trench/model/navhistory.ts); any other query passes through unchanged.
   async redirects() {
+    const q = (key, value) => [{ type: "query", key, ...(value ? { value } : {}) }];
+    const to = (has, destination) => ({ source: "/trade", ...(has ? { has } : {}), destination, permanent: false });
     return [
       { source: "/os", has: [{ type: "host", value: "docs.everytick.xyz" }], destination: "https://everytick.xyz/os", permanent: false },
-      { source: "/trade", destination: "/os", permanent: false },
+      to(q("ws", "(?<ws>.+)"), "/os?ws=:ws"),
+      to(q("spot", "(?<mint>[1-9A-HJ-NP-Za-km-z]{32,44})"), "/os?token=:mint"),
+      to(q("market", "(?<m>[A-Za-z0-9]{1,15})"), "/os?market=:m"),
+      to(q("venue", "[a-z]+:(?<m>[A-Za-z0-9]{1,15})"), "/os?market=:m"),
+      to(q("tab", "maker"), "/os?add=maker"),
+      to(q("tab", "board"), "/os?add=optboard"),
+      to(q("tab", "releases"), "/os?add=releases"),
+      to(q("tab", "venues"), "/os?add=venues"),
+      to(null, "/os"),
     ];
   },
   // The docs have an address of their own, docs.everytick.xyz: there a page is /perps, here it is /docs/perps.
