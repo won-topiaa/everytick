@@ -27,7 +27,7 @@ in one place, for memecoins as well as tokenized stocks and Pre-IPO tokens.
 - **Stocks and Pre-IPO in the same terminal.** Tokenized stocks and Pre-IPO tokens open with the same chart, holders and ticket as any other token.
 - **See linked holders.** Bubble Map shows which large holders were funded by the same wallet and how much they hold together.
 - **Ask about the chart.** Select a period and ask what happened. Ask explains the chart data and searches market news, citing sources and dates.
-- **Fund, trade and manage in place.** Create an embedded wallet or connect your own, add funds by card or bank where available, and set optional take-profit and stop-loss rules.
+- **Fund, trade and manage in place.** Create an embedded wallet or connect your own, add funds by card, Apple Pay or bank where available, and set optional take-profit and stop-loss rules.
 - **Type a trade in plain words.** The Intent Engine turns an instruction such as `at $68 long SOL 5x $300` into a single- or multi-step plan you can review. It is a deterministic parser, not an LLM, and a preview never places an order.
 
 **[Open the terminal — no wallet needed to browse](https://everytick.xyz/os)** ·
