@@ -58,19 +58,14 @@ a usable quote and a signing wallet; they do not guarantee an exit.
 provider funding and a MoonPay link for Solana USDC. Availability, verification,
 fees and limits depend on your region and the provider. [Wallet and trading details](docs/features/TRADING.md).
 
-## Run locally
+## Source scope
 
-Use **Node.js 24 LTS** and npm. From the repository root, create the untracked
-`.env.local` described in the [development guide](docs/DEVELOPMENT.md#run-locally), then:
-
-```bash
-npm ci --legacy-peer-deps
-npm run dev
-```
-
-Open <http://localhost:3100/os>. The example uses **Solana mainnet**, not a
-sandbox. Market panels depend on network access to RPC and data providers;
-installing the app alone does not reproduce hosted feeds, paid Ask or provider funding.
+This public repository contains the server side of Everytick: API routes, market,
+Ask, Intent and wallet-data logic, the trading relay, deployment and operations
+scripts, and their tests. The browser interface and chart engine are not published
+here, so the terminal itself cannot be built from this repository. Use the
+[live terminal](https://everytick.xyz/os) to try the product; see the
+[development guide](docs/DEVELOPMENT.md) for running the server-side checks.
 
 ## Repository guide
 
