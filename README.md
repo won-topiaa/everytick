@@ -1,5 +1,7 @@
 # Everytick
 
+🌐 **[everytick.xyz](https://everytick.xyz/)**
+
 **Everytick is a live Solana trading terminal. In one screen you can find a token,
 check who holds it and whether it looks risky, and review a swap before your own
 wallet signs it.**
