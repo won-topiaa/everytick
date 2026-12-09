@@ -21,6 +21,7 @@ import {
   parseSizingAlgebra,
   splitClauses,
 } from "./compositional-grammar.ts";
+import { SOL_MINT } from "../../wallet/model/send.ts";
 
 export type UniversalIntentKind =
   | "multi_step_pipeline"
@@ -103,6 +104,8 @@ export interface LiveSpotTokenSnap {
   name?: string;
   logo?: string | null;
   price?: number | null;
+  decimals?: number | null;
+  multiplier?: number | null;
 }
 
 export interface CompileContext {
@@ -111,6 +114,7 @@ export interface CompileContext {
   multiplyPools: LiveMultiplySnap[];
   predictEvents: LivePredictSnap[];
   resolvedSpot?: LiveSpotTokenSnap | null;
+  resolvedSpots?: Record<string, LiveSpotTokenSnap>;
 }
 
 export interface ExecutionSpec {
@@ -128,6 +132,9 @@ export interface ExecutionSpec {
     | "multi_step";
   symbol?: string;
   mint?: string;
+  spotPriceUsd?: number | null;
+  spotDecimals?: number | null;
+  spotMultiplier?: number | null;
   side?: "long" | "short" | "buy" | "sell" | "yes" | "no";
   amount: number;
   unit: "USDC" | "SOL" | "TOKEN";
@@ -330,6 +337,7 @@ const RE_PREDICT_WORDS = /예측|베팅|폴리마켓|칼시|확률|선거|대선
 const RE_CONDITION_CUE = /넘으면|이상이면|돌파하면|깨지면|이하이면|밑이면|내려가면|올라가면|되면|일\s*때|\bif\b|\bwhen\b|\bonce\b|\babove\b|\bbelow\b|\bcross(?:es)?\b|\bexceeds?\b|>|>=|<|<=/i;
 const RE_LONG = /\b(long|buy|bull|bullish|up|grab|scoop)\b|롱|매수|상승|오를|사줘|사자|사고|사서|진입|줍줍|물타기|긁어|담아|태워|박아/i;
 const RE_SHORT = /\b(short|sell|bear|bearish|down|dump)\b|숏|매도|하락|내릴|팔아|팔자|팔고|공매도|때려|털어/i;
+const RE_SELL = /팔아|팔자|팔고|매도|털어|\bsell\b/i;
 const RE_PERP_CUE = /\b(perp|perps|futures?|leverage|lev|phoenix)\b|선물|퍼프|배\s*(롱|숏)|레버리지|고배|저배|익절|손절|단타|스캘핑|스윙|\btp\b|\bsl\b/i;
 
 function extractLeverage(text: string): number | null {
@@ -464,7 +472,7 @@ function pickStakePool(pools: LiveLendSnap[], sym: string): LiveLendSnap | null 
 
 function pickTopMomentumPerp(markets: LiveMarketSnap[]): LiveMarketSnap {
   const active = markets.filter((m) => m.mark && m.mark > 0 && typeof m.changePct === "number");
-  if (!active.length) return findMarket(markets, "SOL") || { symbol: "SOL", mark: 72, changePct: 0, maxLeverage: 25 };
+  if (!active.length) return findMarket(markets, "SOL") || { symbol: "SOL", mark: null };
   return [...active].sort((a, b) => Math.abs(b.changePct || 0) - Math.abs(a.changePct || 0))[0];
 }
 
@@ -506,8 +514,12 @@ function compileSingleClause(
   const probCond = extractProbThreshold(text);
   const priceTrigger = extractPriceTrigger(text);
   const asset = extractAsset(text, ctx.markets);
-  const solMkt = findMarket(ctx.markets, "SOL") || { symbol: "SOL", mark: 72.14, changePct: 0, maxLeverage: 25 };
-  const btcMkt = findMarket(ctx.markets, "BTC") || { symbol: "BTC", mark: 92000, changePct: 0, maxLeverage: 25 };
+  const spotTok = asset && (ctx.resolvedSpots?.[asset.symbol] ??
+    (ctx.resolvedSpot?.symbol.replace(/^\$/, "").toUpperCase() === asset.symbol ? ctx.resolvedSpot : null));
+  const market = (symbol: string): LiveMarketSnap => findMarket(ctx.markets, symbol) || { symbol, mark: null };
+  const solMkt = market("SOL");
+  const solPrice = solMkt.mark && solMkt.mark > 0 ? solMkt.mark : NaN;
+  const usdBudget = (fallback: number) => amt?.unit === "SOL" ? Math.round(amt.amount * solPrice) : (amt?.amount || fallback);
   const bestYield = pickBestUsdcYield(ctx.lendPools);
   const topEvent = matchPredictEvent(text, ctx.predictEvents);
 
@@ -534,7 +546,7 @@ function compileSingleClause(
       execution: {
         route: "spot_swap",
         symbol: "SOL",
-        mint: "So11111111111111111111111111111111111111112",
+        mint: SOL_MINT,
         side: "buy",
         amount: starterUsd,
         unit: "USDC",
@@ -584,7 +596,7 @@ function compileSingleClause(
     };
     const cond = probCond || { operator: "gte" as const, thresholdProb: Math.min(0.95, Math.max(0.55, Number((ev.yes + 0.03).toFixed(2)))) };
     const targetSym = asset?.symbol || (/유가|원유|이란|전쟁|oil/i.test(text) ? "WTIOIL" : /나스닥|qqq/i.test(text) ? "QQQ" : "BTC");
-    const targetMkt = findMarket(ctx.markets, targetSym) || btcMkt;
+    const targetMkt = market(targetSym);
     const side: "long" | "short" = RE_SHORT.test(text) || RE_HEDGE.test(text) ? "short" : "long";
     const usdAmt = amt?.amount || 300;
     const useLev = lev || 3;
@@ -641,8 +653,8 @@ function compileSingleClause(
 
   // 3. Price-Conditioned Limit/Stop Trigger ("$68 오면 SOL 5배 롱 $300", "SOL 5% 빠지면 $200 줍줍")
   if (priceTrigger && !contrast.forceSpot) {
-    const mkt = (asset ? findMarket(ctx.markets, asset.symbol) : null) || solMkt;
-    const mark = mkt.mark && mkt.mark > 0 ? mkt.mark : 72;
+    const mkt = market(asset?.symbol || "SOL");
+    const mark = mkt.mark && mkt.mark > 0 ? mkt.mark : NaN;
     const triggerPx = priceTrigger.targetPrice
       ? priceTrigger.targetPrice
       : Number((mark * (priceTrigger.operator === "lte" ? 1 - (priceTrigger.pctMove || 5) / 100 : 1 + (priceTrigger.pctMove || 5) / 100)).toFixed(mark > 500 ? 1 : 2));
@@ -731,7 +743,7 @@ function compileSingleClause(
       || ctx.multiplyPools[0];
     const targetSym = pool?.symbol || sym;
     const useLev = Math.min(pool?.maxLeverage || 5, Math.max(1.5, lev || 3));
-    const usdAmt = amt?.unit === "SOL" && solMkt.mark ? Math.round(amt.amount * solMkt.mark) : (amt?.amount || 500);
+    const usdAmt = usdBudget(500);
     const apyStr = pool?.netApy != null ? `${(pool.netApy * 100).toFixed(1)}% Net APY` : `~${(6.8 * useLev - 2.1 * (useLev - 1)).toFixed(1)}% Est. APY`;
 
     return finish({
@@ -811,8 +823,7 @@ function compileSingleClause(
   if (RE_STAKE.test(text)) {
     const pool = pickStakePool(ctx.lendPools, asset?.symbol || "JITOSOL");
     const sym = pool?.symbol || "JitoSOL";
-    const solPx = solMkt.mark && solMkt.mark > 0 ? solMkt.mark : 72;
-    const solQty = amt?.unit === "USDC" ? Number((amt.amount / solPx).toFixed(2)) : (amt?.amount || 1);
+    const solQty = amt?.unit === "USDC" ? Number((amt.amount / solPrice).toFixed(2)) : (amt?.amount || 1);
     const apyStr = pool ? `${(pool.apy * 100).toFixed(2)}% APY` : "7.20% APY";
     return finish({
       kind: "stake",
@@ -989,7 +1000,7 @@ function compileSingleClause(
   // 10. RWA / Commodity / FX / Equity Delta-Neutral Hedge
   if (RE_HEDGE.test(text)) {
     const sym = asset?.symbol || "WTIOIL";
-    const mkt = findMarket(ctx.markets, sym) || findMarket(ctx.markets, "SOL") || solMkt;
+    const mkt = market(sym);
     const usdAmt = amt?.amount || 500;
     const fundAnn = mkt.funding != null ? `${(Math.abs(mkt.funding) * 24 * 365 * 100).toFixed(1)}% Carry` : "Delta ≈ 0";
     return finish({
@@ -1121,14 +1132,14 @@ function compileSingleClause(
     tpPct != null ||
     slPct != null ||
     RE_PERP_CUE.test(text) ||
-    RE_SHORT.test(text) ||
+    (RE_SHORT.test(text) && (!RE_SELL.test(text) || /\bshort\b|숏|공매도/i.test(text))) ||
     (asset?.isListedPerp && /^(OIL|GOLD|SILVER|EURUSD|SPACEX|ANTHROPIC|HYPE)$/.test(asset.symbol)),
   );
-  if (wantsPerp && (asset?.isListedPerp || !ctx.resolvedSpot)) {
-    const mkt = (asset ? findMarket(ctx.markets, asset.symbol) : null) || solMkt;
+  if (wantsPerp && (asset?.isListedPerp || !spotTok)) {
+    const mkt = market(asset?.symbol || "SOL");
     const side: "long" | "short" = RE_SHORT.test(text) && !RE_LONG.test(text) ? "short" : "long";
     const useLev = Math.min(mkt.maxLeverage || 25, lev || 5);
-    const usdAmt = amt?.unit === "SOL" && solMkt.mark ? Math.round(amt.amount * solMkt.mark) : (amt?.amount || 100);
+    const usdAmt = usdBudget(100);
     const useTp = contrast.forbidTp ? null : (tpPct ?? 8);
     const useSl = contrast.forbidSl ? null : (slPct ?? 3);
     const riskDisp = [useTp ? `TP +${useTp}% Limit` : null, useSl ? `SL −${useSl}%` : null].filter(Boolean).join(" · ");
@@ -1167,26 +1178,29 @@ function compileSingleClause(
   }
 
   // 14. Spot / Tokenized Stock / Long-Tail Token Trade
-  if (contrast.forceSpot || ctx.resolvedSpot || asset || RE_DISCOVERY.test(text)) {
-    const spotTok = ctx.resolvedSpot;
+  if (contrast.forceSpot || spotTok || asset || RE_DISCOVERY.test(text)) {
     const sym = spotTok?.symbol || asset?.symbol || "SOL";
     const mkt = findMarket(ctx.markets, sym);
-    const isSell = /팔아|팔자|팔고|매도|털어|\bsell\b/i.test(text) && !/사줘|사자|사서|매수|줍줍|\bbuy\b/i.test(text);
-    const usdAmt = amt?.unit === "SOL" && solMkt.mark ? Math.round(amt.amount * solMkt.mark) : (amt?.amount || 50);
-    const mint = spotTok?.mint || (sym === "SOL" ? "So11111111111111111111111111111111111111112" : undefined);
+    const isSell = RE_SELL.test(text) && !/사줘|사자|사서|매수|줍줍|\bbuy\b/i.test(text);
+    const usdAmt = usdBudget(50);
+    const mint = spotTok?.mint || (sym === "SOL" ? SOL_MINT : undefined);
+    const price = spotTok ? spotTok.price : mint === SOL_MINT ? mkt?.mark : null;
+    const nativeSize = isSell && mint === SOL_MINT && amt?.unit === "SOL";
+    const amount = nativeSize ? amt.amount : usdAmt;
+    const unit = nativeSize ? "SOL" : "USDC";
 
     return finish({
       kind: "spot_trade",
       categoryLabel: contrast.forceSpot ? "Spot Only · No Leverage" : "Unified Spot & Long-Tail",
       headline: `${isSell ? "Sell" : "Buy"} ${sym} Spot`,
-      subline: "Unified USDC buying power (auto-pulls free margin if needed) · 0-popup DFlow / Jupiter route",
+      subline: isSell ? "Exact-input sale from wallet to USDC · DFlow / Jupiter route" : "Unified USDC buying power (auto-pulls free margin if needed) · 0-popup DFlow / Jupiter route",
       matchedReason: spotTok ? "resolved on-chain mint" : contrast.forceSpot ? "negated leverage -> spot" : "spot match",
       tokens: [
         { type: "action", value: isSell ? "Sell" : "Buy", tone: isSell ? "down" : "up" },
-        { type: "amount", value: usdAmt, unit: "USDC", display: "$" + usdAmt },
-        { type: "text", value: "of" },
-        { type: "asset", symbol: sym, name: spotTok?.name, logo: logoFor(sym, spotTok?.logo), price: spotTok?.price ?? mkt?.mark, changePct: mkt?.changePct },
-        { type: "text", value: "using" },
+        { type: "amount", value: amount, unit, display: nativeSize ? `${amount} SOL` : `$${amount}` },
+        ...(nativeSize ? [] : [{ type: "text" as const, value: "of" }]),
+        { type: "asset", symbol: sym, name: spotTok?.name, logo: logoFor(sym, spotTok?.logo), price, changePct: mkt?.changePct },
+        { type: "text", value: isSell ? "for" : "using" },
         { type: "asset", symbol: "USDC", logo: logoFor("USDC") },
         { type: "text", value: "via" },
         { type: "venue", name: "Unified Spot", logo: logoFor("JUPITER") },
@@ -1195,9 +1209,12 @@ function compileSingleClause(
         route: "spot_swap",
         symbol: sym,
         mint,
+        spotPriceUsd: price,
+        spotDecimals: mint === SOL_MINT ? 9 : spotTok?.decimals,
+        spotMultiplier: mint === SOL_MINT ? 1 : spotTok?.multiplier,
         side: isSell ? "sell" : "buy",
-        amount: usdAmt,
-        unit: "USDC",
+        amount,
+        unit,
       },
       alternatives: [
         ...(mkt ? [{ label: `${sym} 5x Perp`, prompt: `${sym} 5x long $${usdAmt}, take profit 8%, stop loss 3%` }] : []),
@@ -1227,7 +1244,7 @@ function compileSingleClause(
     execution: {
       route: hot.symbol === "SOL" ? "spot_swap" : "perp_market",
       symbol: hot.symbol,
-      mint: hot.symbol === "SOL" ? "So11111111111111111111111111111111111111112" : undefined,
+      mint: hot.symbol === "SOL" ? SOL_MINT : undefined,
       side: hot.symbol === "SOL" ? "buy" : "long",
       amount: starterUsd,
       unit: "USDC",

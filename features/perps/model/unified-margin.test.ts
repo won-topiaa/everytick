@@ -1,6 +1,30 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { computeMarginPullPlan, readFreeCrossUsdc } from "./unified-margin.ts";
+import { computeMarginPullPlan, fundWalletUsdc, readFreeCrossUsdc } from "./unified-margin.ts";
+
+test("confirmed wallet USDC (not the conversion input or estimated withdrawal) gates orders", async () => {
+  const opts = { neededUsdc: 50, walletUsdc: 0, freeMarginUsdc: 100 };
+  for (const confirmed of [[0, 0], [0, 49, 49], [0, 49, 50.01], [0, 50]]) {
+    const usdc = [...confirmed], actions: string[] = [];
+    const order = fundWalletUsdc(opts, {
+      balances: async () => ({ usdc: usdc.shift()!, usdg: 100 }),
+      convert: async amount => { actions.push("convert"); assert.equal(amount, 50.01); },
+      pull: async amount => { actions.push("pull"); assert.equal(amount, 1.01); return { pulled: amount, sig: "fixture" }; },
+    });
+    if (confirmed.at(-1)! < opts.neededUsdc) await assert.rejects(order, /not yet available/);
+    else await order;
+    assert.deepEqual(actions, confirmed.length === 2 ? ["convert"] : ["convert", "pull"]);
+    assert.deepEqual(usdc, []);
+  }
+});
+
+test("changed orders and unavailable balance reads cannot start conversion or move collateral", async () => {
+  const forbidden = async () => assert.fail("funding should not start");
+  const opts = { neededUsdc: 50, walletUsdc: 0, freeMarginUsdc: 100 };
+  await assert.rejects(fundWalletUsdc(opts, { balances: async () => { throw Error("offline"); }, pull: forbidden, convert: forbidden }), /offline/);
+  await assert.rejects(fundWalletUsdc(opts, { balances: async () => ({ usdc: 0, usdg: 100 }),
+    checkCurrent: () => { throw Error("changed"); }, pull: forbidden, convert: forbidden }), /changed/);
+});
 
 test("readFreeCrossUsdc returns full cross USDC when flat", () => {
   const res = readFreeCrossUsdc({

@@ -232,7 +232,7 @@ export function parseSizingAlgebra(text: string): ParsedSizing | null {
   }
   // 5. Numeric SOL: "2 SOL", "2.5솔", "SOL 1.5개"
   const numSol = /(\d+(?:\.\d+)?)\s*(?:sol|솔|개)(?![a-z])/i.exec(text);
-  if (numSol && (/sol|솔/i.test(numSol[0]) || /솔|sol|지토|jito/i.test(text))) {
+  if (numSol && !/\$\s*$/.test(text.slice(0, numSol.index)) && (/sol|솔/i.test(numSol[0]) || /솔|sol|지토|jito/i.test(text))) {
     const v = Number(numSol[1]);
     if (v > 0 && v < 100000) return { amount: v, unit: "SOL", label: `${v} SOL` };
   }

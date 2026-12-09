@@ -19,6 +19,15 @@ export function rawPayment(text: string, unit: Units): bigint | null {
   return raw > 0n && raw <= 18446744073709551615n ? raw : null;
 }
 
+/** A numeric budget divided by the displayed token price (1 for token quantities), floored at the raw atom. */
+export function rawFromBudget(budget: number, price: number, unit: Units): bigint | null {
+  if (![budget, price, unit.multiplier].every(n => Number.isFinite(n) && n > 0) ||
+      !Number.isInteger(unit.decimals) || unit.decimals < 0 || unit.decimals > 255) return null;
+  const [u, ud] = ratio(budget), [p, pd] = ratio(price), [m, md] = ratio(unit.multiplier);
+  const raw = u * pd * md * 10n ** BigInt(unit.decimals) / (ud * p * m);
+  return raw > 0n && raw <= 18446744073709551615n ? raw : null;
+}
+
 export function displayAmount(raw: bigint, unit: Units): string {
   const [n, d] = ratio(unit.multiplier);
   return fromUnits(raw * n / d, unit.decimals);

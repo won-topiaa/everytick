@@ -101,6 +101,7 @@ export function computeMarginPullPlan(opts: {
   if (needed <= wallet + 1e-6) {
     return { ok: true, pullUsdc: 0, totalAvailable, shortfall: 0 };
   }
+
   if (needed > totalAvailable + 1e-4) {
     return { ok: false, pullUsdc: 0, totalAvailable, shortfall: needed - totalAvailable };
   }
@@ -115,4 +116,35 @@ export function computeMarginPullPlan(opts: {
     totalAvailable,
     shortfall: 0,
   };
+}
+
+/** Re-read what the wallet can debit after each transfer, not the amount requested from the venue. */
+export async function fundWalletUsdc(opts: { neededUsdc: number; walletUsdc: number; freeMarginUsdc: number }, io: {
+  balances: () => Promise<{ usdc: number; usdg: number }>;
+  convert?: (usdg: number) => Promise<unknown>;
+  pull: (usdc: number) => Promise<{ pulled: number; sig: string }>;
+  checkCurrent?: () => void;
+}): Promise<{ pulled: number; sig?: string }> {
+  const { neededUsdc, freeMarginUsdc } = opts;
+  if (!Number.isFinite(neededUsdc) || neededUsdc <= 0) throw Error("Enter a valid USDC amount.");
+  if (opts.walletUsdc >= neededUsdc) return { pulled: 0 };
+  const before = await io.balances();
+  io.checkCurrent?.();
+  let usdc = before.usdc;
+  if (usdc < neededUsdc && before.usdg >= 0.05 && io.convert) {
+    const cents = Math.min(Math.floor(before.usdg * 100), Math.ceil((neededUsdc - usdc) * 100 - 1e-6) + 1);
+    if (cents >= 5) {
+      await io.convert(cents / 100);
+      usdc = (await io.balances()).usdc;
+      io.checkCurrent?.();
+      if (usdc <= before.usdc) throw Error("Converted USDC is not yet available. Refresh your balance before buying.");
+    }
+  }
+  if (usdc >= neededUsdc) return { pulled: 0 };
+  const plan = computeMarginPullPlan({ neededUsdc, walletUsdc: usdc, freeMarginUsdc });
+  if (!plan.ok || plan.pullUsdc <= 0) throw Error(`Insufficient USDC balance ($${plan.totalAvailable.toFixed(2)} available).`);
+  const res = await io.pull(plan.pullUsdc);
+  if ((await io.balances()).usdc < neededUsdc) throw Error("Margin withdrawal is not yet available. Refresh your balance before buying.");
+  io.checkCurrent?.();
+  return res;
 }

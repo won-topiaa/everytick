@@ -7,7 +7,8 @@ import {
   type LiveMultiplySnap,
   type LivePredictSnap,
 } from "@/features/intent/model/universal-compiler";
-import { findToken } from "@/features/intent/server/token";
+import { readLiveCompile } from "@/features/intent/model/live-compile";
+import { resolveSpotToken } from "@/features/intent/server/token";
 import { live } from "@/features/perps/server/live";
 import { earnBook } from "@/features/earn/server/lend/all";
 import { listMultiPoolAtomicMarkets } from "@/features/earn/server/multipool";
@@ -109,24 +110,25 @@ export async function POST(req: Request) {
   const text = String(body?.text ?? "").slice(0, 400);
   const baseCtx = await loadLiveContext();
 
-  // If user typed a long-tail Solana token ticker not in Phoenix Perps, resolve live mint/logo from our 100k+ registry
-  let resolvedSpot: CompileContext["resolvedSpot"] = null;
-  const candTicker = extractUnknownTicker(text);
-  if (candTicker && !baseCtx.markets.some((m) => m.symbol.toUpperCase() === candTicker)) {
-    try {
-      const found = await findToken(candTicker);
-      if (found?.mint) {
-        resolvedSpot = {
-          mint: found.mint,
-          symbol: found.symbol || candTicker,
-          name: found.name,
-          logo: (found as { icon?: string; image?: string }).icon || (found as { image?: string }).image || null,
-          price: (found as { price?: number }).price ?? null,
-        };
-      }
-    } catch { /* ignore lookup miss */ }
+  const draft = compileUniversalIntent(text, baseCtx);
+  const lookups = new Map<string, boolean>();
+  for (const leg of draft.steps ?? [draft]) {
+    const spot = leg.execution.route === "spot_swap";
+    const ticker = spot ? leg.execution.symbol : extractUnknownTicker(leg.rawInput);
+    if (ticker && ticker !== "SOL" && (spot || !baseCtx.markets.some(m => m.symbol.toUpperCase() === ticker))) {
+      lookups.set(ticker, !!lookups.get(ticker) || leg.execution.side === "sell");
+    }
   }
 
-  const compiled = compileUniversalIntent(text, { ...baseCtx, resolvedSpot });
-  return Response.json(compiled, { headers });
+  const resolvedSpots: NonNullable<CompileContext["resolvedSpots"]> = {};
+  await Promise.all([...lookups].map(async ([ticker, needUnits]) => {
+    const token = await resolveSpotToken(ticker, needUnits).catch(() => null);
+    if (token) resolvedSpots[ticker] = token;
+  }));
+  const ctx = { ...baseCtx, resolvedSpots };
+  try {
+    return Response.json(readLiveCompile(compileUniversalIntent(text, ctx), text, ctx), { headers });
+  } catch {
+    return Response.json({ error: "Live market or route details are unavailable. Retry the compile." }, { status: 503, headers });
+  }
 }

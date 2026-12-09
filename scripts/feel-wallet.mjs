@@ -4,14 +4,14 @@
 // "connect" with a public address and refuses every signature, so those screens show a real account's real data
 // and nothing can be signed. The address is any account that is active now (a public trader from /api/whales).
 // Works where the app runs on the wallet standard (a local build without a Privy app id).
-export async function viewAs(ctx, address) {
-  await ctx.addInitScript((address) => {
+export async function viewAs(ctx, address, name = "Viewer (test)") {
+  await ctx.addInitScript(({ address, name }) => {
     const no = async () => { throw new Error("A test wallet: it looks, it does not sign."); };
     const A = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
     const bytes = (() => { let n = 0n; for (const c of address) n = n * 58n + BigInt(A.indexOf(c)); const out = new Uint8Array(32); for (let i = 31; i >= 0; i--) { out[i] = Number(n & 255n); n >>= 8n; } return out; })();
     const account = { address, publicKey: bytes, chains: ["solana:mainnet"], features: ["solana:signTransaction", "solana:signMessage"] };
     const wallet = {
-      version: "1.0.0", name: "Viewer (test)", icon: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E", chains: ["solana:mainnet"], accounts: [account],
+      version: "1.0.0", name, icon: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E", chains: ["solana:mainnet"], accounts: [account],
       features: {
         "standard:connect": { version: "1.0.0", connect: async () => ({ accounts: [account] }) },
         "standard:events": { version: "1.0.0", on: () => () => undefined },
@@ -22,7 +22,7 @@ export async function viewAs(ctx, address) {
     const register = (api) => api.register(wallet);
     try { window.dispatchEvent(new CustomEvent("wallet-standard:register-wallet", { detail: register })); } catch {}
     window.addEventListener("wallet-standard:app-ready", (e) => { try { (e.detail || { register: () => undefined }).register?.(wallet); } catch {} window.dispatchEvent(new CustomEvent("wallet-standard:register-wallet", { detail: register })); });
-  }, address);
+  }, { address, name });
 }
 /** press Connect and pick the viewer; true when the bar shows the address */
 export async function connect(p, address) {

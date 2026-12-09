@@ -24,6 +24,24 @@ transaction is then submitted to Solana. With an external wallet, review the
 wallet prompt. An embedded wallet can sign without a separate popup, so review
 the asset, amount, slippage and fees in the ticket before acting.
 
+On `/intent`, the instant local result is a **preview**, not an executable
+order. Only the matching live compile enables execution. Edit the prompt or
+wait 30 seconds from the request and a new compile is required; retry if live
+market data was unavailable. A spot sale such as `sell SOL $50 spot, no leverage`
+sells **$50 worth** of the token at the compiled price, rounded down to whole
+base units. The later swap quote determines the expected proceeds.
+
+In the Trench ticket, the dollar balance includes wallet USDG and free margin;
+it is not all spendable USDC. When funding a USDC buy requires a conversion or
+withdrawal, the app checks the resulting wallet USDC before preparing the buy.
+If the holdings service is unavailable, the last confirmed figures stay visible
+for that wallet. Orders wait for a successful balance refresh.
+
+For scaled shares, a 100% sale uses the held base units, not the displayed
+share count. Automatic exits use the same units. If a watched token drops out
+of the list, the exit monitor requests its price again; a failed sample cannot
+trigger a sale.
+
 Self-custody does not remove venue risk. A spot token can lose liquidity;
 perpetuals use venue collateral and can be liquidated. USDC in a wallet is not
 automatically margin at a venue. Keep SOL for applicable network fees. See the

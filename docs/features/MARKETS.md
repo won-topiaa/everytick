@@ -8,6 +8,11 @@ Use **Explore** to compare assets or **Stocks & Pre-IPO** to find company-linked
 tokens. A token linked to a company is not necessarily a share: check its issuer,
 rights and restrictions rather than relying on a ticker.
 
+Landing-page search opens tokenized shares by their mint. Old Earn and perpetual
+market links (such as `/earn` and `/trade?market=NVDA`) explain that the destination
+is unavailable; they do not open a similarly named token. `/stocks` still opens
+the Stocks & Pre-IPO tab.
+
 ## Read a token before trading it
 
 Select an asset to open the [trade view](../../features/trench/TrenchTradeView.tsx).
@@ -25,6 +30,8 @@ checks the asset against the server catalog, obtains candles for the period and
 streams an answer. Read its linked sources; a headline near a price move does
 not establish what caused it. No candles for a requested period, missing provider
 configuration and exhausted budgets are distinct reasons an answer may be unavailable.
+If the stream fails, Ask keeps any text received, labels it as a partial answer
+and leaves it out of the conversation history sent with your next question.
 
 This is not the old Scout chat. The [route configuration](../../next.config.mjs)
 archives conversational Scout and personal-agent routes, while leaving

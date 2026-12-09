@@ -167,7 +167,7 @@ export async function POST(req: Request) {
         catch (e) { console.error("[ask-budget]", e instanceof Error ? e.name : "unavailable"); }
         console.info("[ask-cost]", MODEL, meter.usd.toFixed(5), meter.sources.length ? "searched" : "data-only");
         if (ok && key && text.trim() && !meter.cut && !meter.searchFailed) answers.put(key, { text, note, sources: meter.sources });
-        send({ done: true });
+        send({ done: true, incomplete: meter.cut });
         try { ctrl.close(); } catch { /* closed */ }
       }
     },

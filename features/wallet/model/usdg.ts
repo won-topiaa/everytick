@@ -9,8 +9,17 @@
  * - External USDG brought into the wallet is automatically recognized and spent the exact same way.
  */
 
+import { rawPayment } from "../../spot/model/convertamount.ts";
+import type { SwapQuoteRequest } from "../../spot/swapclient.ts";
+
 export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 export const USDG_MINT = "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH";
+
+export function stableQuoteRequest(inputMint: string, outputMint: string, uiAmount: number, deposit?: "phoenix"): SwapQuoteRequest {
+  const raw = rawPayment(String(uiAmount), { decimals: 6, multiplier: 1 });
+  if (!raw) throw new Error("Invalid stable conversion amount.");
+  return { inputMint, outputMint, amount: String(raw), slippageBps: 30, deposit };
+}
 
 const USDG_PREF_PREFIX = "et-usdg-hold-v1:";
 
