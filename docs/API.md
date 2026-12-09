@@ -27,7 +27,16 @@ An unknown market returns 404. Prices are USD unless a field says price units.
 | `POST /api/rpc` | Read-only JSON-RPC proxy, batches of 1–20. Allowed methods: getAccountInfo, getMultipleAccounts, getLatestBlockhash, getSignatureStatuses, getBalance, getTokenAccountsByOwner, getMinimumBalanceForRentExemption, simulateTransaction, getSlot, getFeeForMessage. Per-IP token bucket (`RPC_RATE_PER_SEC`, `RPC_BURST`; 20 and 60) |
 | `POST /api/send` `{tx, wait?, until?}` | Accepts a base64 signed transaction and returns its signature. Rebroadcasts every `SEND_REBROADCAST_MS` (200) until confirmed or `SEND_TIMEOUT_MS` (20,000). `wait` holds the answer up to 3 s for `until` = `landed` or `confirmed` |
 | `GET /api/send/status?sig=`, `GET /api/send/stats` | Status of a sent transaction (`wait` up to 10 s; answers from chain when this process did not take the send); receipt → landed and confirmed latency |
-| `GET /api/ticking-fills-token?market=`, `GET /api/v1/display/trades/{history,stream}` | Ticking display integration, 404 unless `TICKING_ENABLED=1`. The token is valid for 300 s and can replace `market` as `Authorization: Bearer td_m_<symbol>`. History accepts `before` (slot) and `limit` (at most 100); the stream sends a snapshot and then trade deltas checked every 2 s |
+| `GET /api/ticking-fills-token?market=`, `GET /api/v1/display/trades/{history,stream}` | Ticking display integration, 404 unless `TICKING_ENABLED=1`. Token response: `{token, market, expires}`; see the token semantics below. History accepts `before` (slot) and `limit` (at most 100); the stream sends a snapshot and then trade deltas checked every 2 s |
+
+The Ticking token endpoint reports `expires` as Unix epoch seconds, calculated as
+`Math.floor(Date.now() / 1000) + 300`. This is response metadata, **not a
+server-enforced lifetime**. The token is the fixed string `td_m_<symbol>`, with no
+embedded expiry or signature. History and stream use `marketFrom` in
+`features/perps/server/display.ts` to read `market` from the query first, or extract
+the symbol from `Authorization: Bearer td_m_<symbol>`. They do not check token
+issuance or expiration, so passing the reported `expires` time does not invalidate
+the token. It is a market selector, not an authentication credential.
 
 When the invitation gate is enabled, `POST /api/rpc` and `POST /api/send` also require
 an alpha pass. Request size limits apply to both POST routes.
