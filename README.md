@@ -10,10 +10,11 @@ in one place, for memecoins as well as tokenized stocks and Pre-IPO tokens.
 
 | At a glance | |
 | --- | --- |
-| Status | Live on Solana mainnet at [everytick.xyz](https://everytick.xyz/os). Browsing needs no wallet. |
+| Status | Live on Solana mainnet at [everytick.xyz](https://everytick.xyz/os), served from Frankfurt and Tokyo. Browsing needs no wallet. |
 | Built for | Solana traders who screen new launches and tokenized stocks before buying |
 | Custody | Non-custodial. The server builds unsigned transactions; the user's wallet signs and sends them. |
 | Swaps | Routed through Jupiter; the ticket shows route, fee and price impact before signing. |
+| Fee | 0.7% platform fee per swap, shown on the ticket before approval |
 | Data | Solana RPC plus a Yellowstone gRPC stream that detects new launchpad mints as they are created |
 | Stack | Next.js and TypeScript, `@solana/kit` and `@solana/web3.js`, Node.js 24 |
 | Hackathon | Superteam Korea, Solana Venture track ([submission](https://github.com/won-topiaa/everytick/releases/tag/v0.1.0-hackathon)) |
@@ -22,10 +23,12 @@ in one place, for memecoins as well as tokenized stocks and Pre-IPO tokens.
 ## Why Everytick
 
 - **Research and trade in one view.** A token's chart, recent swaps and the swap ticket sit side by side.
-- **Screen launches early.** Trenches follows new tokens from creation to graduation, with holder concentration and mint permissions on each card.
+- **Screen launches early.** Trenches follows new tokens from creation to graduation, with holder concentration and mint permissions on each card. On-chain anti-bot filters flag wash trading, bundled developer wallets and repeat ruggers.
 - **Stocks and Pre-IPO in the same terminal.** Tokenized stocks and Pre-IPO tokens open with the same chart, holders and ticket as any other token.
 - **See linked holders.** Bubble Map shows which large holders were funded by the same wallet and how much they hold together.
-- **Type a trade in plain words.** The Intent Engine turns an instruction such as `at $68 long SOL 5x $300` into a plan you can review. It is a deterministic parser, not an LLM, and a preview never places an order.
+- **Ask about the chart.** Select a period and ask what happened. Ask explains the chart data and searches market news, citing sources and dates.
+- **Fund, trade and manage in place.** Create an embedded wallet or connect your own, add funds by card or bank where available, and set optional take-profit and stop-loss rules.
+- **Type a trade in plain words.** The Intent Engine turns an instruction such as `at $68 long SOL 5x $300` into a single- or multi-step plan you can review. It is a deterministic parser, not an LLM, and a preview never places an order.
 
 **[Open the terminal — no wallet needed to browse](https://everytick.xyz/os)** ·
 [Pitch deck (PDF)](https://github.com/won-topiaa/everytick/releases/download/v0.1.0-hackathon/everytick-pitch-en.pdf) ·
@@ -103,6 +106,8 @@ The browser interface and chart engine are not published, but the server code be
 | --- | --- |
 | Swap quotes and unsigned transactions | [`features/spot/server/swap.ts`](features/spot/server/swap.ts), [`app/api/swap/`](app/api/swap), [`relay/server.mjs`](relay/server.mjs) |
 | Launch detection for Trenches | [`features/spot/server/geyser.ts`](features/spot/server/geyser.ts), [`app/api/tokens/`](app/api/tokens) |
+| Trenches anti-bot filters | [`features/trench/model/antibot.ts`](features/trench/model/antibot.ts) |
+| Swap fee | [`features/fees/model.ts`](features/fees/model.ts) |
 | Holders and Bubble Map | [`features/asset/server/holders.ts`](features/asset/server/holders.ts), [`features/asset/server/bubbles.ts`](features/asset/server/bubbles.ts) |
 | Tokenized stocks and Pre-IPO | [`features/stocks/server/`](features/stocks/server), [`features/markets/server/preipo.ts`](features/markets/server/preipo.ts) |
 | Intent Engine | [`features/intent/model/`](features/intent/model), [`app/api/swap/txi/compile/route.ts`](app/api/swap/txi/compile/route.ts) |
